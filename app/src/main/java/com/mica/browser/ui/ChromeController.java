@@ -2,7 +2,9 @@ package com.mica.browser.ui;
 
 import android.app.Activity;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -15,10 +17,15 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.mica.browser.app.AppExecutors;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.search.SearchEngines;
+import com.mica.browser.search.Suggest;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 顶栏 + 底栏：地址胶囊、安全标识、刷新、标签数、菜单入口、底部导航条，
@@ -88,6 +95,10 @@ public final class ChromeController {
     private IconView forwardIcon;
     private IconView starIcon;
 
+    private FrameLayout suggestPanel;
+    private LinearLayout suggestList;
+    private int suggestSeq;
+
     private int statusBarHeight;
     private int navBarHeight;
     private boolean barsHidden;
@@ -102,6 +113,7 @@ public final class ChromeController {
     public void build() {
         buildTopBar();
         buildBottomBar();
+        buildSuggestPanel();
     }
 
     private int dp(float v) {
@@ -217,6 +229,8 @@ public final class ChromeController {
         prow.addView(refreshWrap);
 
         pill.setOnClickListener(v -> focusAddress());
+        // EditText 自己会吃掉点击，单独再挂一次，否则点地址栏没反应
+        address.setOnClickListener(v -> focusAddress());
 
         // 标签数按钮
         FrameLayout tabBtn = new FrameLayout(activity);
@@ -257,7 +271,10 @@ public final class ChromeController {
             if (!hasFocus) {
                 address.setFocusable(false);
                 address.setFocusableInTouchMode(false);
+                hideSuggest();
                 updateAddressDisplay();
+            } else if (!address.getText().toString().trim().isEmpty()) {
+                scheduleSuggest();
             }
         });
     }
@@ -370,8 +387,9 @@ public final class ChromeController {
         address.setFocusableInTouchMode(true);
         address.setFocusable(true);
         address.requestFocus();
+        // 点地址栏时整段选中，直接输入就是新地址（浏览器通用习惯）
         if (tab != null && !tab.isHome) address.setText(tab.url);
-        address.setSelection(address.getText().length());
+        if (address.getText().length() > 0) address.selectAll();
         InputMethodManager imm = (InputMethodManager)
                 activity.getSystemService(Activity.INPUT_METHOD_SERVICE);
         if (imm != null) imm.showSoftInput(address, InputMethodManager.SHOW_IMPLICIT);
@@ -379,6 +397,7 @@ public final class ChromeController {
     }
 
     private void submitAddress() {
+        hideSuggest();
         String text = address.getText().toString().trim();
         if (text.isEmpty()) return;
         address.clearFocus();
@@ -388,12 +407,169 @@ public final class ChromeController {
         host.loadUrl(SearchEngines.toUrl(text, Prefs.searchEngine(activity)));
     }
 
+    // ---------------------------------------------------------------- 地址栏建议
+
+    private void buildSuggestPanel() {
+        suggestPanel = new FrameLayout(activity);
+        GradientDrawable bg = Ui.roundStroke(
+                dark ? 0xFF1A1F29 : 0xFFFFFFFF, dp(18),
+                dark ? 0x26FFFFFF : 0x14000000, Ui.dp(activity, 0.8f));
+        suggestPanel.setBackground(bg);
+        suggestPanel.setElevation(Ui.dp(activity, 8));
+        suggestPanel.setVisibility(View.GONE);
+
+        suggestList = new LinearLayout(activity);
+        suggestList.setOrientation(LinearLayout.VERTICAL);
+        suggestList.setPadding(0, dp(6), 0, dp(6));
+        suggestPanel.addView(suggestList, Ui.match());
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP;
+        lp.leftMargin = dp(10);
+        lp.rightMargin = dp(10);
+        lp.topMargin = statusBarHeight + dp(TOP_BAR_DP) + dp(4);
+        host.root().addView(suggestPanel, lp);
+
+        address.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                if (address.hasFocus()) scheduleSuggest();
+            }
+        });
+    }
+
+    /** 面板贴住顶栏底边；顶栏高度随 Insets 变。 */
+    private void positionSuggestPanel() {
+        if (suggestPanel == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) suggestPanel.getLayoutParams();
+        lp.topMargin = statusBarHeight + dp(TOP_BAR_DP) + dp(4);
+        suggestPanel.setLayoutParams(lp);
+    }
+
+    private void scheduleSuggest() {
+        final int seq = ++suggestSeq;
+        // 连打时少查几次库：120ms 内的输入算同一次
+        AppExecutors.mainDelayed(() -> {
+            if (seq != suggestSeq) return;
+            refreshSuggest(seq);
+        }, 120);
+    }
+
+    private void refreshSuggest(int seq) {
+        final String q = address.getText().toString().trim();
+        if (q.isEmpty()) {
+            hideSuggest();
+            return;
+        }
+        final String engine = SearchEngines.byId(Prefs.searchEngine(activity)).name;
+        AppExecutors.run(() -> {
+            List<Suggest.Entry> pool = new ArrayList<>();
+            Db db = Db.get(activity);
+            for (Db.Item b : db.bookmarks(q)) pool.add(new Suggest.Entry(b.url, b.title, 0, true));
+            for (Db.Item h : db.history(40, q)) pool.add(new Suggest.Entry(h.url, h.title, h.visits, false));
+            final List<Suggest.Item> items = Suggest.build(q, engine, pool, 6);
+            AppExecutors.main(() -> {
+                if (seq != suggestSeq) return;
+                renderSuggest(items, q);
+            });
+        });
+    }
+
+    private void renderSuggest(List<Suggest.Item> items, final String q) {
+        if (items == null || items.isEmpty()) {
+            hideSuggest();
+            return;
+        }
+        suggestList.removeAllViews();
+        for (int i = 0; i < items.size(); i++) {
+            final Suggest.Item it = items.get(i);
+            if (i > 0) suggestList.addView(Ui.divider(activity, theme.divider, dp(44)));
+            suggestList.addView(suggestRow(it, q));
+        }
+        if (suggestPanel.getVisibility() != View.VISIBLE) {
+            suggestPanel.setAlpha(0f);
+            suggestPanel.setVisibility(View.VISIBLE);
+            suggestPanel.animate().alpha(1f).setDuration(120).start();
+        }
+    }
+
+    private View suggestRow(final Suggest.Item it, final String q) {
+        LinearLayout row = Ui.row(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), 0, dp(14), 0);
+
+        int icon = it.type == Suggest.TYPE_SEARCH ? Icons.SEARCH
+                : (it.type == Suggest.TYPE_BOOKMARK ? Icons.STAR : Icons.CLOCK);
+        IconView iv = new IconView(activity, icon, theme.textTertiary);
+        row.addView(iv, new LinearLayout.LayoutParams(dp(17), dp(17)));
+
+        LinearLayout col = new LinearLayout(activity);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        clp.leftMargin = dp(12);
+        col.setLayoutParams(clp);
+
+        TextView title = Ui.text(activity, it.title, 14.5f, theme.textPrimary);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(title);
+
+        String sub = it.type == Suggest.TYPE_SEARCH ? "搜索" : SearchEngines.pretty(it.url);
+        TextView subView = Ui.text(activity, sub, 11.5f, theme.textTertiary);
+        subView.setSingleLine(true);
+        subView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(subView);
+        row.addView(col);
+
+        GradientDrawable rippleBg = new GradientDrawable();
+        rippleBg.setColor(0x00000000);
+        Ui.addRipple(row, rippleBg, dark ? 0x22FFFFFF : 0x14888888);
+        row.setClickable(true);
+        row.setOnClickListener(v -> {
+            hideSuggest();
+            address.clearFocus();
+            InputMethodManager imm = (InputMethodManager)
+                    activity.getSystemService(Activity.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(address.getWindowToken(), 0);
+            if (it.type == Suggest.TYPE_SEARCH) {
+                host.loadUrl(SearchEngines.toUrl(q, Prefs.searchEngine(activity)));
+            } else {
+                host.loadUrl(it.url);
+            }
+        });
+
+        // 行高固定，列表不会因为标题长短跳动
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        return row;
+    }
+
+    public void hideSuggest() {
+        if (suggestPanel == null || suggestPanel.getVisibility() != View.VISIBLE) return;
+        suggestPanel.animate().alpha(0f).setDuration(90).withEndAction(() -> {
+            suggestPanel.setVisibility(View.GONE);
+            suggestList.removeAllViews();
+        }).start();
+    }
+
+
     // ---------------------------------------------------------------- 收起 / 展开
 
     public void setBarsHidden(boolean hide) {
         if (barsHidden == hide) return;
         if (!Prefs.gestureHide(activity) && hide) return;
         barsHidden = hide;
+        if (hide) hideSuggest();
         // 网页可视区随工具栏一起伸缩：收起时页面顶部补到状态栏下方，
         // 展开时让出 54dp，页面自己的头图/搜索框不会被压住
         host.onInsetsChanged();
@@ -445,6 +621,7 @@ public final class ChromeController {
             lp.bottomMargin = navBarHeight + dp(10);
             bottomBar.setLayoutParams(lp);
         }
+        positionSuggestPanel();
         host.onInsetsChanged();
     }
 }
