@@ -1,0 +1,124 @@
+package com.mica.browser.ui.sheets;
+
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.mica.browser.MainActivity;
+import com.mica.browser.data.Prefs;
+import com.mica.browser.dns.DnsState;
+import com.mica.browser.proxy.ProxyManager;
+import com.mica.browser.ui.IconView;
+import com.mica.browser.ui.Icons;
+import com.mica.browser.ui.Sheet;
+import com.mica.browser.ui.Theme;
+import com.mica.browser.ui.Ui;
+
+/** 主菜单。 */
+public final class MenuSheet {
+
+    private MenuSheet() {}
+
+    private static class Item {
+        final int icon;
+        final String label;
+        final Runnable action;
+        boolean active;
+
+        Item(int icon, String label, boolean active, Runnable action) {
+            this.icon = icon;
+            this.label = label;
+            this.active = active;
+            this.action = action;
+        }
+    }
+
+    public static void show(MainActivity a, Theme t) {
+        Sheet s = new Sheet(a, t);
+        s.title("菜单");
+
+        LinearLayout grid = Ui.column(a);
+        grid.setPadding(Ui.dpi(a, 10), Ui.dpi(a, 4), Ui.dpi(a, 10), Ui.dpi(a, 14));
+
+        java.util.List<Item> items = new java.util.ArrayList<>();
+        items.add(new Item(Icons.STAR, "书签", false, a::openBookmarks));
+        items.add(new Item(Icons.CLOCK, "历史", false, a::openHistory));
+        items.add(new Item(Icons.DOWNLOAD, "下载", false, a::openDownloads));
+        items.add(new Item(Icons.SHARE, "分享", false, a::shareCurrent));
+        items.add(new Item(Icons.SEARCH, "页内查找", false, a::findInPage));
+        items.add(new Item(Icons.SHIELD, "证书", false, a::openCert));
+        items.add(new Item(Icons.MASK, "无痕", false, a::reopenAsIncognito));
+        items.add(new Item(Icons.DESKTOP, "桌面版", Prefs.desktopMode(a), () -> {
+            Prefs.setDesktopMode(a, !Prefs.desktopMode(a));
+            a.applyWebSettings();
+            a.reload();
+            a.toast(Prefs.desktopMode(a) ? "已切换到桌面版 UA" : "已切换到移动版 UA");
+        }));
+        items.add(new Item(Icons.MOON, "网页夜间", Prefs.nightWeb(a), () -> {
+            Prefs.setNightWeb(a, !Prefs.nightWeb(a));
+            a.applyWebSettings();
+            a.reload();
+            a.toast(Prefs.nightWeb(a) ? "网页夜间已开启" : "网页夜间已关闭");
+        }));
+        items.add(new Item(Icons.DNS, "DNS", DnsState.running && !"system".equals(DnsState.serverId),
+                a::openDns));
+        items.add(new Item(Icons.PROXY, "代理", ProxyManager.active != null, a::openProxy));
+        items.add(new Item(Icons.PUZZLE, "插件", false, a::openPlugins));
+        if (Prefs.devMode(a)) {
+            items.add(new Item(Icons.CODE, "开发者", false, a::openDev));
+        }
+        items.add(new Item(Icons.SETTINGS, "设置", false, a::openSettings));
+        items.add(new Item(Icons.REFRESH, "刷新", false, a::reload));
+
+        for (int i = 0; i < items.size(); i += 4) {
+            LinearLayout row = Ui.row(a);
+            row.setPadding(0, Ui.dpi(a, 4), 0, Ui.dpi(a, 4));
+            for (int j = i; j < Math.min(i + 4, items.size()); j++) {
+                row.addView(cell(a, t, items.get(j), s), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            }
+            grid.addView(row);
+        }
+        s.body().addView(grid);
+        s.show();
+    }
+
+    private static View cell(MainActivity a, Theme t, Item item, Sheet s) {
+        LinearLayout col = Ui.column(a);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(0, Ui.dpi(a, 8), 0, Ui.dpi(a, 6));
+
+        FrameLayout box = new FrameLayout(a);
+        int size = Ui.dpi(a, 46);
+        GradientDrawable bg;
+        if (item.active) {
+            bg = Ui.gradient(new int[]{t.accent, t.accent2}, Ui.dpi(a, 15));
+        } else {
+            bg = Ui.roundStroke(t.dark ? 0x1AFFFFFF : 0x0D000000, Ui.dpi(a, 15),
+                    t.dark ? 0x1AFFFFFF : 0x0F000000, Ui.dp(a, 0.7f));
+        }
+        box.setBackground(bg);
+        IconView iv = new IconView(a, item.icon, item.active ? 0xFFFFFFFF : t.textPrimary);
+        iv.setLayoutParams(new FrameLayout.LayoutParams(size, size));
+        iv.padding(0.26f);
+        box.addView(iv);
+        col.addView(box, new LinearLayout.LayoutParams(size, size));
+
+        TextView label = Ui.text(a, item.label, 11.5f, item.active ? t.accent : t.textSecondary);
+        label.setGravity(Gravity.CENTER);
+        label.setPadding(0, Ui.dpi(a, 8), 0, 0);
+        col.addView(label);
+
+        col.setOnClickListener(v -> {
+            s.dismiss();
+            // 弹层切换要"接力"，留太长的空档会看到背景一下再弹回来（闪两次）
+            v.postDelayed(item.action, 120);
+        });
+        GradientDrawable rb = Ui.round(0x00000000, Ui.dpi(a, 18));
+        Ui.addRipple(col, rb, t.dark ? 0x22FFFFFF : 0x12000000);
+        return col;
+    }
+}

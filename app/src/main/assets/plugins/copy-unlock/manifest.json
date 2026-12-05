@@ -1,0 +1,12 @@
+{
+  "id": "copy-unlock",
+  "name": "解除复制限制",
+  "version": "1.0",
+  "description": "去掉网页的 user-select、右键菜单与复制拦截，长按即可选中文字",
+  "author": "Mica 内置",
+  "matches": ["*://*/*"],
+  "run_at": "start",
+  "css": "style.css",
+  "js": "main.js",
+  "default_enabled": true
+}

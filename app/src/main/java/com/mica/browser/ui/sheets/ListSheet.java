@@ -1,0 +1,287 @@
+package com.mica.browser.ui.sheets;
+
+import android.app.DownloadManager;
+import android.content.Context;
+import android.database.Cursor;
+import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.mica.browser.MainActivity;
+import com.mica.browser.data.Db;
+import com.mica.browser.search.SearchEngines;
+import com.mica.browser.ui.IconView;
+import com.mica.browser.ui.Icons;
+import com.mica.browser.ui.Sheet;
+import com.mica.browser.ui.Theme;
+import com.mica.browser.ui.Ui;
+import com.mica.browser.ui.Widgets;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/** 历史 / 书签 / 下载 列表。 */
+public final class ListSheet {
+
+    public interface ItemCallback {
+        void onSelect(int index);
+    }
+
+    private ListSheet() {}
+
+    public static void showHistory(MainActivity a, Theme t) {
+        showList(a, t, true, null);
+    }
+
+    public static void showBookmarks(MainActivity a, Theme t) {
+        showList(a, t, false, null);
+    }
+
+    private static void showList(MainActivity a, Theme t, boolean history, String initialFilter) {
+        Sheet s = new Sheet(a, t);
+        s.title(history ? "历史记录" : "书签");
+        s.maxHeightRatio(0.86f);
+
+        LinearLayout body = s.body();
+        body.setPadding(0, 0, 0, Ui.dpi(a, 20));
+
+        LinearLayout searchWrap = new LinearLayout(a);
+        searchWrap.setOrientation(LinearLayout.HORIZONTAL);
+        searchWrap.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable sbg = Ui.roundStroke(t.dark ? 0x1FFFFFFF : 0x0F000000,
+                Ui.dpi(a, 18), t.dark ? 0x22FFFFFF : 0x14000000, Ui.dp(a, 0.8f));
+        searchWrap.setBackground(sbg);
+        searchWrap.setPadding(Ui.dpi(a, 14), 0, Ui.dpi(a, 14), 0);
+        LinearLayout.LayoutParams swlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(a, 44));
+        swlp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), Ui.dpi(a, 10));
+        body.addView(searchWrap, swlp);
+
+        IconView si = new IconView(a, Icons.SEARCH, t.textTertiary);
+        searchWrap.addView(si, new LinearLayout.LayoutParams(Ui.dpi(a, 17), Ui.dpi(a, 17)));
+        EditText q = new EditText(a);
+        q.setBackground(null);
+        q.setHint(history ? "搜索历史记录" : "搜索书签");
+        q.setSingleLine(true);
+        q.setTextSize(14f);
+        q.setTextColor(t.textPrimary);
+        q.setHintTextColor(t.textTertiary);
+        q.setPadding(Ui.dpi(a, 10), 0, 0, 0);
+        if (initialFilter != null) q.setText(initialFilter);
+        searchWrap.addView(q, Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        LinearLayout listWrap = Ui.column(a);
+        body.addView(listWrap);
+
+        Runnable[] reload = new Runnable[1];
+        reload[0] = () -> {
+            listWrap.removeAllViews();
+            String filter = q.getText().toString().trim();
+            List<Db.Item> items = history
+                    ? Db.get(a).history(300, filter.isEmpty() ? null : filter)
+                    : Db.get(a).bookmarks(filter.isEmpty() ? null : filter);
+            if (items.isEmpty()) {
+                LinearLayout empty = Ui.column(a);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, Ui.dpi(a, 40), 0, Ui.dpi(a, 30));
+                IconView ic = new IconView(a, history ? Icons.CLOCK : Icons.STAR, t.textTertiary);
+                ic.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 30), Ui.dpi(a, 30)));
+                empty.addView(ic);
+                TextView tv = Ui.text(a, history ? "暂无历史记录" : "暂无书签", 13f, t.textSecondary);
+                tv.setPadding(0, Ui.dpi(a, 10), 0, 0);
+                empty.addView(tv);
+                listWrap.addView(empty);
+                return;
+            }
+            LinearLayout card = Widgets.card(a, t);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+            card.setLayoutParams(clp);
+            for (int i = 0; i < items.size(); i++) {
+                Db.Item it = items.get(i);
+                final String url = it.url;
+                final String title = it.title;
+                View row = Widgets.row(a, t, history ? Icons.CLOCK : Icons.STAR,
+                        title == null || title.isEmpty() ? SearchEngines.pretty(url) : title,
+                        SearchEngines.pretty(url) + (history ? " · " + time(it.ts) : ""),
+                        null, v -> {
+                            s.dismiss();
+                            a.postDelayed(() -> a.loadUrl(url), 200);
+                        });
+                row.setOnLongClickListener(v -> {
+                    showActions(a, t, new String[]{history ? "删除这条记录" : "删除书签", "复制链接"}, idx -> {
+                        if (idx == 0) {
+                            if (history) Db.get(a).deleteHistory(url);
+                            else Db.get(a).removeBookmark(url);
+                            s.dismiss();
+                            a.postDelayed(() -> {
+                                if (history) showHistory(a, t);
+                                else showBookmarks(a, t);
+                            }, 200);
+                        } else {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    a.getSystemService(Context.CLIPBOARD_SERVICE);
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url));
+                            a.toast("已复制");
+                        }
+                    });
+                    return true;
+                });
+                card.addView(row);
+                if (i < items.size() - 1) card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
+            }
+            listWrap.addView(card);
+        };
+        reload[0].run();
+        q.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s2, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s2, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s2) {
+                reload[0].run();
+            }
+        });
+
+        if (history) {
+            TextView clear = Ui.text(a, "清除全部历史", 12.5f, t.danger);
+            clear.setGravity(Gravity.CENTER);
+            clear.setPadding(0, Ui.dpi(a, 16), 0, Ui.dpi(a, 8));
+            clear.setOnClickListener(v -> PromptSheet.confirm(a, t, "清除历史", "将删除全部浏览记录，不可恢复。", "清除", () -> {
+                Db.get(a).clearHistory();
+                s.dismiss();
+                a.postDelayed(() -> showHistory(a, t), 200);
+            }));
+            body.addView(clear);
+        }
+        s.show();
+    }
+
+    public static void showDownloads(MainActivity a, Theme t) {
+        Sheet s = new Sheet(a, t);
+        s.title("下载");
+        s.maxHeightRatio(0.84f);
+        LinearLayout body = s.body();
+        body.setPadding(0, 0, 0, Ui.dpi(a, 20));
+
+        LinearLayout card = Widgets.card(a, t);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(Ui.dpi(a, 16), Ui.dpi(a, 6), Ui.dpi(a, 16), 0);
+        card.setLayoutParams(clp);
+
+        int count = 0;
+        try {
+            DownloadManager dm = (DownloadManager) a.getSystemService(Context.DOWNLOAD_SERVICE);
+            DownloadManager.Query query = new DownloadManager.Query();
+            query.setFilterByStatus(DownloadManager.STATUS_SUCCESSFUL | DownloadManager.STATUS_RUNNING
+                    | DownloadManager.STATUS_PENDING | DownloadManager.STATUS_PAUSED
+                    | DownloadManager.STATUS_FAILED);
+            Cursor c = dm.query(query);
+            while (c != null && c.moveToNext() && count < 30) {
+                String title = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE));
+                long done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                final long id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID));
+                String statusText = status == DownloadManager.STATUS_SUCCESSFUL ? "已完成"
+                        : status == DownloadManager.STATUS_RUNNING ? (total > 0 ? (done * 100 / total) + "%" : "下载中")
+                        : status == DownloadManager.STATUS_FAILED ? "失败" : "等待中";
+                String sizeText = total > 0 ? human(total) : "";
+                View row = Widgets.row(a, t, Icons.DOWNLOAD, title,
+                        statusText + (sizeText.isEmpty() ? "" : " · " + sizeText), null, v -> {
+                            try {
+                                android.content.Intent i = new android.content.Intent(
+                                        DownloadManager.ACTION_VIEW_DOWNLOADS);
+                                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                                a.startActivity(i);
+                            } catch (Exception ignore) {
+                            }
+                        });
+                card.addView(row);
+                card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
+                count++;
+            }
+            if (c != null) c.close();
+        } catch (Exception ignored) {
+        }
+
+        if (count == 0) {
+            LinearLayout empty = Ui.column(a);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, Ui.dpi(a, 40), 0, Ui.dpi(a, 40));
+            IconView ic = new IconView(a, Icons.DOWNLOAD, t.textTertiary);
+            ic.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 30), Ui.dpi(a, 30)));
+            empty.addView(ic);
+            TextView tv = Ui.text(a, "暂无下载记录", 13f, t.textSecondary);
+            tv.setPadding(0, Ui.dpi(a, 10), 0, 0);
+            empty.addView(tv);
+            body.addView(empty);
+        } else {
+            body.addView(card);
+        }
+        s.show();
+    }
+
+    public static void showActions(MainActivity a, Theme t, String[] items, ItemCallback cb) {
+        Sheet s = new Sheet(a, t);
+        s.title("操作");
+        LinearLayout body = s.body();
+        body.setPadding(0, 0, 0, Ui.dpi(a, 16));
+        LinearLayout card = Widgets.card(a, t);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+        card.setLayoutParams(clp);
+        for (int i = 0; i < items.length; i++) {
+            final int idx = i;
+            TextView tv = Ui.text(a, items[i], 15f, t.textPrimary);
+            tv.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 15), Ui.dpi(a, 20), Ui.dpi(a, 15));
+            tv.setOnClickListener(v -> {
+                s.dismiss();
+                a.postDelayed(() -> cb.onSelect(idx), 200);
+            });
+            GradientDrawable rb = Ui.round(0x00000000, Ui.dpi(a, 14));
+            Ui.addRipple(tv, rb, t.dark ? 0x22FFFFFF : 0x14000000);
+            card.addView(tv);
+            if (i < items.length - 1) card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+        }
+        body.addView(card);
+        s.show();
+    }
+
+    private static String time(long ts) {
+        if (ts <= 0) return "";
+        long now = System.currentTimeMillis();
+        if (now - ts < 86400000L) {
+            return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(ts));
+        }
+        return new SimpleDateFormat("MM-dd", Locale.getDefault()).format(new Date(ts));
+    }
+
+    private static String human(long bytes) {
+        if (bytes < 1024) return bytes + "B";
+        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.1fKB", bytes / 1024f);
+        if (bytes < 1024L * 1024 * 1024) return String.format(Locale.US, "%.1fMB", bytes / 1048576f);
+        return String.format(Locale.US, "%.2fGB", bytes / 1073741824f);
+    }
+
+    private static View spacer(MainActivity a, int h) {
+        View v = new View(a);
+        v.setLayoutParams(new LinearLayout.LayoutParams(1, Ui.dpi(a, h)));
+        return v;
+    }
+}

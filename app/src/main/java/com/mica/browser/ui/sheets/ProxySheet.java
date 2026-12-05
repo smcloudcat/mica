@@ -1,0 +1,621 @@
+package com.mica.browser.ui.sheets;
+
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.mica.browser.MainActivity;
+import com.mica.browser.data.Prefs;
+import com.mica.browser.proxy.CoreApi;
+import com.mica.browser.proxy.MihomoCore;
+import com.mica.browser.proxy.ProxyBrain;
+import com.mica.browser.proxy.ProxyEntry;
+import com.mica.browser.proxy.ProxyManager;
+import com.mica.browser.proxy.ProxyStore;
+import com.mica.browser.proxy.ProxyUpdater;
+import com.mica.browser.proxy.SubscriptionFetcher;
+import com.mica.browser.ui.IconView;
+import com.mica.browser.ui.Icons;
+import com.mica.browser.ui.Sheet;
+import com.mica.browser.ui.Theme;
+import com.mica.browser.ui.Ui;
+import com.mica.browser.ui.Widgets;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** 代理与 Clash 订阅面板。 */
+public final class ProxySheet {
+
+    private ProxySheet() {}
+
+    /** 面板打开时自动更新订阅的节流时间，避免失败后反复重试。 */
+    private static long lastAutoAttempt;
+
+    private static String ago(long ts) {
+        if (ts <= 0) return "未更新";
+        long d = System.currentTimeMillis() - ts;
+        if (d < 60_000L) return "刚刚更新";
+        if (d < 3_600_000L) return (d / 60_000L) + " 分钟前更新";
+        if (d < 86_400_000L) return (d / 3_600_000L) + " 小时前更新";
+        return (d / 86_400_000L) + " 天前更新";
+    }
+
+    private static ProxyEntry autoEntry() {
+        ProxyEntry e = new ProxyEntry();
+        e.name = MihomoCore.GROUP_AUTO;
+        e.type = "auto";
+        return e;
+    }
+
+    private static int cnRuleCount;
+
+    /** 内置的国内域名直连规则条数（.cn + 域名表）。 */
+    private static String cnCount(MainActivity a) {
+        if (cnRuleCount <= 0) {
+            int n = 0;
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(a.getAssets().open("cn_domains.txt"), "UTF-8"))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String s = line.trim();
+                    if (!s.isEmpty() && !s.startsWith("#")) n++;
+                }
+            } catch (Throwable ignored) {
+            }
+            cnRuleCount = Math.max(1, n + 1);   // +1：DOMAIN-SUFFIX,cn
+        }
+        return String.valueOf(cnRuleCount);
+    }
+
+    private static String currentName() {
+        if (MihomoCore.isRunning() && !MihomoCore.target().isEmpty()) return MihomoCore.target();
+        return ProxyManager.active == null ? "" : ProxyManager.active.name;
+    }
+
+    public static void show(MainActivity a, Theme t) {
+        Sheet s = new Sheet(a, t);
+        s.title("代理");
+        s.subtitle("内置 Clash.Meta 接管浏览器流量 · 国内直连 / 国外走代理");
+
+        LinearLayout body = s.body();
+        body.setPadding(0, 0, 0, Ui.dpi(a, 24));
+
+        // ---------------- 状态卡
+        ProxyEntry active = ProxyManager.active;
+        String nowName = currentName();
+        LinearLayout card = Ui.column(a);
+        GradientDrawable bg = Ui.gradient(active != null
+                        ? new int[]{Ui.blend(t.accent3, 0xFF000000, 0.12f), t.accent2}
+                        : new int[]{Ui.blend(t.accent, 0xFF000000, 0.2f), t.accent2},
+                Ui.dpi(a, 22));
+        card.setBackground(bg);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(Ui.dpi(a, 16), Ui.dpi(a, 6), Ui.dpi(a, 16), Ui.dpi(a, 10));
+        card.setLayoutParams(clp);
+        card.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 16), Ui.dpi(a, 20), Ui.dpi(a, 16));
+
+        LinearLayout head = Ui.row(a);
+        IconView ic = new IconView(a, Icons.PROXY, 0xFFFFFFFF);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dpi(a, 26), Ui.dpi(a, 26));
+        ilp.rightMargin = Ui.dpi(a, 12);
+        head.addView(ic, ilp);
+        LinearLayout col = Ui.column(a);
+        col.addView(Ui.boldText(a, active != null ? "代理已启用" : "未启用代理", 16f, 0xFFFFFFFF));
+        String sub;
+        if (active != null) {
+            sub = "出口 " + (nowName.isEmpty() ? active.name : nowName)
+                    + (ProxyManager.viaCore ? " · 内核 127.0.0.1:" + MihomoCore.port() : " · 直连节点");
+        } else {
+            sub = ProxyManager.supported() ? "浏览器流量直连网络" : "当前内核不支持应用级代理";
+        }
+        col.addView(Ui.text(a, sub, 11.5f, 0xCCFFFFFF));
+        head.addView(col, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(head);
+
+        LinearLayout acts = Ui.row(a);
+        acts.setPadding(0, Ui.dpi(a, 14), 0, 0);
+        TextView offBtn = miniBtn(a, t, "关闭代理", 0x33FFFFFF, 0xFFFFFFFF);
+        offBtn.setOnClickListener(v -> ProxyManager.clear(a, (ok, msg) -> {
+            a.toast(msg);
+            refresh(a, t, s);
+        }));
+        acts.addView(offBtn);
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp2.leftMargin = Ui.dpi(a, 8);
+        TextView importBtn = miniBtn(a, t, "导入订阅", 0xFFFFFFFF, t.accent);
+        importBtn.setOnClickListener(v -> importSub(a, t, s));
+        acts.addView(importBtn, blp2);
+        card.addView(acts);
+        body.addView(card);
+
+        // ---------------- 智能分流
+        body.addView(Widgets.sectionTitle(a, t, "智能分流", null, null));
+        LinearLayout smart = Widgets.card(a, t);
+        LinearLayout.LayoutParams smp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        smp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+        smart.setLayoutParams(smp);
+
+        smart.addView(switchRow(a, t, Icons.BOLT, "自动测速选最快",
+                "内核持续测速，始终使用延迟最低的节点", Prefs.autoBest(a), v -> {
+                    Prefs.setAutoBest(a, v);
+                    if (MihomoCore.isRunning() && ProxyManager.viaCore) {
+                        switchAsync(a, t, s, v ? MihomoCore.GROUP_AUTO : currentName(), null);
+                    }
+                }));
+        smart.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
+        smart.addView(switchRow(a, t, Icons.REFRESH, "断流自动切换",
+                "当前节点连续探测失败时自动换成可用节点", Prefs.failover(a), v -> {
+                    Prefs.setFailover(a, v);
+                    if (v && MihomoCore.isRunning() && ProxyManager.viaCore) {
+                        ProxyBrain.startWatchdog();
+                        a.toast("断流看门狗已开启");
+                    } else {
+                        ProxyBrain.stopWatchdog();
+                        if (!v) a.toast("已关闭断流自动切换");
+                    }
+                }));
+        smart.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
+
+        LinearLayout routeRow = Ui.column(a);
+        routeRow.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 12), Ui.dpi(a, 20), Ui.dpi(a, 14));
+        LinearLayout routeHead = Ui.row(a);
+        routeHead.addView(Ui.text(a, "分流规则", 15f, t.textPrimary),
+                Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        final boolean global = "global".equals(Prefs.routeMode(a));
+        routeHead.addView(Ui.text(a, global ? "全局代理" : "国内直连", 12f, t.accent));
+        routeRow.addView(routeHead);
+        TextView routeSub = Ui.text(a,
+                global ? "所有请求都经代理转发" : "内置 " + cnCount(a) + " 条国内域名直连，其余走代理",
+                12f, t.textSecondary);
+        routeSub.setPadding(0, Ui.dpi(a, 2), 0, 0);
+        routeRow.addView(routeSub);
+
+        LinearLayout routeChips = Ui.row(a);
+        routeChips.setPadding(0, Ui.dpi(a, 10), 0, 0);
+        routeChips.addView(routeChip(a, t, "规则分流", !global, v -> setRoute(a, t, s, "rule")),
+                Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        rlp.leftMargin = Ui.dpi(a, 8);
+        routeChips.addView(routeChip(a, t, "全局代理", global, v -> setRoute(a, t, s, "global")), rlp);
+        routeRow.addView(routeChips);
+        smart.addView(routeRow);
+        body.addView(smart);
+
+        body.addView(Widgets.label(a, t,
+                "· HTTP / SOCKS5 节点由浏览器直接连接\n"
+                        + "· SS / VMess / VLESS / Trojan / Hysteria2 由内置内核接管\n"
+                        + "· 切换节点与分流模式即时生效，不需要重启内核"));
+
+        // ---------------- 内核信息
+        if (MihomoCore.isRunning()) {
+            body.addView(Widgets.sectionTitle(a, t, "内核", null, null));
+            LinearLayout coreCard = Widgets.card(a, t);
+            LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            klp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+            coreCard.setLayoutParams(klp);
+            LinearLayout box = Ui.column(a);
+            box.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 14), Ui.dpi(a, 18), Ui.dpi(a, 14));
+            box.addView(Ui.boldText(a, "Clash.Meta · " + MihomoCore.abi()
+                    + " · 127.0.0.1:" + MihomoCore.port(), 12.5f, t.textPrimary));
+            box.addView(Ui.text(a, "当前出口：" + currentName()
+                    + "　模式：" + (global ? "全局" : "规则分流")
+                    + (ProxyBrain.watchdogRunning() ? "　看门狗：开" : ""), 11f, t.textSecondary));
+            String lg = MihomoCore.log();
+            if (lg.length() > 600) lg = "…" + lg.substring(lg.length() - 600);
+            TextView logTv = Ui.text(a, lg.trim().isEmpty() ? "（暂无输出）" : lg.trim(), 10f, t.textTertiary);
+            logTv.setTypeface(android.graphics.Typeface.MONOSPACE);
+            logTv.setPadding(0, Ui.dpi(a, 8), 0, 0);
+            box.addView(logTv);
+            coreCard.addView(box);
+            body.addView(coreCard);
+        }
+
+        // ---------------- 本机 Clash 快捷
+        body.addView(Widgets.sectionTitle(a, t, "本机内核", null, null));
+        LinearLayout quick = Widgets.card(a, t);
+        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qlp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+        quick.setLayoutParams(qlp);
+        quick.addView(localRow(a, t, s, "本机 Clash 混合端口", "127.0.0.1", 7890, "http"));
+        quick.addView(Ui.divider(a, t.divider, Ui.dpi(a, 18)));
+        quick.addView(localRow(a, t, s, "本机 Clash SOCKS5", "127.0.0.1", 7891, "socks5"));
+        quick.addView(Ui.divider(a, t.divider, Ui.dpi(a, 18)));
+        quick.addView(localRow(a, t, s, "本机 Clash Verge", "127.0.0.1", 7897, "http"));
+        body.addView(quick);
+
+        // ---------------- 订阅
+        List<ProxyStore.Sub> subs = ProxyStore.subs(a);
+        List<ProxyEntry> entries = ProxyStore.entries(a);
+        if (!subs.isEmpty()) {
+            String subAction = ProxyUpdater.busy() ? "更新中…" : "全部更新";
+            android.view.View.OnClickListener subClick = v -> {
+                a.toast("正在更新订阅…");
+                ProxyUpdater.update(a, true, (n, changed, msg) -> {
+                    a.toast(msg);
+                    refresh(a, t, s);
+                });
+            };
+            body.addView(Widgets.sectionTitle(a, t, "订阅", subAction, subClick));
+            LinearLayout subCard = Widgets.card(a, t);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+            subCard.setLayoutParams(slp);
+            for (int i = 0; i < subs.size(); i++) {
+                ProxyStore.Sub sb = subs.get(i);
+                final String subName = sb.name;
+                LinearLayout row = Widgets.row(a, t, Icons.DNS, sb.name,
+                        sb.count + " 个节点 · " + ago(sb.ts), null, v -> {
+                            s.dismiss();
+                            a.promptUrl("刷新订阅", "填写 Clash 订阅链接", sb.url, (value, ok) -> {
+                                if (!ok || value.isEmpty()) return;
+                                fetchSub(a, t, subName, value, null);
+                            });
+                        });
+                row.setOnLongClickListener(v -> {
+                    PromptSheet.confirm(a, t, "删除订阅", "将移除「" + subName + "」及其节点。", "删除", () -> {
+                        ProxyStore.removeSub(a, subName);
+                        if (ProxyManager.active != null) {
+                            ProxyManager.clear(a, (ok, msg) -> a.updateHomeStatus());
+                        }
+                        refresh(a, t, s);
+                    });
+                    return true;
+                });
+                subCard.addView(row);
+                if (i < subs.size() - 1) subCard.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
+            }
+            body.addView(subCard);
+        }
+        showNodes(a, t, s, entries, global);
+        s.show();
+        autoRefresh(a, t, s);
+    }
+
+    /** 节点区：自动选择入口 + 按订阅分组的节点列表。 */
+    private static void showNodes(MainActivity a, Theme t, Sheet s, List<ProxyEntry> entries, boolean global) {
+        LinearLayout body = s.body();
+        boolean coreOn = MihomoCore.isRunning();
+        String speedAction = entries.isEmpty() ? null : (coreOn ? "测速选最快" : "测速");
+        android.view.View.OnClickListener speedClick = entries.isEmpty() ? null : v -> {
+            a.toast("正在测速（走代理链路，请稍候）…");
+            ProxyBrain.pickFastest(entries, (tested, ok, best, msg) -> {
+                a.toast(msg);
+                if (coreOn) a.updateHomeStatus();
+                refresh(a, t, s);
+            });
+        };
+        body.addView(Widgets.sectionTitle(a, t, "节点", speedAction, speedClick));
+
+        if (entries.isEmpty()) {
+            LinearLayout empty = Widgets.card(a, t);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+            empty.setLayoutParams(elp);
+            LinearLayout box = Ui.column(a);
+            box.setGravity(Gravity.CENTER);
+            box.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 26), Ui.dpi(a, 20), Ui.dpi(a, 26));
+            IconView emptyIc = new IconView(a, Icons.PROXY, t.textTertiary);
+            emptyIc.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 34), Ui.dpi(a, 34)));
+            box.addView(emptyIc);
+            TextView tv = Ui.text(a, "还没有导入订阅", 13f, t.textSecondary);
+            tv.setPadding(0, Ui.dpi(a, 10), 0, 0);
+            box.addView(tv);
+            TextView hint = Ui.text(a, "点击上方「导入订阅」粘贴 Clash 订阅链接", 11.5f, t.textTertiary);
+            hint.setPadding(0, Ui.dpi(a, 4), 0, 0);
+            box.addView(hint);
+            empty.addView(box);
+            body.addView(empty);
+            return;
+        }
+
+        LinearLayout nodeCard = Widgets.card(a, t);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.setMargins(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
+        nodeCard.setLayoutParams(nlp);
+        if (coreOn) {
+            nodeCard.addView(nodeRow(a, t, s, autoEntry(), true));
+            nodeCard.addView(Ui.divider(a, t.divider, Ui.dpi(a, 18)));
+        }
+        String lastSub = null;
+        for (int i = 0; i < entries.size(); i++) {
+            ProxyEntry e = entries.get(i);
+            if (e.subName != null && !e.subName.isEmpty() && !e.subName.equals(lastSub)) {
+                lastSub = e.subName;
+                TextView gh = Ui.boldText(a, "订阅 · " + lastSub, 11f, t.textTertiary);
+                gh.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 12), 0, Ui.dpi(a, 4));
+                nodeCard.addView(gh);
+            }
+            nodeCard.addView(nodeRow(a, t, s, e, false));
+            if (i < entries.size() - 1) nodeCard.addView(Ui.divider(a, t.divider, Ui.dpi(a, 18)));
+        }
+        body.addView(nodeCard);
+    }
+
+    /** 面板打开时按需自动更新订阅（12 小时一次，失败后 10 分钟内不重试）。 */
+    private static void autoRefresh(MainActivity a, Theme t, Sheet s) {
+        long now = System.currentTimeMillis();
+        if (ProxyUpdater.hasDue(a) && now - lastAutoAttempt > 10 * 60 * 1000L) {
+            lastAutoAttempt = now;
+            ProxyUpdater.update(a, false, (n, changed, msg) -> {
+                if (n > 0 && s.isShown()) refresh(a, t, s);
+            });
+        }
+    }
+
+    private static void setRoute(MainActivity a, Theme t, Sheet s, final String mode) {
+        Prefs.setRouteMode(a, mode);
+        if (!MihomoCore.isRunning()) {
+            a.toast("global".equals(mode) ? "已设为全局代理，连接节点后生效" : "已设为规则分流，连接节点后生效");
+            refresh(a, t, s);
+            return;
+        }
+        a.toast("正在切换分流模式…");
+        // 控制接口要走网络，必须离开主线程
+        new Thread(() -> {
+            final boolean ok = CoreApi.setMode(mode);
+            a.post(() -> {
+                a.toast(ok
+                        ? ("global".equals(mode) ? "已切换为全局代理" : "已切换为规则分流：国内直连")
+                        : "切换失败，请稍后重试");
+                a.updateHomeStatus();
+                refresh(a, t, s);
+            });
+        }, "mica-mode").start();
+    }
+
+    private static void importSub(MainActivity a, Theme t, Sheet old) {
+        PromptSheet.show(a, t, "导入 Clash 订阅", "粘贴订阅链接（支持 base64 / YAML）", "", "导入",
+                android.text.InputType.TYPE_TEXT_VARIATION_URI, (value, ok) -> {
+                    if (!ok || value.isEmpty()) return;
+                    String name = "订阅 " + (ProxyStore.subs(a).size() + 1);
+                    fetchSub(a, t, name, value, old);
+                });
+    }
+
+    private static void fetchSub(MainActivity a, Theme t, String name, String url, Sheet old) {
+        a.toast("正在拉取订阅…");
+        SubscriptionFetcher.fetch(url, name, BrowserFactoryUA(), (result, error) -> {
+            if (error != null && !error.isEmpty()) {
+                a.toast("导入失败: " + error);
+                return;
+            }
+            ProxyStore.Sub sub = new ProxyStore.Sub();
+            sub.id = "sub_" + System.currentTimeMillis();
+            sub.name = name;
+            sub.url = url;
+            sub.ts = System.currentTimeMillis();
+            sub.count = result.entries.size();
+            ProxyStore.mergeSub(a, sub, result.entries);
+            ProxyStore.saveSubYaml(a, name, result.source);
+            a.toast("已导入 " + result.entries.size() + " 个节点");
+            if (old != null) old.dismiss();
+            a.postDelayed(a::openProxy, 260);
+        });
+    }
+
+    private static String BrowserFactoryUA() {
+        return "MicaBrowser/1.0 (Android) ClashforWindows/0.20.39";
+    }
+
+    private static View localRow(MainActivity a, Theme t, Sheet s, String name, String host, int port, String type) {
+        ProxyEntry e = new ProxyEntry();
+        e.name = name;
+        e.server = host;
+        e.port = port;
+        e.type = type;
+        return nodeRow(a, t, s, e, false);
+    }
+
+    private static View nodeRow(MainActivity a, Theme t, Sheet s, final ProxyEntry e, final boolean isAuto) {
+        LinearLayout row = Ui.row(a);
+        row.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 12), Ui.dpi(a, 16), Ui.dpi(a, 12));
+
+        String cur = currentName();
+        boolean isActive = MihomoCore.isRunning()
+                ? (isAuto ? MihomoCore.GROUP_AUTO.equals(cur) : e.name.equals(cur))
+                : (ProxyManager.active != null && ProxyManager.active.id().equals(e.id()));
+
+        LinearLayout txt = Ui.column(a);
+        LinearLayout nameRow = Ui.row(a);
+        TextView name = Ui.ellipsize(Ui.text(a, isAuto ? "自动选择（最快节点）" : e.name, 14f, t.textPrimary));
+        nameRow.addView(name, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView typeChip = Widgets.chip(a, t, isAuto ? "智能" : e.displayType(),
+                e.directlyUsable() ? t.accent3 : t.accent2);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = Ui.dpi(a, 6);
+        nameRow.addView(typeChip, tlp);
+        txt.addView(nameRow);
+
+        int ms = ProxyBrain.latencyOf(e);
+        String lat;
+        if (isAuto) lat = "内核持续测速，自动使用延迟最低的节点";
+        else if (e.testing) lat = "测速中…";
+        else lat = ms > 0 ? (ms + " ms") : (e.testError.isEmpty() ? "未测速" : "不可达");
+        TextView sub = Ui.text(a, (isAuto ? "" : e.server + ":" + e.port + " · ") + lat, 11f,
+                (isAuto || ms > 0) ? t.accent3 : t.textTertiary);
+        sub.setPadding(0, Ui.dpi(a, 3), 0, 0);
+        txt.addView(sub);
+        row.addView(txt, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        Widgets.Radio r = new Widgets.Radio(a).colors(t.accent, t.dark ? 0x44FFFFFF : 0x33000000);
+        r.setChecked(isActive);
+        row.addView(r);
+
+        row.setOnClickListener(v -> {
+            if (isAuto) {
+                if (MihomoCore.isRunning()) switchAsync(a, t, s, MihomoCore.GROUP_AUTO, null);
+                else startCoreAuto(a, t, s);
+                return;
+            }
+            if (e.directlyUsable()) {
+                if (MihomoCore.isRunning()) switchAsync(a, t, s, e.name, e);
+                else applyDirect(a, s, e);
+                return;
+            }
+            if (MihomoCore.isRunning()) switchAsync(a, t, s, e.name, e);
+            else startCore(a, t, s, e);
+        });
+        row.setOnLongClickListener(v -> {
+            if (isAuto) return true;
+            ProxyBrain.testAll(java.util.Collections.singletonList(e), (tested, ok, best, msg) -> {
+                int v2 = ProxyBrain.latencyOf(e);
+                a.toast(v2 > 0 ? (e.name + " · " + v2 + " ms") : (e.name + " · 不可达"));
+                refresh(a, t, s);
+            });
+            return true;
+        });
+        GradientDrawable rb = Ui.round(0x00000000, Ui.dpi(a, 14));
+        Ui.addRipple(row, rb, t.dark ? 0x22FFFFFF : 0x12000000);
+        return row;
+    }
+
+    private static void applyDirect(MainActivity a, Sheet s, ProxyEntry e) {
+        s.dismiss();
+        ProxyManager.apply(a, e, (ok, msg) -> {
+            a.toast(msg);
+            a.updateHomeStatus();
+            a.applyWebSettings();
+            a.postDelayed(a::openProxy, 240);
+        });
+    }
+
+    /** 内核已运行时在线切换节点（毫秒级，不重启进程）。 */
+    private static void switchAsync(MainActivity a, Theme t, Sheet s, final String name, final ProxyEntry fallback) {
+        if (name == null || name.isEmpty()) return;
+        a.toast("正在切换…");
+        new Thread(() -> {
+            final boolean ok = MihomoCore.switchNode(name);
+            a.post(() -> {
+                if (ok) {
+                    a.toast("已切换到 " + name);
+                    a.updateHomeStatus();
+                    refresh(a, t, s);
+                } else if (fallback != null) {
+                    startCore(a, t, s, fallback);
+                } else {
+                    a.toast("切换失败，请重新选择节点");
+                }
+            });
+        }, "mica-switch").start();
+    }
+
+    private static void refresh(MainActivity a, Theme t, Sheet old) {
+        old.dismiss();
+        a.postDelayed(a::openProxy, 130);
+    }
+
+    /** 用内置 mihomo 内核启用 SS / VMess / Trojan 等节点。 */
+    private static void startCore(MainActivity a, Theme t, Sheet s, final ProxyEntry e) {
+        List<ProxyEntry> peers = siblings(a, e);
+        s.dismiss();
+        a.toast("正在启动 " + e.displayType() + " 内核…");
+        MihomoCore.start(a, e, peers, (ok, msg) -> {
+            if (!ok) {
+                a.toast("内核启动失败: " + msg);
+                a.postDelayed(a::openProxy, 1000);
+                return;
+            }
+            ProxyManager.applyLocal(a, MihomoCore.port(), e, (ok2, msg2) -> {
+                a.toast(msg2);
+                a.updateHomeStatus();
+                a.applyWebSettings();
+                a.postDelayed(a::openProxy, 320);
+            });
+        });
+    }
+
+    /** 以"自动选择"方式启动内核：节点集合取自最近一次订阅。 */
+    private static void startCoreAuto(MainActivity a, Theme t, Sheet s) {
+        List<ProxyEntry> all = ProxyStore.entries(a);
+        if (all.isEmpty()) {
+            a.toast("请先导入订阅");
+            return;
+        }
+        ProxyEntry seed = all.get(0);
+        List<ProxyEntry> peers = siblings(a, seed);
+        s.dismiss();
+        a.toast("正在启动内核…");
+        MihomoCore.start(a, seed, peers, (ok, msg) -> {
+            if (!ok) {
+                a.toast("内核启动失败: " + msg);
+                a.postDelayed(a::openProxy, 1000);
+                return;
+            }
+            // 内核刚起来时默认可能停在具体节点上，这里显式切到自动分组（网络调用放到子线程）
+            new Thread(() -> {
+                MihomoCore.switchNode(MihomoCore.GROUP_AUTO);
+                ProxyEntry display = autoEntry();
+                a.post(() -> ProxyManager.applyLocalActive(a, MihomoCore.port(), display, seed.id(), (ok2, msg2) -> {
+                    a.toast(ok2 ? "已启用：内核自动选择最快节点" : msg2);
+                    a.updateHomeStatus();
+                    a.applyWebSettings();
+                    a.postDelayed(a::openProxy, 320);
+                }));
+            }, "mica-auto").start();
+        });
+    }
+
+    /** 同一订阅下的节点（内核配置里只会包含这些）。 */
+    private static List<ProxyEntry> siblings(MainActivity a, ProxyEntry e) {
+        List<ProxyEntry> peers = new ArrayList<>();
+        String sub = e == null || e.subName == null ? "" : e.subName;
+        for (ProxyEntry x : ProxyStore.entries(a)) {
+            String xs = x.subName == null ? "" : x.subName;
+            if (xs.equals(sub)) peers.add(x);
+        }
+        return peers;
+    }
+
+    private static TextView miniBtn(MainActivity a, Theme t, String text, int bg, int fg) {
+        TextView tv = Ui.boldText(a, text, 12.5f, fg);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 8), Ui.dpi(a, 16), Ui.dpi(a, 8));
+        tv.setBackground(Ui.round(bg, Ui.dpi(a, 16)));
+        return tv;
+    }
+
+    private static TextView routeChip(MainActivity a, Theme t, String text, boolean on,
+                                      View.OnClickListener l) {
+        TextView tv = Ui.boldText(a, text, 12.5f, on ? 0xFFFFFFFF : t.textSecondary);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(Ui.dpi(a, 12), Ui.dpi(a, 8), Ui.dpi(a, 12), Ui.dpi(a, 8));
+        GradientDrawable bg = on ? Ui.gradient(new int[]{t.accent, t.accent2}, Ui.dpi(a, 18))
+                : Ui.round(t.dark ? 0x1AFFFFFF : 0x0F000000, Ui.dpi(a, 18));
+        tv.setBackground(bg);
+        tv.setOnClickListener(l);
+        return tv;
+    }
+
+    private interface BoolConsumer {
+        void accept(boolean v);
+    }
+
+    private static View switchRow(MainActivity a, Theme t, int icon, String title, String sub,
+                                  boolean value, BoolConsumer onChange) {
+        Widgets.Toggle tg = new Widgets.Toggle(a)
+                .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
+                .checked(value);
+        LinearLayout row = Widgets.row(a, t, icon, title, sub, tg, null);
+        row.setOnClickListener(v -> {
+            tg.set(!tg.isChecked());
+            onChange.accept(tg.isChecked());
+        });
+        Ui.addRipple(row, Ui.round(0x00000000, Ui.dpi(a, 14)),
+                t.dark ? 0x18FFFFFF : 0x0D000000);
+        return row;
+    }
+}

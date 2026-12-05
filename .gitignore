@@ -1,0 +1,25 @@
+# Gradle 与构建产物
+.gradle/
+build/
+app/build/
+*.apk
+*.aab
+.kotlin/
+captures/
+local.properties
+
+# 签名材料：绝不入库
+keystore.properties
+*.jks
+*.keystore
+
+# 离线依赖镜像（约 2.7GB）。需要用离线构建时在本地自行准备，见 README
+m2repo/
+
+# 工具与临时文件
+.idea/
+*.iml
+shots/
+dist/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,312 @@
+package com.mica.browser.plugin;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.util.Log;
+
+import com.mica.browser.data.Prefs;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * 插件的安装 / 列表 / 启停。插件都放在 filesDir/plugins/&lt;id&gt;/ 下，
+ * 一个目录就是一份插件（manifest.json + main.js + style.css）。
+ */
+public final class PluginStore {
+
+    private static final String TAG = "PluginStore";
+    private static final String ROOT = "plugins";
+
+    private PluginStore() {}
+
+    public static File root(Context c) {
+        File d = new File(c.getFilesDir(), ROOT);
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    public static List<Plugin> list(Context c) {
+        List<Plugin> out = new ArrayList<>();
+        File[] dirs = root(c).listFiles();
+        if (dirs == null) return out;
+        for (File d : dirs) {
+            if (!d.isDirectory()) continue;
+            Plugin p = load(c, d);
+            if (p != null) out.add(p);
+        }
+        Collections.sort(out, (a, b) -> {
+            if (a.builtin() != b.builtin()) return a.builtin() ? -1 : 1;
+            return a.manifest.name.compareToIgnoreCase(b.manifest.name);
+        });
+        return out;
+    }
+
+    public static Plugin load(Context c, File dir) {
+        File mf = new File(dir, "manifest.json");
+        if (!mf.exists()) return null;
+        try {
+            String json = readText(mf);
+            PluginManifest m = PluginManifest.parse(json);
+            if (m.id.isEmpty()) m.id = dir.getName();
+            if (m.name.isEmpty()) m.name = m.id;
+            return new Plugin(dir, m, isEnabled(c, m.id, m.defaultEnabled));
+        } catch (Throwable t) {
+            Log.w(TAG, "读取插件失败 " + dir.getName() + ": " + t);
+            return null;
+        }
+    }
+
+    public static Plugin find(Context c, String id) {
+        for (Plugin p : list(c)) {
+            if (p.id().equals(id)) return p;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- 启停
+
+    private static String key(String id) {
+        return "plugin_on_" + id;
+    }
+
+    public static boolean isEnabled(Context c, String id, boolean def) {
+        return Prefs.getBool(c, key(id), def);
+    }
+
+    public static void setEnabled(Context c, String id, boolean on) {
+        Prefs.setBool(c, key(id), on);
+    }
+
+    // ---------------------------------------------------------------- 安装
+
+    public static class Result {
+        public boolean ok;
+        public String message;
+        public String id;
+
+        static Result ok(String id, String name) {
+            Result r = new Result();
+            r.ok = true;
+            r.id = id;
+            r.message = "已安装：" + name;
+            return r;
+        }
+
+        static Result fail(String msg) {
+            Result r = new Result();
+            r.message = msg;
+            return r;
+        }
+    }
+
+    /** 从 zip 安装（zip 根目录或单层子目录里放 manifest.json 都可以）。 */
+    public static Result installZip(Context c, InputStream in) {
+        File tmp = new File(c.getCacheDir(), "plugin_tmp_" + System.currentTimeMillis());
+        try {
+            if (!tmp.mkdirs()) return Result.fail("无法创建临时目录");
+            unzip(in, tmp);
+            File mf = new File(tmp, "manifest.json");
+            if (!mf.exists()) {
+                // 允许 zip 里多包一层目录
+                File[] kids = tmp.listFiles();
+                if (kids != null) {
+                    for (File k : kids) {
+                        if (k.isDirectory() && new File(k, "manifest.json").exists()) {
+                            mf = new File(k, "manifest.json");
+                            tmp = k;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!mf.exists()) return Result.fail("包里没有 manifest.json");
+            PluginManifest m = PluginManifest.parse(readText(mf));
+            if (m.id.isEmpty()) m.id = "plugin-" + System.currentTimeMillis();
+            if (m.name.isEmpty()) m.name = m.id;
+            if (m.js.isEmpty() && m.css.isEmpty()) return Result.fail("清单里 js / css 都是空的");
+            if (!safeId(m.id)) return Result.fail("插件 id 只能包含字母、数字、- 和 _");
+
+            File dest = new File(root(c), m.id);
+            if (dest.exists()) deleteDir(dest);
+            if (!tmp.renameTo(dest)) {
+                copyDir(tmp, dest);
+            }
+            // 新装的插件默认开启
+            setEnabled(c, m.id, true);
+            PluginEngine.clearCache();
+            return Result.ok(m.id, m.name);
+        } catch (Throwable t) {
+            return Result.fail("安装失败：" + t);
+        } finally {
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
+            deleteDir(tmp);
+        }
+    }
+
+
+    /** 直接安装油猴脚本（.user.js）。 */
+    public static Result installUserscript(Context c, String fileName, String text) {
+        try {
+            if (text == null || text.trim().isEmpty()) return Result.fail("脚本内容是空的");
+            if (!text.contains("==UserScript==")) return Result.fail("不是有效的油猴脚本（缺少元数据块）");
+            PluginManifest m = PluginManifest.parseUserscript(text, fileName);
+            if (!safeId(m.id)) return Result.fail("脚本名无法生成合法 id");
+            File dest = new File(root(c), m.id);
+            if (dest.exists()) deleteDir(dest);
+            if (!dest.mkdirs()) return Result.fail("无法创建插件目录");
+            writeText(new File(dest, "manifest.json"), m.toJson());
+            writeText(new File(dest, "main.js"), text);
+            setEnabled(c, m.id, true);
+            PluginEngine.clearCache();
+            return Result.ok(m.id, m.name + "（油猴脚本）");
+        } catch (Throwable t) {
+            return Result.fail("安装脚本失败：" + t);
+        }
+    }
+
+    public static Result delete(Context c, Plugin p) {
+        if (p == null) return Result.fail("插件不存在");
+        if (p.builtin()) {
+            // 内置插件删了下次启动还会回来，直接提示停用
+            setEnabled(c, p.id(), false);
+            PluginEngine.clearCache();
+            return Result.fail("内置插件不能删除，已为你停用");
+        }
+        boolean ok = deleteDir(p.dir);
+        PluginEngine.clearCache();
+        return ok ? Result.ok(p.id(), p.manifest.name) : Result.fail("删除失败");
+    }
+
+    // ---------------------------------------------------------------- 内置插件
+
+    /** 首次启动把 assets/plugins 下的内置插件铺到 filesDir（不覆盖用户改动）。 */
+    public static void seedBuiltins(Context c) {
+        AssetManager am = c.getAssets();
+        try {
+            String[] ids = am.list(ROOT);
+            if (ids == null || ids.length == 0) return;
+            for (String id : ids) {
+                File dest = new File(root(c), "builtin-" + id);
+                if (dest.exists()) continue;
+                String[] files = am.list(ROOT + "/" + id);
+                if (files == null || files.length == 0) continue;
+                if (!dest.mkdirs()) continue;
+                for (String f : files) {
+                    copyAsset(am, ROOT + "/" + id + "/" + f, new File(dest, f));
+                }
+                // 内置插件的 id 以 builtin- 开头，避免和用户装的撞车
+                File mf = new File(dest, "manifest.json");
+                if (mf.exists()) {
+                    try {
+                        PluginManifest m = PluginManifest.parse(readText(mf));
+                        m.id = "builtin-" + id;
+                        writeText(mf, m.toJson());
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "内置插件初始化失败：" + t);
+        }
+    }
+
+    // ---------------------------------------------------------------- 工具
+
+    private static boolean safeId(String id) {
+        if (id.isEmpty() || id.length() > 64) return false;
+        for (int i = 0; i < id.length(); i++) {
+            char ch = id.charAt(i);
+            boolean ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static String readText(File f) throws Exception {
+        try (InputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            return bo.toString("UTF-8");
+        }
+    }
+
+    static void writeText(File f, String s) throws Exception {
+        try (OutputStream out = new FileOutputStream(f)) {
+            out.write(s.getBytes("UTF-8"));
+        }
+    }
+
+    private static void unzip(InputStream in, File dir) throws Exception {
+        try (ZipInputStream zi = new ZipInputStream(in)) {
+            ZipEntry e;
+            byte[] buf = new byte[8192];
+            while ((e = zi.getNextEntry()) != null) {
+                String name = e.getName();
+                if (name.contains("..") || name.startsWith("/")) continue;   // 防目录穿越
+                File out = new File(dir, name);
+                if (e.isDirectory()) {
+                    out.mkdirs();
+                    continue;
+                }
+                File parent = out.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                try (OutputStream os = new FileOutputStream(out)) {
+                    int n;
+                    while ((n = zi.read(buf)) > 0) os.write(buf, 0, n);
+                }
+            }
+        }
+    }
+
+    private static void copyAsset(AssetManager am, String path, File dest) {
+        try (InputStream in = am.open(path); OutputStream os = new FileOutputStream(dest)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+        } catch (Throwable t) {
+            Log.w(TAG, "复制内置资源失败 " + path);
+        }
+    }
+
+    private static void copyDir(File from, File to) throws Exception {
+        to.mkdirs();
+        File[] kids = from.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            File target = new File(to, k.getName());
+            if (k.isDirectory()) copyDir(k, target);
+            else {
+                try (InputStream in = new FileInputStream(k); OutputStream os = new FileOutputStream(target)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                }
+            }
+        }
+    }
+
+    public static boolean deleteDir(File f) {
+        if (f == null || !f.exists()) return true;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteDir(k);
+        }
+        return f.delete();
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "no-autoplay",
+  "name": "禁止自动播放",
+  "version": "1.0",
+  "description": "拦住网页里自动播放的视频和音频，只在你点击后才播放",
+  "author": "Mica 内置",
+  "matches": ["*://*/*"],
+  "run_at": "start",
+  "js": "main.js",
+  "default_enabled": true
+}

@@ -1,0 +1,10 @@
+{
+  "id": "video-speed",
+  "name": "视频倍速",
+  "version": "1.0",
+  "description": "给网页里的视频加一个悬浮倍速按钮，点一下切换 1x / 1.5x / 2x / 3x",
+  "author": "Mica 内置",
+  "matches": ["*://*/*"],
+  "run_at": "end",
+  "js": "main.js"
+}

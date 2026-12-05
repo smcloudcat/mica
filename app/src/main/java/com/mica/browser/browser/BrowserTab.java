@@ -1,0 +1,42 @@
+package com.mica.browser.browser;
+
+import android.graphics.Bitmap;
+import android.webkit.WebView;
+
+/** 单个标签页。 */
+public class BrowserTab {
+
+    public long id;
+    public WebView web;
+    public String url = "";
+    public String title = "";
+    public boolean incognito;
+    public boolean isHome = true;
+    /** 主文档加载失败（用于错误页占位，导航开始时清除）。 */
+    public boolean error;
+    public int errorCode;
+    public String errorDesc = "";
+    public String errorUrl = "";
+    public int progress;
+    public Bitmap favicon;
+
+    public BrowserTab(long id, boolean incognito) {
+        this.id = id;
+        this.incognito = incognito;
+    }
+
+    public String displayTitle() {
+        if (error) return "页面加载失败";
+        if (title != null && !title.trim().isEmpty()) return title;
+        if (isHome) return "新标签页";
+        return url == null ? "" : url;
+    }
+
+    public boolean canGoBack() {
+        return web != null && web.canGoBack();
+    }
+
+    public boolean canGoForward() {
+        return web != null && web.canGoForward();
+    }
+}

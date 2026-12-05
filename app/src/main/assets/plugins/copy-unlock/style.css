@@ -1,0 +1,9 @@
+/* 让所有元素都能被选中：contenteditable 区域保持原样 */
+html, body, div, span, p, article, section, li, td, th, h1, h2, h3, h4, h5, h6, pre, code {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+/* 有些站点用 ::selection 透明来"藏"选择效果 */
+::selection { background: rgba(77, 124, 255, .35) !important; color: inherit !important; }
+input, textarea, [contenteditable="true"] { -webkit-user-select: text !important; }
