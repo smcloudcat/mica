@@ -119,6 +119,7 @@ public final class BrowserFactory {
                 if (url == null || !url.startsWith("about:")) tab.isHome = false;
                 tab.error = false;
                 if (!tab.incognito) DevTools.setCurrent(view);
+                DevTools.setMeta(view, url, null);
                 // 尽早挂 console 钩子（页面脚本可能马上就跑），失败也无害，
                 // onPageFinished 会再补一次
                 DevTools.installConsole(view);
@@ -130,6 +131,7 @@ public final class BrowserFactory {
             @Override
             public void onPageFinished(WebView view, String url) {
                 tab.url = url;
+                DevTools.setMeta(view, url, view.getTitle());
                 DevTools.restoreCache(view);
                 DevTools.installConsole(view);
                 // 资源时间线（状态码/类型/耗时）在 load 之后才有，抓两次兜住懒加载
@@ -199,6 +201,7 @@ public final class BrowserFactory {
             @Override
             public void onReceivedTitle(WebView view, String title) {
                 tab.title = title;
+                DevTools.setMeta(view, null, title);
                 host.onTitle(tab, title);
             }
 

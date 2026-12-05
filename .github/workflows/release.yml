@@ -1,0 +1,91 @@
+name: Release
+
+# 推 vX.Y.Z 标签即发布：构建签名包 → 按约定重命名 → 以 releases/vX.Y.Z.md 作为正文建 Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的已有标签（如 v1.2.0）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: 设置 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 授予 gradlew 执行权限
+        run: chmod +x gradlew
+
+      - name: 还原签名证书
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MICA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::缺少 secrets.MICA_KEYSTORE_BASE64，无法签名发布"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mica-release.jks"
+          echo "MICA_KEYSTORE_FILE=$RUNNER_TEMP/mica-release.jks" >> "$GITHUB_ENV"
+
+      - name: 单元测试
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: 构建 Release APK（双 ABI）
+        env:
+          MICA_KEYSTORE_PASSWORD: ${{ secrets.MICA_KEYSTORE_PASSWORD }}
+          MICA_KEY_ALIAS: ${{ secrets.MICA_KEY_ALIAS }}
+          MICA_KEY_PASSWORD: ${{ secrets.MICA_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: 校验签名与版本
+        run: |
+          set -e
+          RAW="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${RAW#v}"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for f in app/build/outputs/apk/release/*.apk; do
+            echo "== $f"
+            "$BT/aapt2" dump badging "$f" | grep -E '^package:|native-code'
+            "$BT/apksigner" verify --print-certs "$f" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+          done
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: 按约定重命名资产
+        run: |
+          set -e
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Mica-$VERSION-android-arm64.apk"
+          cp app/build/outputs/apk/release/app-x86_64-release.apk  "dist/Mica-$VERSION-android-x86_64.apk"
+          cd dist && sha256sum *.apk | tee SHA256SUMS.txt
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Mica ${{ env.VERSION }}
+          body_path: releases/v${{ env.VERSION }}.md
+          fail_on_unmatched_files: true
+          files: |
+            dist/Mica-*-android-arm64.apk
+            dist/Mica-*-android-x86_64.apk
+            dist/SHA256SUMS.txt

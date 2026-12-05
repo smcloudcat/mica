@@ -151,6 +151,8 @@ public final class PluginManifest {
         if (v.length() > 2 && v.startsWith("/") && v.endsWith("/")) {
             String body = v.substring(1, v.length() - 1);
             body = body.replace("^", "").replace("$", "").replace("\\.", ".");
+            // 正则里常见的 \/ 要还原成 /，否则转出来的 glob 永远匹配不上
+            body = body.replace("\\/", "/");
             body = body.replace(".*", "*").replace(".+", "*").replace("\\?", "?");
             return body;
         }

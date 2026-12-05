@@ -42,20 +42,13 @@ public final class PluginBridge {
 
     @JavascriptInterface
     public String url() {
-        try {
-            return DevTools.currentWeb() == null ? "" : DevTools.currentWeb().getUrl();
-        } catch (Throwable t) {
-            return "";
-        }
+        // 注意：本方法运行在 WebView 的 JavaBridge 线程，不能直接碰 WebView
+        return DevTools.currentUrl();
     }
 
     @JavascriptInterface
     public String title() {
-        try {
-            return DevTools.currentWeb() == null ? "" : DevTools.currentWeb().getTitle();
-        } catch (Throwable t) {
-            return "";
-        }
+        return DevTools.currentTitle();
     }
 
     /** 插件私有配置读写（按 key 存 SharedPreferences）。 */

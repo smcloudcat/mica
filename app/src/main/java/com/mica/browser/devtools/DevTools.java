@@ -15,6 +15,15 @@ public final class DevTools {
 
     /** 当前正在看的标签页 WebView（由 MainActivity 维护）。 */
     private static WebView current;
+
+    /**
+     * 当前页面的 URL / 标题缓存。
+     * WebView.getUrl()/getTitle() 只能在主线程调用，而 @JavascriptInterface 方法是
+     * 在 JavaBridge 线程被调用的，直接调会拿到 null。这里由主线程在页面回调里写好，
+     * 桥接方法只读缓存。
+     */
+    private static volatile String curUrl = "";
+    private static volatile String curTitle = "";
     private static String pickedJson;
     private static JSONObject lastReport;
     private static String lastReportTag;
@@ -29,6 +38,29 @@ public final class DevTools {
 
     public static WebView currentWeb() {
         return current;
+    }
+
+    /** 由主线程在 onPageStarted / onPageFinished / onReceivedTitle 里更新。 */
+    public static void setMeta(String url, String title) {
+        if (url != null) curUrl = url;
+        if (title != null) curTitle = title;
+    }
+
+    /**
+     * 带来源的更新：后台标签页迟到的回调不能覆盖当前页缓存，
+     * 否则插件读到的 URL / 标题会串页。
+     */
+    public static void setMeta(WebView src, String url, String title) {
+        if (src != null && current != null && src != current) return;
+        setMeta(url, title);
+    }
+
+    public static String currentUrl() {
+        return curUrl;
+    }
+
+    public static String currentTitle() {
+        return curTitle;
     }
 
     public static void setPickListener(Runnable r) {

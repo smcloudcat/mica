@@ -9,11 +9,14 @@ import android.database.sqlite.SQLiteOpenHelper;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 历史记录与书签（SQLite）。 */
+/** 历史记录、书签与标签会话（SQLite）。 */
 public class Db extends SQLiteOpenHelper {
 
     private static final String NAME = "mica.db";
-    private static final int VERSION = 1;
+    /** v2：新增 tabs 表，用于冷启动恢复标签页。 */
+    private static final int VERSION = 2;
+    /** 最多恢复的标签数，防止异常情况下列表无限增长。 */
+    private static final int MAX_TABS = 30;
     private static Db instance;
 
     public static class Item {
@@ -22,6 +25,20 @@ public class Db extends SQLiteOpenHelper {
         public String title = "";
         public long ts;
         public int visits;
+    }
+
+    /** 标签页的持久化快照（不含 WebView 内部状态）。 */
+    public static class TabRow {
+        public String url = "";
+        public String title = "";
+
+        public TabRow() {
+        }
+
+        public TabRow(String url, String title) {
+            this.url = url == null ? "" : url;
+            this.title = title == null ? "" : title;
+        }
     }
 
     public static synchronized Db get(Context c) {
@@ -38,10 +55,81 @@ public class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, title TEXT, ts INTEGER, visits INTEGER DEFAULT 1)");
         db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, title TEXT, ts INTEGER)");
         db.execSQL("CREATE INDEX idx_history_ts ON history(ts DESC)");
+        createTabs(db);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldV, int newV) {
+        if (oldV < 2) createTabs(db);
+    }
+
+    private void createTabs(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS tabs("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT, title TEXT,"
+                + " idx INTEGER, ts INTEGER)");
+    }
+
+    // ---------------------------------------------------------------- 标签会话
+
+    /**
+     * 覆盖写入当前标签快照。无痕标签不落盘（隐私），最多保留 {@link #MAX_TABS} 个。
+     * 整表替换而不是增量更新，避免残留已关闭的标签。
+     */
+    public void saveTabs(List<TabRow> rows) {
+        SQLiteDatabase db = null;
+        try {
+            db = getWritableDatabase();
+            db.beginTransaction();
+            db.delete("tabs", null, null);
+            if (rows != null) {
+                ContentValues v = new ContentValues();
+                int n = 0;
+                long now = System.currentTimeMillis();
+                for (TabRow r : rows) {
+                    if (r == null) continue;
+                    if (n >= MAX_TABS) break;
+                    v.clear();
+                    v.put("url", r.url == null ? "" : r.url);
+                    v.put("title", r.title == null ? "" : r.title);
+                    v.put("idx", n);
+                    v.put("ts", now);
+                    db.insert("tabs", null, v);
+                    n++;
+                }
+            }
+            db.setTransactionSuccessful();
+        } catch (Exception e) {
+            android.util.Log.w("MicaDb", "saveTabs 失败: " + e);
+        } finally {
+            if (db != null) {
+                try {
+                    db.endTransaction();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /** 按原始顺序读出标签快照；没有记录时返回空表。 */
+    public List<TabRow> loadTabs() {
+        List<TabRow> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT url, title FROM tabs ORDER BY idx ASC", null)) {
+            while (c.moveToNext()) {
+                out.add(new TabRow(c.getString(0), c.getString(1)));
+            }
+        } catch (Exception e) {
+            android.util.Log.w("MicaDb", "loadTabs 失败: " + e);
+        }
+        return out;
+    }
+
+    public void clearTabs() {
+        try {
+            getWritableDatabase().delete("tabs", null, null);
+        } catch (Exception e) {
+            android.util.Log.w("MicaDb", "clearTabs 失败: " + e);
+        }
     }
 
     public void addHistory(String url, String title) {

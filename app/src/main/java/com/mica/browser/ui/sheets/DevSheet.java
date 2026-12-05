@@ -455,6 +455,23 @@ public final class DevSheet {
                 })));
         content.addView(dbgRow);
 
+        LinearLayout dbgRow2 = btnRow();
+        dbgRow2.addView(pill("崩溃日志", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+            sheet.dismiss();
+            a.postDelayed(a::openCrash, 220);
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        dbgRow2.addView(gapPill(pill("制造一次崩溃", 0xFFFFFFFF, t.accent, v -> {
+            a.toast("3 秒后在后台线程崩溃，用于验证崩溃日志");
+            new Thread(() -> {
+                try {
+                    Thread.sleep(3000);
+                } catch (InterruptedException ignored) {
+                }
+                throw new RuntimeException("Mica 自测崩溃：验证崩溃日志落盘");
+            }, "mica-crash-test").start();
+        })));
+        content.addView(dbgRow2);
+
         if (source != null) sourceCard();
     }
 

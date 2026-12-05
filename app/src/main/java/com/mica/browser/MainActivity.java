@@ -134,8 +134,10 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
         navBarHeight = resDimen("navigation_bar_height", 24);
         PluginStore.seedBuiltins(this);
         buildUi();
-        newTab(false);
-        handleIntent(getIntent());
+        // 优先恢复上次的标签；没有记录才开新标签页
+        boolean restored = restoreTabs();
+        if (!restored) newTab(false);
+        handleIntent(getIntent(), restored);
         bindCoreWatcher();
         bindProxyBrain();
         restoreProxy();
@@ -610,6 +612,59 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
         selectTab(tabs.size() - 1);
     }
 
+    // ---------------------------------------------------------------- 标签持久化
+
+    /**
+     * 从数据库恢复上次的标签。无痕标签不进数据库，因此不会恢复。
+     *
+     * @return 是否恢复出了标签（false 表示需要新建一个）
+     */
+    private boolean restoreTabs() {
+        java.util.List<Db.TabRow> rows;
+        try {
+            rows = Db.get(this).loadTabs();
+        } catch (Exception e) {
+            return false;
+        }
+        if (rows == null || rows.isEmpty()) return false;
+        for (Db.TabRow r : rows) {
+            BrowserTab tab = new BrowserTab(System.nanoTime(), false);
+            String u = r.url == null ? "" : r.url;
+            boolean home = u.isEmpty() || u.startsWith("mica://") || u.equals("about:home");
+            tab.isHome = home;
+            tab.url = home ? "" : u;
+            tab.title = r.title == null ? "" : r.title;
+            tabs.add(tab);
+        }
+        int idx = Prefs.getInt(this, "tab_cur", 0);
+        if (idx < 0 || idx >= tabs.size()) idx = 0;
+        selectTab(idx);
+        BrowserTab t = current();
+        if (t != null && !t.isHome && t.url != null && !t.url.isEmpty() && t.web != null) {
+            t.web.loadUrl(t.url);
+        }
+        return true;
+    }
+
+    /** 把当前标签快照写进数据库（跳过无痕标签）。 */
+    private void saveTabs() {
+        if (tabs.isEmpty()) return;
+        BrowserTab cur = current();
+        java.util.List<Db.TabRow> rows = new ArrayList<>();
+        int curSaved = -1;
+        int lastSaved = 0;
+        for (BrowserTab t : tabs) {
+            if (t == null || t.incognito) continue;
+            if (t == cur) curSaved = rows.size();
+            String u = t.isHome ? "" : (t.url == null ? "" : t.url);
+            rows.add(new Db.TabRow(u, t.title));
+            lastSaved = rows.size() - 1;
+        }
+        Db.get(this).saveTabs(rows);
+        // 当前是无痕标签时，回到无痕页之前的那个普通标签，而不是第 1 个
+        Prefs.setInt(this, "tab_cur", curSaved >= 0 ? curSaved : lastSaved);
+    }
+
     public void selectTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
         BrowserTab prev = current();
@@ -625,6 +680,7 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
             contentHost.addView(tab.web);
         }
         DevTools.setCurrent(tab.web);
+        DevTools.setMeta(tab.web, tab.url, tab.title);
         home.setVisibility(tab.isHome ? View.VISIBLE : View.GONE);
         syncErrorView();
         updateChrome();
@@ -670,6 +726,7 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
         if (tabs.isEmpty()) {
             currentIndex = -1;
             newTab(false);
+            saveTabs();
             return;
         }
         if (currentIndex >= tabs.size()) currentIndex = tabs.size() - 1;
@@ -680,6 +737,7 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
             updateChrome();
         }
         updateChrome();
+        saveTabs();
     }
 
     public void closeAllTabs() {
@@ -692,6 +750,7 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
         tabs.clear();
         currentIndex = -1;
         newTab(false);
+        saveTabs();
     }
 
     public void reopenAsIncognito() {
@@ -923,6 +982,11 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
             return;
         }
         com.mica.browser.ui.sheets.CertSheet.show(this, theme, t.url);
+    }
+
+    /** 打开崩溃日志面板。 */
+    public void openCrash() {
+        com.mica.browser.ui.sheets.CrashSheet.show(this, theme);
     }
 
     /** 检查更新：多源查询（直连 + 多个镜像），结果用 UpdateSheet 展示。 */
@@ -1426,13 +1490,17 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        handleIntent(intent);
+        handleIntent(intent, false);
     }
 
-    private void handleIntent(Intent intent) {
+    private void handleIntent(Intent intent, boolean openInNewTab) {
         if (intent == null || intent.getData() == null) return;
         String url = intent.getData().toString();
-        new android.os.Handler(getMainLooper()).postDelayed(() -> loadUrl(url), 220);
+        new android.os.Handler(getMainLooper()).postDelayed(() -> {
+            // 冷启动恢复了旧标签时，外部链接另开一页，不覆盖用户原来正在看的页面
+            if (openInNewTab) loadUrlInNewTab(url);
+            else loadUrl(url);
+        }, 220);
     }
 
     @Override
@@ -1447,6 +1515,8 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
     @Override
     protected void onPause() {
         for (BrowserTab t : tabs) if (t.web != null) t.web.onPause();
+        // 进程可能随时被回收，退到后台前先落盘标签快照
+        saveTabs();
         super.onPause();
     }
 

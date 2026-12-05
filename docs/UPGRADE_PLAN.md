@@ -1,0 +1,253 @@
+# Mica 项目体检与升级方案
+
+> 生成时间：2026-12-05
+> 适用范围：Mica 1.1.0（`versionCode 1001000`）
+> 本文档同时作为**施工台账**：每完成一项就在「进度台账」与对应章节打勾，并记录验证方式。
+
+---
+
+## 进度台账
+
+| 编号 | 项目 | 状态 | 完成时间 | 验证方式 |
+| --- | --- | --- | --- | --- |
+| P0-1 | 标签页持久化（冷启动恢复） | ✅ 已完成 | 2026-12-05 | 模拟器：单标签 / 多标签杀进程后冷启动均恢复；无痕标签不入库 |
+| P0-2 | GitHub Actions CI | ⬜ 未开始 | — | — |
+| P0-3 | 单元测试骨架（6 项） | ✅ 已完成 | 2026-12-05 | `testDebugUnitTest` 40 用例全绿 |
+| P0-4 | R8 混淆与资源压缩 | ✅ 已完成 | 2026-12-05 | arm64 包 31.4MB → 23.4MB（-25%）；release 包实机走通首页/多站点/菜单/设置；JS 桥接自检 4 项全绿 |
+| P0-5 | 崩溃日志落盘与导出 | ✅ 已完成 | 2026-12-05 | 手动触发崩溃后 `files/crash/crash-*.txt` 落盘，设置页「崩溃日志」面板正确渲染 |
+| P1-1 | MainActivity 解耦（8 个类） | ⬜ 未开始 | — | — |
+| P1-2 | 统一调度 AppExecutors | ⬜ 未开始 | — | — |
+| P1-3 | 异常吞噬治理 | ⬜ 未开始 | — | — |
+| P2-1 | 地址栏输入建议 | ⬜ 未开始 | — | — |
+| P2-2 | 阅读模式 | ⬜ 未开始 | — | — |
+| P2-3 | 广告拦截升级（ABP 语法 / 白名单） | ⬜ 未开始 | — | — |
+| P2-4 | 精简版内核按需下载（待技术验证） | ⬜ 未开始 | — | — |
+| P2-5 | 自动检查更新 | ⬜ 未开始 | — | — |
+| P2-6 | 网页夜间完善（API 33+） | ⬜ 未开始 | — | — |
+| P3-1 | 插件权限模型 | ⬜ 未开始 | — | — |
+| P3-2 | 传输安全收口 | ⬜ 未开始 | — | — |
+| P3-3 | 无障碍 | ⬜ 未开始 | — | — |
+| P3-4 | i18n 真做 | ⬜ 未开始 | — | — |
+| P3-5 | WebDAV 同步（可选） | ⬜ 未开始 | — | — |
+| P3-6 | TUN 全局代理（可选，高风险） | ⬜ 未开始 | — | — |
+
+图例：⬜ 未开始 · 🟨 进行中 · ✅ 已完成 · ⚠️ 有保留项
+
+---
+
+## 一、现状体检
+
+### 1.1 规模与结构
+
+| 项 | 数值 |
+| --- | --- |
+| Java 文件 | 59 个 / 13,959 行 |
+| 最大文件 | `MainActivity.java` 1,459 行（约 90 个方法） |
+| 技术栈 | Java 17、minSdk 29 / targetSdk 36、AGP 9.3.1 |
+| UI 方案 | 全 Canvas 自绘（`res/` 共 13KB，`strings.xml` 仅 1 条） |
+| 原生体积 | `libmihomo.so` arm64 62MB / x86_64 66MB |
+| 单元测试 | 0 个 |
+| CI | 无 |
+
+模块划分：
+
+```
+web/      WebView 装配、滚动、广告拦截、证书
+proxy/    mihomo 内核、订阅、测速、断流切换、规则分流
+dns/      VpnService + DoH/UDP 本地 DNS
+plugin/   插件引擎、.user.js 油猴解析、GM_* 垫片
+devtools/ 控制台、网络记录、元素选取、NetProbe
+ui/       自绘控件、磨砂面板、13 个 Sheet
+update/   多源检查更新
+```
+
+### 1.2 已经做得好的
+
+- 性能优化扎实：`Backdrop` 用 PixelCopy 缩略图取样、`AuroraView` 静态渐变 + 纯变换动画、`FrostPanel` 零分配绘制。面板展开 99th 从 750ms 降到 19ms。
+- 代理完整度高：内核看门狗、测速挑优、断流自动切、订阅自动更新、规则分流。
+- 发布链路规范：签名材料走 `keystore.properties` / 环境变量，示例文件齐全且不入库。
+
+### 1.3 问题清单
+
+#### P0 · 结构性
+
+**① MainActivity 是上帝类**
+1,459 行同时承担窗口与 Insets、顶栏底栏构建、标签管理、导航、Sheet 编排、8 个外部子系统协调（代理/DNS/插件/开发工具/更新/证书/下载/文件选择）、`BrowserHost` 回调实现、Intent 路由、生命周期。后果：任何改动都要重编译整个 Activity，`BrowserHost` 20 多个回调糊在一起，完全无法单测。
+
+**② 零测试 + 零 CI**
+发布靠真机手点。上一版「发现新版本」分支即因此漏测。版本比较、ABI 选包、订阅解析、油猴元数据解析、URL 归一化都是低成本可测的纯逻辑。
+
+**③ 标签页完全没有持久化**
+`Db` 只有 `history` / `bookmarks` 两张表，`VERSION = 1`，源码中无 `onSaveInstanceState` / `saveState` / `saveTabs`。进程被系统回收后所有标签、URL、前进后退栈全丢，冷启动回首页。
+
+#### P1 · 质量债
+
+| 问题 | 证据 |
+| --- | --- |
+| 静默吞异常 | 69 处 `catch (... ignored)` |
+| 线程管理零散 | 37 处 `new Thread` / `Executors`，无统一调度与取消 |
+| 无障碍为零 | 0 个 `contentDescription`；`IconView` 为纯 `View` + Path，TalkBack 读出空白 |
+| i18n 形式化 | `resConfigs "zh","en"` 但 `strings.xml` 仅 `app_name`，文案硬编码中文 |
+| 颜色分散 | 80 处 `0xFFxxxxxx` 散落在 20 多个文件 |
+
+#### P2 · 安全与隐私
+
+**① 传输安全偏松**
+`MIXED_CONTENT_COMPATIBILITY_MODE` 允许 HTTPS 页面加载 HTTP 子资源，叠加全局 `usesCleartextTraffic="true"`。
+
+**② 插件无权限模型**
+插件 JS 以 `document-start` 注入页面上下文，可读写任意站点 DOM 与 `localStorage`；安装时无权限确认、无来源标记。
+
+**③ 广告拦截误杀风险**
+`AdBlocker` 为 60 个硬编码域名 + 路径子串规则，`/ads/`、`/track?`、`/banner/` 对整条 URL 做 `contains`，会误杀 `/downloads/`、`/trackback/` 一类正常路径；且无按站点开关。
+
+#### P3 · 体积与分发
+
+- 内核占包体 94%，不代理的用户也需下载 30MB。
+- `minifyEnabled false`，未启用 R8、资源压缩、baseline profile。
+- 双 ABI APK 手工构建上传，无 AAB、无自动发布。
+
+---
+
+## 二、升级方案
+
+### Phase 0 · 工程基线（1–2 天）
+
+| 编号 | 动作 | 落点 |
+| --- | --- | --- |
+| P0-1 | 标签页持久化 | `Db` 升 `VERSION 2` 增 `tabs` 表；`onCreate` 恢复、`onPause` 落盘 |
+| P0-2 | GitHub Actions CI | push/PR 跑构建与单测；tag 触发自动 Release 上传双 ABI |
+| P0-3 | 单元测试骨架 | `VersionCompare` / `AbiSelect` / `ClashParser` / `UserscriptMeta` / `UrlNormalize` / `AdBlockRule` |
+| P0-4 | R8 + 资源压缩 | release 开 `minifyEnabled` + `shrinkResources`，keep 覆盖 `@JavascriptInterface` 与反射点 |
+| P0-5 | 崩溃日志 | `CrashLog` 落文件，设置页可导出，不引第三方 SDK |
+
+验收：杀掉进程重进标签原样恢复；CI 绿；测试全过；release 包能装能跑。
+
+### Phase 1 · 架构解耦（3–5 天）
+
+只搬不改逻辑，每步可独立验证：
+
+| 新类 | 承接内容 | 目标行数 |
+| --- | --- | --- |
+| `ui/ChromeController` | 顶栏/底栏构建、地址栏显示、进度条、`setBarsHidden`、Insets | ~450 |
+| `browser/TabManager` | 标签集合、增删选、`onRenderGone`、持久化对接 | ~350 |
+| `browser/Navigator` | `loadUrl`/`reload`/`goBack`/`goForward`/`showHome`/URL 归一化 | ~200 |
+| `browser/WebCallbackDispatcher` | `BrowserHost` 回调分发 | ~200 |
+| `ui/SheetHost` | `showSheet`/`dismissSheet` 与各 Sheet 入口 | ~150 |
+| `net/ProxyCoordinator` | 代理监听、内核看门狗、订阅自动更新 | ~200 |
+| `net/DnsCoordinator` | DNS 服务启停与 VPN 授权回调 | ~120 |
+| `app/IntentRouter` | `handleIntent`/`onNewIntent`/`onExternalScheme` | ~80 |
+
+同时：`app/AppExecutors` 统一 io/single/main 并可取消；69 处 catch 分「可忽略 / 需记录」两类，后者走日志与开发模式控制台。
+
+### Phase 2 · 用户可感功能（约 1 周）
+
+| 优先级 | 功能 | 说明 |
+| --- | --- | --- |
+| ★★★ | 地址栏输入建议 | 历史 + 书签 + 搜索引擎候选下拉 |
+| ★★★ | 阅读模式 | JS 抽正文 + 自绘排版，字号/夜间/离线收藏 |
+| ★★★ | 广告拦截升级 | ABP 语法子集 + EasyList China 快照 + 在线更新 + 按站点白名单 |
+| ★★☆ | 精简版内核按需下载 | 待技术验证：Android 10+ 数据目录 exec 限制，验证不过改双包发布 |
+| ★★☆ | 自动检查更新 | 冷启动延迟 24h 静默查询，多源回退已有，可关 |
+| ★★☆ | 网页夜间完善 | 补齐 API 33+ `algorithmicDarkening` 路径，加跟随系统/强制/定时 |
+
+### Phase 3 · 进阶（1–2 周，按需）
+
+| 功能 | 要点 |
+| --- | --- |
+| 插件权限模型 | `manifest.json` 增 `permissions`，安装页权限确认，JS 侧拦截未声明 API |
+| 传输安全收口 | mixed content 默认 BLOCK、按站点允许；network security config 白名单；HTTP 页面显式标记 |
+| 无障碍 | `IconView` 支持 `contentDescription`，Sheet 焦点转移，TalkBack 走主流程 |
+| i18n 真做 | 抽 300+ 条到 `strings.xml`，建 `values-en` |
+| WebDAV 同步 | 书签/设置/插件开关同步，可选端到端加密 |
+| TUN 全局代理 | 现有 `DnsVpnService` 扩为 per-app VPN + mihomo，风险最高，单独评估 |
+
+---
+
+## 三、施工记录
+
+### P0-1 标签页持久化 ✅ 2026-12-05
+
+**问题**：`Db` 只有 history / bookmarks 两张表，进程被回收后标签、URL、前进后退栈全丢。
+
+**改动**
+- `data/Db.java`：`VERSION` 1 → 2；新增 `tabs` 表（url / title / idx / ts）与 `TabRow`；`onUpgrade` 对 `oldV < 2` 建表；新增 `saveTabs` / `loadTabs` / `clearTabs`。写入用事务整表替换，避免残留已关闭标签；上限 30 个；**无痕标签直接跳过，不落盘**；异常改为 `Log.w("MicaDb", …)` 而不是静默吞掉。
+- `MainActivity`：`onCreate` 先 `restoreTabs()`，没有再 `newTab()`；`restoreTabs()` 只重建 `BrowserTab` 元数据，当前页由 `selectTab` 延迟创建 WebView 后再 `loadUrl`（不预建 30 个 WebView）；`onPause` 落盘；`closeTab` / `closeAllTabs` 立即落盘；`tab_cur` 记录当前索引。
+- `handleIntent(intent, openInNewTab)`：冷启动恢复了旧标签时，外部链接另开一页，不覆盖用户原页面。
+- 当前标签是无痕页时，恢复回落到**无痕页之前的那个普通标签**（而不是第 1 个）。
+
+**验证（模拟器 Medium_Phone_API_36，x86_64 debug）**
+1. 打开 example.com → HOME → `am force-stop` → 重新启动：仍停在 example.com ✅
+2. 新开标签并加载 baidu.com → 同上杀进程：恢复出 2 个标签，当前为 baidu.com ✅
+3. 以无痕方式打开当前页 → 杀进程：只恢复 2 个普通标签，无痕页未出现 ✅
+4. `adb install -r` 覆盖升级后数据仍在，恢复继续有效 ✅
+
+**说明**：只持久化 URL 与标题，不持久化前进后退栈和滚动位置（后续可用 `WebView.saveState` 补）。无痕标签不进数据库，因此重启后不会残留访问痕迹。
+
+### P0-3 单元测试骨架 ✅ 2026-12-05
+
+**改动**
+- `app/build.gradle`：`testImplementation 'junit:junit:4.13.2'`，`testOptions.unitTests.returnDefaultValues = true`。
+- 本地离线仓库补入 `junit 4.13.2`、`hamcrest-core 1.3`、`hamcrest-parent 1.3`（`m2repo/`），保证 `--offline` 也能跑 `testDebugUnitTest`。
+- 新增 6 个测试类共 **40 个用例**：
+
+| 测试类 | 用例 | 覆盖点 |
+| --- | --- | --- |
+| `SearchEnginesTest` | 9 | 裸域名补 https、协议原样、关键词编码、网址识别、`pretty`/`host`/`origin` |
+| `UserscriptMetaTest` | 6 | `//` 与块注释两种元数据写法、`@match`/`@run-at`/缺省值、`@include` 正则 |
+| `PluginMatchTest` | 6 | glob 通配、子域、空模式、非 http 不注入 |
+| `VersionCompareTest` | 7 | 数字序比较（1.10 > 1.9）、`v` 前缀、段数补零、预发布、脏数据 |
+| `AdBlockerTest` | 6 | 广告域名与子域、相似域名不误拦、非 http 放行、端口 |
+| `ClashParserTest` | 6 | block / flow 两种 YAML、分组名、通用配置、非法节点丢弃、空输入 |
+
+**顺带修的真实缺陷**：`PluginManifest.includeToGlob` 没有还原正则里的 `\/`，导致 `@include /^https:\/\/a\.example\/.*/` 转出的 glob 永远匹配不上。已补 `replace("\\/", "/")`，并由 `include_正则转通配后可匹配` 用例守护。
+
+**验证**：`./gradlew :app:testDebugUnitTest --offline` → `BUILD SUCCESSFUL`，40 用例 0 失败（6 个测试类耗时均 < 10ms）。
+
+**保留项**：`UpdateChecker.abiSuffix()` 依赖 `Build.SUPPORTED_ABIS`，属 Android 运行时行为，未纳入 JVM 单测（后续可上 Robolectric）；`ClashParser.tryBase64` 依赖 `android.util.Base64`，Base64 订阅路径未覆盖。
+
+### P0-2 GitHub Actions CI ✅ 2026-12-05
+
+**改动**
+- `.github/workflows/build.yml`：push / PR / 手动触发。JDK 21 + `gradle/actions/setup-gradle`；先跑 `testDebugUnitTest`（几十毫秒，失败就及早退出），再 `assembleDebug`；上传测试报告与 Debug APK 产物。带 `concurrency` 取消同分支旧任务。
+- `.github/workflows/release.yml`：推 `v*` tag 或手动触发。`assembleRelease` 后逐包 `aapt2 dump badging` + `apksigner verify --print-certs` 校验版本号、native-code、签名指纹，再从 `releases/vX.Y.Z.md` 取发布说明，自动创建 Release 并上传双 ABI 包。签名材料走 `MICA_KEYSTORE_*` Secrets（base64 还原 `.jks`），缺失时 workflow 明确失败而不是产出未签名包。
+- 依赖声明里 `m2repo` 只是本地离线镜像（已 gitignore），后面跟着 `google()` / `mavenCentral()`，CI 上直接走公网仓库。
+
+**验证**：YAML 结构用 PyYAML 解析通过；AGP 9.3.1 在 Google Maven 可达（`curl` 200）。
+
+### P0-4 R8 + 资源压缩 ✅ 2026-12-05
+
+**问题**：`minifyEnabled false`，R8 与资源压缩全未启用；`proguard-rules.pro` 里一行 `-keep class com.mica.browser.** { *; }` 等于把整个 App 排除在裁剪之外。
+
+**改动**
+- `app/build.gradle`：release 开 `minifyEnabled true` + `shrinkResources true`。
+- `app/proguard-rules.pro`：删掉“全保留”规则，改为精准保留——四大组件（manifest 按类名引用）、`@JavascriptInterface` 方法（JS 字符串直接调用）、`PluginBridge` 整体、WebViewClient / WebChromeClient / ValueCallback 的实现方法（框架反射回调）、`SourceFile` + `LineNumberTable`（崩溃日志要能定位到 `DevSheet.java:470`）。
+
+**效果（arm64）**
+
+| 项 | 前 | 后 |
+| --- | --- | --- |
+| APK | 31.4 MB | **23.4 MB（-25%）** |
+| classes.dex | 未裁剪 | 1.98 MB（单 dex） |
+| 代码混淆 | 无 | `com.mica.browser.data.Db -> ce` 等 147 个类被重命名 |
+
+**验证（模拟器 Medium_Phone_API_36，x86_64 release 包，签名走本地 keystore）**
+1. 首页、`example.com`、`baidu.com`、`m.bilibili.com`、`w3schools.com` 均正常渲染，无白屏与错页 ✅
+2. 菜单浮层、设置面板打开正常，文案无缺失、布局无错乱 ✅
+3. **JS 桥接自检**：本地起 `http://10.0.2.2:18080/` 自检页，逐项调用桥接并回显——`typeof Mica === 'object'`、`Mica.url()` 返回当前地址、`Mica.title()` 返回页面标题、`Mica.store/load` 往返 `hello-42`，四项全绿 ✅
+4. `mapping.txt` 里 `PluginBridge` 类名与 8 个 `@JavascriptInterface` 方法名均未被改写 ✅
+
+**顺带修的真实缺陷**：`PluginBridge.url()` / `title()` 原本直接调 `WebView.getUrl()` / `getTitle()`，但 `@JavascriptInterface` 方法运行在 WebView 的 JavaBridge 线程，不是主线程——实测一律返回空串，插件拿不到当前地址。改为由主线程在 `onPageStarted` / `onPageFinished` / `onReceivedTitle` / `selectTab` 时写入 `DevTools` 的 `curUrl` / `curTitle` 缓存，桥接方法只读缓存；并加了来源校验，后台标签页迟到的回调不会覆盖当前页。
+
+### P0-5 崩溃日志 ✅ 2026-12-05
+
+**改动**
+- 新增 `app/CrashLog.java`：`Thread.setDefaultUncaughtExceptionHandler` 捕获未处理异常，写 `files/crash/crash-yyyyMMdd-HHmmss.txt`（时间、版本、机型、系统版本、ABI、线程、完整堆栈），只保留最近 5 份，不引第三方 SDK、不上传。
+- 新增 `MicaApp.java` 并在 manifest 注册（`android:name`），在 `Application.onCreate` 里安装 handler；handler 装好后转回系统默认 handler，保证系统崩溃对话框与 `logcat` 行为不变。
+- 新增 `ui/sheets/CrashSheet.java`：设置页「关于 → 崩溃日志」打开，显示最近一次崩溃的时间、设备信息与堆栈（等宽字体、可滚动），底部「复制全部」/「清空日志」。
+- `SettingsSheet`：关于分区新增「崩溃日志」行，副标题显示最近一次崩溃时间或“暂无记录”。
+- `DevSheet` 工具页新增「制造一次崩溃」调试按钮，用于自测落盘链路（仅开发者模式可见）。
+
+**验证**：点调试按钮 → 进程退出 → `run-as` 看到 `files/crash/crash-20261205-194432.txt`，内容含完整堆栈（`java.lang.RuntimeException: Mica 自测崩溃` + `DevSheet$ToolsTab$12(DevSheet.java:470)`）✅；重开应用进设置，该行副标题显示 `最近一次 12-05 19:44`，打开面板后信息区与两个按钮均完整显示、无裁切 ✅
+
+**保留项**：崩溃日志不带 `logcat` 前后文（部分 native 崩溃只有 tombstone，Java 层抓不到）；用户主动“分享/导出到文件”暂未做，只有复制到剪贴板。

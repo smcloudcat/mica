@@ -264,6 +264,12 @@ public final class SettingsSheet {
                     a.postDelayed(() -> a.loadUrlInNewTab(
                             "https://github.com/smcloudcat/mica/blob/main/LICENSE"), 130);
                 }));
+        card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+        card6.addView(Widgets.row(a, t, Icons.TERMINAL, "崩溃日志", crashSummary(a),
+                chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(a::openCrash, 130);
+                }));
 
         s.show();
     }
@@ -285,6 +291,19 @@ public final class SettingsSheet {
         iv.setRotation(90f); // 朝下的箭头转 90° 变成“进入”指示
         iv.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 18), Ui.dpi(a, 18)));
         return iv;
+    }
+
+    /** 崩溃日志入口的副标题：有记录就显示最近一次的时间。 */
+    private static String crashSummary(MainActivity a) {
+        try {
+            if (com.mica.browser.app.CrashLog.count(a) == 0) return "暂无记录";
+            long ts = com.mica.browser.app.CrashLog.latestTime(a);
+            return "最近一次 "
+                    + new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date(ts));
+        } catch (Exception e) {
+            return "暂无记录";
+        }
     }
 
     private static View switchRow(MainActivity a, Theme t, int icon, String title, String sub,
