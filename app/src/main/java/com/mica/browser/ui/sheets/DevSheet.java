@@ -14,6 +14,7 @@ import com.mica.browser.MainActivity;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.devtools.DevLog;
 import com.mica.browser.devtools.DevTools;
+import com.mica.browser.devtools.NetRecord;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
 import com.mica.browser.ui.Ui;
@@ -218,28 +219,73 @@ public final class DevSheet {
 
     // ---------------------------------------------------------------- 网络
 
+    private static final int NET_ROWS = 80;
+
     private void netTab() {
-        List<DevLog.Entry> list = DevLog.net();
+        List<NetRecord> list = DevLog.net();
         content.addView(Widgets.sectionTitle(a, t,
-                "请求 " + list.size() + " 条 · 仅开发者模式开启时记录", "清空", v -> {
-                    DevLog.clear();
+                "请求 " + list.size() + " 条 · 点任意一条看标头与响应", "清空", v -> {
+                    DevLog.clearNet();
                     build();
                 }));
-        LinearLayout card = card();
-        TextView tv = monoCard(card);
-        content.addView(card);
+
         if (list.isEmpty()) {
-            tv.setText("还没有记录。刷新页面试试。");
+            LinearLayout empty = card();
+            TextView tv = monoCard(empty);
+            tv.setText("还没有记录。刷新页面试试。\n"
+                    + "记录只在开发者模式开启时进行。");
             tv.setTextColor(t.textTertiary);
-        } else {
-            StringBuilder sb = new StringBuilder();
-            int from = Math.max(0, list.size() - 150);
-            for (int i = from; i < list.size(); i++) {
-                DevLog.Entry e = list.get(i);
-                sb.append(e.timeText()).append(' ').append(shortUrl(e.text)).append('\n');
-            }
-            tv.setText(sb.toString().trim());
+            content.addView(empty);
+            return;
         }
+
+        LinearLayout card = card();
+        card.setPadding(Ui.dpi(a, 6), Ui.dpi(a, 4), Ui.dpi(a, 6), Ui.dpi(a, 4));
+        content.addView(card);
+
+        int shown = Math.min(list.size(), NET_ROWS);
+        for (int i = list.size() - 1; i >= list.size() - shown; i--) {
+            NetRecord r = list.get(i);
+            card.addView(netRow(r));
+            if (i > list.size() - shown) {
+                card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 12)));
+            }
+        }
+
+        if (list.size() > shown) {
+            TextView more = Ui.text(a, "只显示最近 " + shown + " 条，共 " + list.size() + " 条",
+                    10.5f, t.textTertiary);
+            more.setGravity(Gravity.CENTER);
+            more.setPadding(0, Ui.dpi(a, 10), 0, 0);
+            content.addView(more);
+        }
+    }
+
+    /** 单条请求：方法 + 地址 + 状态/类型/耗时/大小，点开进入详情。 */
+    private View netRow(NetRecord r) {
+        LinearLayout col = Ui.column(a);
+        col.setPadding(Ui.dpi(a, 10), Ui.dpi(a, 9), Ui.dpi(a, 10), Ui.dpi(a, 9));
+
+        TextView top = Ui.text(a, r.method + "  " + r.shortUrl(), 11f, t.textPrimary);
+        top.setTypeface(android.graphics.Typeface.MONOSPACE);
+        top.setSingleLine(true);
+        top.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(top);
+
+        int statusColor = t.textTertiary;
+        if (r.status >= 400 || r.respStatus >= 400) statusColor = 0xFFFF5B5B;
+        else if (r.status >= 200 && r.status < 300) statusColor = t.accent3;
+
+        TextView sub = Ui.text(a,
+                r.statusText() + " · " + r.typeText() + " · " + r.durationText()
+                        + " · " + r.sizeText(), 10f, statusColor);
+        sub.setPadding(0, Ui.dpi(a, 3), 0, 0);
+        col.addView(sub);
+
+        Ui.addRipple(col, Ui.round(0x00000000, Ui.dpi(a, 10)),
+                t.dark ? 0x18FFFFFF : 0x0D000000);
+        col.setOnClickListener(v -> NetDetailSheet.show(a, t, r));
+        return col;
     }
 
     // ---------------------------------------------------------------- 元素

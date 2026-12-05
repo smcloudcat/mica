@@ -134,7 +134,7 @@ public class HomeView extends FrameLayout {
         search.addView(srow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         IconView si = new IconView(a, Icons.SEARCH, t.textSecondary);
-        srow.addView(si, new LinearLayout.LayoutParams(Ui.dpi(a, 20), Ui.dpi(a, 20)));
+        srow.addView(si, new LinearLayout.LayoutParams(Ui.dpi(a, 24), Ui.dpi(a, 24)));
         TextView hint = Ui.text(a, "搜索或输入网址", 15f, t.textTertiary);
         hint.setPadding(Ui.dpi(a, 11), 0, 0, 0);
         srow.addView(hint, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));

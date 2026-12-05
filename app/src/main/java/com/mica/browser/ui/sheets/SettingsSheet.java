@@ -238,7 +238,8 @@ public final class SettingsSheet {
         brand.addView(badge, blp);
         LinearLayout names = Ui.column(a);
         names.addView(Ui.boldText(a, "Mica 浏览器", 15f, t.textPrimary));
-        names.addView(Ui.text(a, "版本 1.0.0 · 基于 Android WebView", 11.5f, t.textTertiary));
+        names.addView(Ui.text(a, "版本 " + com.mica.browser.update.UpdateChecker.currentVersion(a)
+                + " · 基于 Android WebView", 11.5f, t.textTertiary));
         brand.addView(names);
         about.addView(brand);
         TextView desc = Ui.text(a,
@@ -248,6 +249,21 @@ public final class SettingsSheet {
         desc.setLineSpacing(Ui.dp(a, 3), 1f);
         about.addView(desc);
         card6.addView(about);
+        card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+        card6.addView(Widgets.row(a, t, Icons.REFRESH, "检查更新",
+                "当前 v" + com.mica.browser.update.UpdateChecker.currentVersion(a)
+                        + " · 直连失败会自动尝试镜像",
+                chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(a::checkUpdate, 130);
+                }));
+        card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+        card6.addView(Widgets.row(a, t, Icons.STAR, "开源许可", "MIT License",
+                chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(() -> a.loadUrlInNewTab(
+                            "https://github.com/smcloudcat/mica/blob/main/LICENSE"), 130);
+                }));
 
         s.show();
     }

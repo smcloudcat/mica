@@ -262,6 +262,43 @@ public final class DevTools {
         }
     }
 
+    // ---------------------------------------------------------------- 网络计时
+
+    /** 抓页面里所有资源的时间线与发起者类型（Chrome 的 PerformanceResourceTiming）。 */
+    public static final String PERF_JS =
+            "(function(){try{var a=performance.getEntriesByType('resource'),o=[];"
+                    + "for(var i=0;i<a.length;i++){var e=a[i];"
+                    + "o.push({u:e.name,t:e.initiatorType||'',s:e.responseStatus||0,"
+                    + "d:Math.round(e.duration||0),ts:e.transferSize||0,"
+                    + "es:e.encodedBodySize||0,n:e.nextHopProtocol||''});}"
+                    + "var nav=performance.getEntriesByType('navigation')[0];"
+                    + "if(nav&&nav.name){o.push({u:nav.name,t:'document',s:nav.responseStatus||0,"
+                    + "d:Math.round(nav.duration||0),ts:nav.transferSize||0,"
+                    + "es:nav.encodedBodySize||0,n:nav.nextHopProtocol||''});}"
+                    + "return JSON.stringify(o);}catch(e){return '[]';}})()";
+
+    /** 页面加载完成后回填网络记录的状态码、类型、耗时与大小。 */
+    public static void collectPerf(WebView w) {
+        if (w == null) return;
+        eval(w, PERF_JS, result -> {
+            String json = unescape(result);
+            if (json != null && json.length() > 2) DevLog.applyPerf(json);
+        });
+    }
+
+    /** evaluateJavascript 回传的是 JSON 字面量，去掉外层引号与转义。 */
+    public static String unescape(String result) {
+        if (result == null) return null;
+        String text = result;
+        if (text.length() >= 2 && text.startsWith("\"") && text.endsWith("\"")) {
+            try {
+                text = new org.json.JSONArray("[" + text + "]").getString(0);
+            } catch (Throwable ignored) {
+            }
+        }
+        return text;
+    }
+
     /** 页面环境信息（一次性抓取，结果塞进 currentReport）。 */
     public static String INFO_JS =
             "(function(){var d=document,de=d.documentElement;" +

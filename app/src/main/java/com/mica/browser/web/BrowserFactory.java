@@ -132,6 +132,9 @@ public final class BrowserFactory {
                 tab.url = url;
                 DevTools.restoreCache(view);
                 DevTools.installConsole(view);
+                // 资源时间线（状态码/类型/耗时）在 load 之后才有，抓两次兜住懒加载
+                DevTools.collectPerf(view);
+                view.postDelayed(() -> DevTools.collectPerf(view), 1200);
                 PluginEngine.onPageFinished(a, view, url);
                 host.onPageFinished(tab, url);
             }
@@ -165,7 +168,7 @@ public final class BrowserFactory {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (Prefs.devMode(a)) {
                     try {
-                        DevLog.addNet(request.getUrl().toString());
+                        DevLog.addNet(request);
                     } catch (Throwable ignored) {
                     }
                 }

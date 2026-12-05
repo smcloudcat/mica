@@ -8,6 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/smcloudcat/mica)](https://github.com/smcloudcat/mica/releases/latest)
 [![Android](https://img.shields.io/badge/Android-10%2B-3ddc84.svg)](#downloads-and-installation)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [Latest release](https://github.com/smcloudcat/mica/releases/latest) · [Release notes](releases/README.md) · [Issues](https://github.com/smcloudcat/mica/issues) · [Releasing guide](.github/RELEASING.md)
 
@@ -29,7 +30,8 @@ The goal is not to clone a desktop browser, but to build one that opens fast, do
 | DNS | Built-in DoH client and local DNS server over `VpnService`, switchable between providers, with system DNS as fallback |
 | Blocking | Ad and tracker blocking by domain and path rules, individually switchable; optional image blocking |
 | Extensions | Manifest plugin packages (CSS/JS injection) and userscripts (`.user.js` with a `GM_*` shim), injected automatically per `@match` |
-| Developer tools | Console with full document-start logs, network requests, element picker, environment info, page source, cookie/site-storage clearing, cache-less reload |
+| Developer tools | Console with full document-start logs, network requests (tap any entry for request headers, response headers, body preview and initiator), element picker, environment info, page source, cookie/site-storage clearing, cache-less reload |
+| Updates | In-app update check: falls back to mirrors when the GitHub API is unreachable or rate-limited, and picks the APK for the device ABI |
 | Certificates | Tap the padlock to inspect the certificate chain: subject, issuer, validity, public key, signature algorithm, SHA-256 fingerprint |
 
 Proxy and DNS features only change the network path of this device; they ship with no servers or accounts. Bring your own subscription and follow local laws and terms of service.
@@ -95,3 +97,4 @@ app/src/main/assets/
 
 - [Release notes](releases/README.md): changes, verification and known issues per version
 - [Releasing guide](.github/RELEASING.md): versioning, builds, asset verification and publishing flow
+- [MIT License](LICENSE): free to use, modify and redistribute with the copyright notice

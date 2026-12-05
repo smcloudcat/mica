@@ -8,6 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/smcloudcat/mica)](https://github.com/smcloudcat/mica/releases/latest)
 [![Android](https://img.shields.io/badge/Android-10%2B-3ddc84.svg)](#下载与安装)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [下载最新版本](https://github.com/smcloudcat/mica/releases/latest) · [版本记录](releases/README.md) · [报告问题](https://github.com/smcloudcat/mica/issues) · [发布规范](.github/RELEASING.md)
 
@@ -29,7 +30,8 @@ Mica 是一个纯 Java 编写的安卓浏览器。界面全部由 Canvas 自绘�
 | DNS | 内置 DoH 客户端与本地 DNS 服务器（VpnService），可在多个服务之间切换，也可回落到系统 DNS |
 | 拦截 | 常见广告与统计域名/路径拦截，可单独关闭；可选择不加载图片 |
 | 插件 | 自带 manifest 插件包（CSS/JS 注入）与油猴脚本（`.user.js`，含 `GM_*` 兼容层），按 `@match` 自动注入 |
-| 开发者 | 控制台（首屏日志齐全）、网络请求、元素选取、环境信息、页面源码、清 Cookie/站点存储、忽略缓存刷新 |
+| 开发者 | 控制台（首屏日志齐全）、网络请求（每条可点开看请求头、响应头、响应预览与发起者）、元素选取、环境信息、页面源码、清 Cookie/站点存储、忽略缓存刷新 |
+| 更新 | 应用内检查更新：GitHub API 直连失败或被限流时自动换镜像，按设备 ABI 选安装包 |
 | 证书 | 点地址栏小锁查看当前站点证书链：主体、颁发者、有效期、公钥、签名算法、SHA-256 指纹 |
 
 代理与 DNS 功能只改变本机的网络路径，不提供任何线路或账号；请自行准备订阅，并遵守所在地法律法规与服务条款。
@@ -95,3 +97,4 @@ app/src/main/assets/
 
 - [版本记录](releases/README.md)：每个版本的变更、验证与已知问题
 - [发布规范](.github/RELEASING.md)：版本号、构建、资产核验与发布流程
+- [MIT License](LICENSE)：可自由使用、修改与分发，保留版权声明即可

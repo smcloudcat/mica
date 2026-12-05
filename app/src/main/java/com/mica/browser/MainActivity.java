@@ -89,6 +89,7 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
     private FrameLayout pill;
     private EditText address;
     private IconView securityIcon;
+    private FrameLayout securityWrap;
     private IconView refreshIcon;
     private View progressLine;
     private FrameLayout tabBtn;
@@ -421,8 +422,18 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         securityIcon = new IconView(this, Icons.SEARCH, theme.textTertiary);
-        securityIcon.setOnClickListener(v -> openCert());
-        prow.addView(securityIcon, new LinearLayout.LayoutParams(Ui.dpi(this, 18), Ui.dpi(this, 18)));
+        // 图标放大到 22dp，外面套一层 34dp 的点击区：手指好点，也方便看证书
+        securityIcon.setLayoutParams(new FrameLayout.LayoutParams(
+                Ui.dpi(this, 22), Ui.dpi(this, 22), Gravity.CENTER));
+        securityWrap = new FrameLayout(this);
+        securityWrap.addView(securityIcon);
+        GradientDrawable swbg = new GradientDrawable();
+        swbg.setShape(GradientDrawable.OVAL);
+        swbg.setColor(0x00000000);
+        Ui.addRipple(securityWrap, swbg, 0x22888888);
+        securityWrap.setOnClickListener(v -> openCert());
+        prow.addView(securityWrap, new LinearLayout.LayoutParams(
+                Ui.dpi(this, 34), Ui.dpi(this, 34)));
 
         address = new EditText(this);
         address.setBackground(null);
@@ -773,6 +784,12 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
     }
 
     public void loadUrl(String url) {
+        // 首页伪地址（mica://home 等）不能交给 WebView，否则会变成「地址不太对」
+        if (url == null || url.isEmpty()
+                || url.startsWith("mica://") || url.equals("about:home")) {
+            showHome();
+            return;
+        }
         BrowserTab tab = current();
         if (tab == null) {
             newTab(false);
@@ -796,8 +813,13 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
 
     public void reload() {
         BrowserTab t = current();
-        if (t != null && t.web != null && !t.isHome) t.web.reload();
-        else if (t != null) loadUrl(Prefs.homepage(this));
+        if (t == null) return;
+        if (t.isHome) {
+            // 首页没有可刷新的文档，只刷新状态（代理/DNS 摘要）
+            updateHomeStatus();
+            return;
+        }
+        if (t.web != null) t.web.reload();
     }
 
     public void goBack() {
@@ -901,6 +923,16 @@ public class MainActivity extends Activity implements BrowserHost, HomeView.List
             return;
         }
         com.mica.browser.ui.sheets.CertSheet.show(this, theme, t.url);
+    }
+
+    /** 检查更新：多源查询（直连 + 多个镜像），结果用 UpdateSheet 展示。 */
+    public void checkUpdate() {
+        toast("正在检查更新…");
+        com.mica.browser.update.UpdateChecker.check(this, r -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!r.ok) toast("所有查询源都失败");
+            com.mica.browser.ui.sheets.UpdateSheet.show(this, theme, r);
+        });
     }
 
     public void openProxy() {
