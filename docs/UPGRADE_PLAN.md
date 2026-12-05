@@ -15,8 +15,8 @@
 | P0-3 | 单元测试骨架（6 项） | ✅ 已完成 | 2026-12-05 | `testDebugUnitTest` 40 用例全绿 |
 | P0-4 | R8 混淆与资源压缩 | ✅ 已完成 | 2026-12-05 | arm64 包 31.4MB → 23.4MB（-25%）；release 包实机走通首页/多站点/菜单/设置；JS 桥接自检 4 项全绿 |
 | P0-5 | 崩溃日志落盘与导出 | ✅ 已完成 | 2026-12-05 | 手动触发崩溃后 `files/crash/crash-*.txt` 落盘，设置页「崩溃日志」面板正确渲染 |
-| P1-1 | MainActivity 解耦（8 个类） | ⬜ 未开始 | — | — |
-| P1-2 | 统一调度 AppExecutors | ⬜ 未开始 | — | — |
+| P1-1 | MainActivity 解耦 | ⚠️ 主体完成 | 2026-12-05 | 1529 → 1011 行；标签/导航/面板/工具栏/代理/DNS/Intent 已迁出；BrowserHost 回调仍留在 Activity |
+| P1-2 | 统一调度 AppExecutors | ⚠️ 已提供未全量替换 | 2026-12-05 | 新增 app/AppExecutors（io/single/main）；历史 37 处裸线程尚未逐个迁移 |
 | P1-3 | 异常吞噬治理 | ⬜ 未开始 | — | — |
 | P2-1 | 地址栏输入建议 | ⬜ 未开始 | — | — |
 | P2-2 | 阅读模式 | ⬜ 未开始 | — | — |
@@ -253,3 +253,34 @@ update/   多源检查更新
 **验证**：点调试按钮 → 进程退出 → `run-as` 看到 `files/crash/crash-20261205-194432.txt`，内容含完整堆栈（`java.lang.RuntimeException: Mica 自测崩溃` + `DevSheet$ToolsTab$12(DevSheet.java:470)`）✅；重开应用进设置，该行副标题显示 `最近一次 12-05 19:44`，打开面板后信息区与两个按钮均完整显示、无裁切 ✅
 
 **保留项**：崩溃日志不带 `logcat` 前后文（部分 native 崩溃只有 tombstone，Java 层抓不到）；用户主动“分享/导出到文件”暂未做，只有复制到剪贴板。
+
+### P1-1 MainActivity 解耦 ⚠️ 主体完成 2026-12-05
+
+**做了什么**（只搬不改逻辑，每步都编译 + 单测）
+
+| 新类 | 承接内容 | 行数 |
+| --- | --- | --- |
+| `browser/TabManager` | 标签集合、currentIndex、增删选、关全、持久化、渲染进程崩溃兜底、`window.open` 新标签 | 223 |
+| `browser/Navigator` | 地址加载（含 `mica://` 伪地址）、新标签打开、前进后退、刷新、回首页 | 105 |
+| `ui/ChromeController` | 顶栏/底栏构建、地址胶囊与安全图标、刷新按钮、标签数、菜单入口、进度条、滚动收展、Insets 计算 | 450 |
+| `ui/SheetHost` | 面板单例编排、dismiss 收口、菜单/设置/证书/崩溃/更新/书签/历史/下载/插件/代理/DNS/开发者入口 | 139 |
+| `net/ProxyCoordinator` | 内核看门狗、断流自动切换、订阅自动更新、冷启动恢复节点 | 152 |
+| `net/DnsCoordinator` | VpnService 启停、授权回调状态的持有与释放 | 95 |
+| `app/IntentRouter` | 冷启动/已有实例的外部链接、非 http scheme 转交系统 | 62 |
+| `app/AppExecutors` | io / single / main 三种执行器，统一命名线程 | 72 |
+
+**结果**：`MainActivity` **1529 → 1011 行**；`implements` 从 2 个接口增加到 8 个（每个都是显式契约，比原来 20 多个私有回调混在一起清楚）。
+
+**验证（模拟器 Medium_Phone_API_36，x86_64 debug）**
+1. 首页：顶栏（地址胶囊、标签数 1、菜单点）与底栏 5 个图标位置、样式与重构前一致 ✅
+2. `example.com`：地址栏显示 `example.com` + 锁图标，页面正常渲染 ✅
+3. 长页面滚动：顶栏/底栏按阈值收起，内容补到状态栏下方；反向滚动展开 ✅
+4. 菜单：书签/历史/下载/分享/页内查找/证书/无痕/桌面版/夜间/DNS/代理/插件/设置/刷新 全部正常 ✅
+5. 标签浮层：卡片标题与 URL 正确，「全部关闭」「+」在位 ✅
+6. 单测 40 个用例仍全绿；`assembleDebug` 通过 ✅
+
+**没做完（下一轮）**
+- **`browser/WebCallbacks` 未拆**：`BrowserHost` 的 20 个回调仍在 Activity（约 280 行），它们要动 `home` / `errorView` / `fullscreenHost` / `fileCallback`，需要先定一套视图访问器，属于下一批。
+- **Activity 目标 350 行未达成**：当前 1011 行。剩余大头是回调分发（280）、`buildUi` 装配（80）、插件安装（70）、下载与全屏（60）、生命周期。
+- `AppExecutors` 只新建未铺开：历史 37 处 `new Thread` 尚未逐个替换，属于 P1-2 的收尾。
+- `catch (... ignored)` 69 处尚未分级，属于 P1-3。
