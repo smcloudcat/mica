@@ -11,7 +11,7 @@
 | 编号 | 项目 | 状态 | 完成时间 | 验证方式 |
 | --- | --- | --- | --- | --- |
 | P0-1 | 标签页持久化（冷启动恢复） | ✅ 已完成 | 2026-12-05 | 模拟器：单标签 / 多标签杀进程后冷启动均恢复；无痕标签不入库 |
-| P0-2 | GitHub Actions CI | ⬜ 未开始 | — | — |
+| P0-2 | GitHub Actions CI | ✅ 已完成 | 2026-12-05 | 首跑成功：单测 + 双 ABI Debug 构建 + 产物上传（[run 47528795769](https://github.com/smcloudcat/mica/actions/runs/47528795769)） |
 | P0-3 | 单元测试骨架（6 项） | ✅ 已完成 | 2026-12-05 | `testDebugUnitTest` 40 用例全绿 |
 | P0-4 | R8 混淆与资源压缩 | ✅ 已完成 | 2026-12-05 | arm64 包 31.4MB → 23.4MB（-25%）；release 包实机走通首页/多站点/菜单/设置；JS 桥接自检 4 项全绿 |
 | P0-5 | 崩溃日志落盘与导出 | ✅ 已完成 | 2026-12-05 | 手动触发崩溃后 `files/crash/crash-*.txt` 落盘，设置页「崩溃日志」面板正确渲染 |
@@ -32,6 +32,8 @@
 | P3-6 | TUN 全局代理（可选，高风险） | ⬜ 未开始 | — | — |
 
 图例：⬜ 未开始 · 🟨 进行中 · ✅ 已完成 · ⚠️ 有保留项
+
+> **P0 阶段五项已全部完成（2026-12-05）**。下一阶段按 Phase 1（MainActivity 解耦）推进。
 
 ---
 
@@ -213,7 +215,7 @@ update/   多源检查更新
 - `.github/workflows/release.yml`：推 `v*` tag 或手动触发。`assembleRelease` 后逐包 `aapt2 dump badging` + `apksigner verify --print-certs` 校验版本号、native-code、签名指纹，再从 `releases/vX.Y.Z.md` 取发布说明，自动创建 Release 并上传双 ABI 包。签名材料走 `MICA_KEYSTORE_*` Secrets（base64 还原 `.jks`），缺失时 workflow 明确失败而不是产出未签名包。
 - 依赖声明里 `m2repo` 只是本地离线镜像（已 gitignore），后面跟着 `google()` / `mavenCentral()`，CI 上直接走公网仓库。
 
-**验证**：YAML 结构用 PyYAML 解析通过；AGP 9.3.1 在 Google Maven 可达（`curl` 200）。
+**验证**：YAML 结构用 PyYAML 解析通过；AGP 9.3.1 在 Google Maven 可达（`curl` 200）。推上 `main` 后首次运行全绿：`单元测试` → `构建 Debug APK（双 ABI）` → `上传测试报告` → `上传 Debug APK`，产物 `mica-debug` 57.0 MB（两个 ABI 合计），全程约 3 分钟。
 
 ### P0-4 R8 + 资源压缩 ✅ 2026-12-05
 
