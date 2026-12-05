@@ -44,7 +44,7 @@ Use the **Assets** of the [latest release](https://github.com/smcloudcat/mica/re
 | Android x86_64 | `Mica-<version>-android-x86_64.apk` | Emulators and x86_64 tablets |
 
 - **Requirements**: Android 10 (API 29) or newer, `targetSdk=36`. There is no 32-bit build; armv7 devices cannot install it.
-- **Size**: roughly 37–40 MB per APK, mostly the bundled mihomo core (one copy per ABI). The core is not downloaded on demand, so the browser never depends on a system proxy.
+- **Size**: roughly 31–33 MB per APK, mostly the bundled mihomo core (one copy per ABI). The core is not downloaded on demand, so the browser never depends on a system proxy.
 - **Installing**: use the system installer and allow "install unknown apps" when asked. Later releases are signed with the same certificate, so they upgrade in place and keep bookmarks, history, subscriptions and plugins.
 - **Permissions**: DNS switching creates a local VPN service (device-local TUN, traffic is not routed through any server); subscriptions, core downloads and plugin installation need access to the file you pick.
 
