@@ -27,7 +27,7 @@
 | P3-1 | 插件权限模型 | ✅ 已完成 | 2026-12-06 | 权限声明 + 安装确认 + token 隔离；页面冒充写入被拒、插件写入落 `plg_<id>_*`；147 用例全绿 |
 | P3-2 | 传输安全收口 | ✅ 已完成 | 2026-12-06 | 混合内容默认 `NEVER_ALLOW`；m.baidu.com 实测拦下 1 项；network security config 收口自有通道；136 用例全绿 |
 | P3-3 | 无障碍 | ✅ 已完成 | 2026-12-06 | 9 个纯图标按钮有读屏名、自绘开关报告 Switch+checked；护栏抓到 3 处漏标后补齐；148 用例全绿 |
-| P3-4 | i18n 真做 | ⬜ 未开始 | — | — |
+| P3-4 | i18n 真做 | ⚠️ 有保留项 | 2026-12-06 | 基础设施 + 浏览器外壳/菜单/错误页/提示条已资源化（93 键 × 中英）；1098 → 1003 处，余下按面板批次搬；护栏钉死只降不升；159 用例全绿 |
 | P3-5 | WebDAV 同步（可选） | ⬜ 未开始 | — | — |
 | P3-6 | TUN 全局代理（可选，高风险） | ⬜ 未开始 | — | — |
 
@@ -661,3 +661,58 @@ update/   多源检查更新
 - 自绘的 `IconView` 仍不是真正的 `ImageButton`，TalkBack 会念「按钮」而不是「图片按钮」；纯图标工具条没必要区分。
 - 首页快捷卡片、书签/历史列表的每个条目已经是 TextView，读屏能读，但没有「第 N 项，共 M 项」这类列表语义。
 - 界面里大量写死的 `dp` 高度不随系统字号放大，超大字号下可能挤压 —— 属字体缩放适配，未立项。
+
+### P3-4 i18n 真做 ⚠️ 2026-12-06
+
+原计划写的是「抽 300+ 条到 strings.xml，建 values-en」。先按同口径数了一遍：**1098 处**（CJK + 全角标点，剥掉注释；含日志文案）。差三倍多，按原估算排期必然翻车，所以这一项拆成「基础设施」+「按界面批次迁移」，先把地基和闸门做好，再一批一批搬。
+
+**做了什么**
+
+| 落点 | 变化 |
+| --- | --- |
+| `i18n/I18n` | 新增。全 Canvas 自绘没有 XML 可以挂 `@string`，所以做统一取词口 `I18n.s(id)` / `I18n.s(id, args)`：持有一份「已按当前语言包装过」的 `Resources`，换语言整体换掉，调用点不用传 Context（自绘视图大量处在静态表、工具方法里，往下传 Context 会污染一片签名） |
+| `data/Prefs` | 增 `lang` 键（空串 = 跟随系统）与 `setLang` |
+| `MicaApp` | 启动时 `I18n.init(this)` 先定语言 —— 任何界面取词之前 |
+| `res/values/strings.xml` | 从 1 条扩到 **93 条**（默认语言 = 简体中文：不认识的语言也落中文，而不是英文空壳） |
+| `res/values-en/strings.xml` | 新增，同 93 条全译 |
+| `ui/ChromeController` | 地址栏提示、九个无障碍名、加密/明文/拦截提示、状态随动文案（停止加载 / 已收藏 / 标签页共 N 个）全部走资源 |
+| `ui/sheets/MenuSheet` | 整个面板 17 个格子 + 桌面版 UA 两条提示 |
+| `ui/ErrorView` | 11 组错误标题/说明 + 重新加载 / 回到首页 / 错误码 |
+| `ui/HomeView` / `ui/Sheet` | 首页标语、提示、搜索占位、面板关闭按钮 |
+| `MainActivity` | 复制链接 / 收藏 / 阅读模式 / 查找 / 插件安装 / 分享 / 代理状态条 等 20 条提示 |
+| `ui/sheets/SettingsSheet` | 标题 + 新增「语言」齿行（跟随系统 / 简体中文 / English，切换后 `recreate()`，标签快照在 `onPause` 落盘所以不丢标签） |
+| `I18nStringsTest` | 新增 5 例：中英键名一一对应、占位符顺序一致、英文里不许残留中文、不许有没人引用的死键、不许重复键 |
+| `I18nBurndownTest` | 新增 2 例：已资源化文件钉精确值（多一处就红），全项目总量上限只许往下调 —— 消债表本身就是进度条 |
+| `I18nTest` | 新增 4 例：语言标签 ↔ Locale（空串/未知标签必须返回「不覆盖」，不能猜一个相近语言） |
+
+**验证（模拟器 Medium_Phone_API_36 / Android 16，系统语言 en）**
+
+| # | 场景 | 结果 |
+| --- | --- | --- |
+| 1 | 系统语言英文 + `lang` 为空 | 主界面无障碍名全英文（Connection is not encrypted / Refresh / Tabs, 2 open / More options / Back / Forward / Home / Bookmark this page / Menu）；菜单面板 17 格全英文（Bookmarks / History / Downloads / Share / Find in page / Reader mode / Reader settings / Site info / Incognito / Desktop site / Page night mode / DNS / Proxy / Plugins / Settings / Reload） |
+| 2 | 设置面板语言行 | 显示 Language + 三齿「System default / 简体中文 / English」，当前项高亮；同屏其余仍是中文（批次未完，见保留项） |
+| 3 | 点「简体中文」 | `mica_prefs.xml` 写入 `lang=zh`，Activity 重建；标签数仍为 2（快照恢复成功）、页面重新加载；无障碍名全部变回中文（连接未加密 / 标签页，共 2 个 / 功能菜单…） |
+| 4 | 英文模式错误页 | `http://nxdomain-mica-invalid.invalid/x` → Site not found / The domain could not be resolved. Check the address for typos, or try another DNS or proxy. / Reload / Back to home / ERR_NAME_NOT_RESOLVED · -2，换行与按钮排版正常（英文比中文长，没被挤坏） |
+| 5 | 护栏自证 | 全量用例首跑就红：`中文硬编码 1003 处，超过上限 969`，并列出余量最多的文件 —— 说明扫描口径真的在数，不是空转 |
+| 6 | 单测 | 新增 11 例；全量 **159 用例全绿** |
+
+**计数（同一口径，剥注释）**
+
+| 范围 | 迁移前 | 迁移后 |
+| --- | --- | --- |
+| 全项目 | 1098 处 / 71 文件 | **1003 处 / 68 文件** |
+| `ui/sheets/MenuSheet` | 19 | 0 |
+| `ui/ErrorView` | 26 | 0 |
+| `ui/ChromeController` | 22 | 0 |
+| `ui/Sheet` | 1 | 0 |
+| `ui/HomeView` | 10 | 7（只剩百度/知乎/哔哩哔哩等品牌名，翻了反而认不出） |
+| `MainActivity` | 30 | 3（只剩 `Logs.*` 诊断文案） |
+
+**保留项**
+
+- 还剩 **1003 处**，集中在 13 个面板与代理/DNS/插件模块（`DevSheet` 119 / `ProxySheet` 96 / `SettingsSheet` 73 / `UpdateSheet` 44 …）。后续按面板一批一批搬，每批完成把 `DONE` 表加一行、把 `TOTAL_BUDGET` 往下压。
+- 日志与错误码故意不翻：`Logs.*`、`DnsState.addLog(...)`、mihomo 内核日志全留中文英文混排——这是给开发者排障看的，翻了反而搜不到。
+- 语言切换用 `recreate()`（自绘界面没有局部刷新文案的办法），代价是网页重新加载、滚动位置与未提交的表单状态丢失。可接受，但没有做「保持滚动位置」。
+- 只做了 `values/`（中文）+ `values-en/`（英文）两层。没有 ICU 复数规则（中文无复数，英文靠 `%1$d` 裸拼，`1 items` 这类小瑕疵未处理）、没有 RTL 镜像布局、没有 per-app language（Android 13+ 的 `LocaleManager` 没接，设置里只有跟随系统/中文/英文三档）。
+- WebView 内部 UI（长按菜单、文件选择器、权限弹窗）跟系统语言走，不跟应用内语言 —— 属系统组件，需 `attachBaseContext` 包一层 Context 才能改，收益不抵风险。
+- 字体：英文文案普遍比中文长 1.5–2 倍，自绘按钮多为固定宽度，长文案目前靠单行省略兜着（错误页已实测不破版），但侧边面板类标题在 320dp 小屏上未逐一验。

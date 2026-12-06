@@ -14,9 +14,11 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
 import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.dns.DnsState;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.plugin.PluginStore;
 import com.mica.browser.proxy.ProxyManager;
 import com.mica.browser.search.SearchEngines;
@@ -34,7 +36,7 @@ public final class SettingsSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("设置");
+        s.title(I18n.s(R.string.settings_title));
         s.maxHeightRatio(0.9f);
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 24));
@@ -70,6 +72,32 @@ public final class SettingsSheet {
         }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         themeRow.addView(chips);
         card1.addView(themeRow);
+
+        card1.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+
+        // 语言：切换后整窗重建（自绘界面没有 XML 可以局部刷），标签快照在 onPause 落盘，不会丢标签
+        LinearLayout langRow = Ui.column(a);
+        langRow.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 14), Ui.dpi(a, 20), Ui.dpi(a, 14));
+        langRow.addView(Ui.text(a, I18n.s(R.string.settings_language), 14f, t.textPrimary));
+        LinearLayout langChips = Ui.row(a);
+        langChips.setPadding(0, Ui.dpi(a, 10), 0, 0);
+        String curLang = I18n.lang();
+        langChips.addView(chip(a, t, I18n.s(R.string.lang_follow),
+                I18n.FOLLOW.equals(curLang), v -> {
+                    I18n.setLang(a, I18n.FOLLOW);
+                    a.recreate();
+                }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        // 语言名用自己的语言写（切错了也认得回来），所以这两条不翻译
+        langChips.addView(chip(a, t, "简体中文", I18n.ZH.equals(curLang), v -> {
+            I18n.setLang(a, I18n.ZH);
+            a.recreate();
+        }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        langChips.addView(chip(a, t, "English", I18n.EN.equals(curLang), v -> {
+            I18n.setLang(a, I18n.EN);
+            a.recreate();
+        }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        langRow.addView(langChips);
+        card1.addView(langRow);
 
         card1.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
 

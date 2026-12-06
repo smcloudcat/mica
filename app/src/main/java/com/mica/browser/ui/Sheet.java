@@ -11,6 +11,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 
 /** 磨砂底部弹层。 */
 public class Sheet {
@@ -161,7 +163,7 @@ public class Sheet {
         TextView tv = Ui.boldText(activity, title, 19f, theme.textPrimary);
         row.addView(tv, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         FrameLayout close = Widgets.iconButton(activity, Icons.CLOSE, theme.textSecondary, 36,
-                "关闭面板", v -> dismiss());
+                I18n.s(R.string.common_close_panel), v -> dismiss());
         row.addView(close);
         header.addView(row);
         return this;

@@ -53,6 +53,11 @@ public final class Prefs {
         p(c).edit().remove(k).apply();
     }
 
+    /** 界面语言：空串跟随系统，其余是 i18n 的语言标签（zh / en）。 */
+    public static String lang(Context c) { return getStr(c, "lang", ""); }
+
+    public static void setLang(Context c, String v) { setStr(c, "lang", v == null ? "" : v); }
+
     // 主题：0 跟随系统 1 浅色 2 深色
     public static int theme(Context c) { return getInt(c, "theme", 0); }
     public static void setTheme(Context c, int v) { setInt(c, "theme", v); }

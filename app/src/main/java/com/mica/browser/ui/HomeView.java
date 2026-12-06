@@ -10,6 +10,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -107,7 +109,7 @@ public class HomeView extends FrameLayout {
         name.setTypeface(android.graphics.Typeface.create("sans-serif-light", 0));
         name.setLetterSpacing(0.12f);
         nameCol.addView(name);
-        TextView tag = Ui.text(a, "轻盈 · 磨砂 · 顺滑", 11.5f, t.textTertiary);
+        TextView tag = Ui.text(a, I18n.s(R.string.home_tagline), 11.5f, t.textTertiary);
         tag.setLetterSpacing(0.18f);
         tag.setPadding(0, Ui.dpi(a, 1), 0, 0);
         nameCol.addView(tag);
@@ -137,7 +139,7 @@ public class HomeView extends FrameLayout {
         IconView si = new IconView(a, Icons.SEARCH, t.textSecondary);
         A11y.decorative(si);
         srow.addView(si, new LinearLayout.LayoutParams(Ui.dpi(a, 24), Ui.dpi(a, 24)));
-        TextView hint = Ui.text(a, "搜索或输入网址", 15f, t.textTertiary);
+        TextView hint = Ui.text(a, I18n.s(R.string.home_search_hint), 15f, t.textTertiary);
         hint.setPadding(Ui.dpi(a, 11), 0, 0, 0);
         srow.addView(hint, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         IconView si2 = new IconView(a, Icons.BOLT, t.accent);
@@ -160,7 +162,7 @@ public class HomeView extends FrameLayout {
 
         content.addView(new View(a), new LinearLayout.LayoutParams(1, Ui.dpi(a, 22)));
 
-        TextView tip = Ui.text(a, "在地址栏输入关键词或网址开始浏览", 11.5f, t.textTertiary);
+        TextView tip = Ui.text(a, I18n.s(R.string.home_tip), 11.5f, t.textTertiary);
         tip.setGravity(Gravity.CENTER);
         content.addView(tip);
     }

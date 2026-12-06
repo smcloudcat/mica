@@ -20,7 +20,9 @@ import android.widget.TextView;
 import com.mica.browser.app.AppExecutors;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.data.Db;
+import com.mica.browser.R;
 import com.mica.browser.data.Prefs;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.search.SearchEngines;
 import com.mica.browser.search.Suggest;
 import com.mica.browser.web.SiteSecurity;
@@ -209,7 +211,7 @@ public final class ChromeController {
         address.setTextSize(14.5f);
         address.setTextColor(theme.textPrimary);
         address.setHintTextColor(theme.textTertiary);
-        address.setHint("搜索或输入网址");
+        address.setHint(I18n.s(R.string.nav_search_hint));
         address.setPadding(dp(10), 0, dp(6), 0);
         address.setIncludeFontPadding(false);
         address.setSelectAllOnFocus(true);
@@ -236,7 +238,7 @@ public final class ChromeController {
             }
         });
         prow.addView(refreshWrap);
-        A11y.label(refreshWrap, "刷新");
+        A11y.label(refreshWrap, I18n.s(R.string.nav_refresh));
 
         pill.setOnClickListener(v -> focusAddress());
         // EditText 自己会吃掉点击，单独再挂一次，否则点地址栏没反应
@@ -256,10 +258,10 @@ public final class ChromeController {
         tabBtn.addView(tabCount, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         tabBtn.setOnClickListener(v -> host.openTabs());
-        A11y.label(tabBtn, "标签页");
+        A11y.label(tabBtn, I18n.s(R.string.nav_tabs));
 
         FrameLayout menuBtn = Widgets.iconButton(activity, Icons.MORE_H, theme.textPrimary, 40,
-                "更多菜单", v -> host.openMenu());
+                I18n.s(R.string.nav_more), v -> host.openMenu());
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(40), dp(40));
         mlp.leftMargin = dp(2);
         row.addView(menuBtn, mlp);
@@ -324,16 +326,16 @@ public final class ChromeController {
         forwardIcon = new IconView(activity, Icons.FORWARD, theme.textPrimary);
         starIcon = new IconView(activity, Icons.BOOK, theme.textPrimary);
 
-        row.addView(navItem(backIcon, "后退", v -> host.goBack()),
+        row.addView(navItem(backIcon, I18n.s(R.string.nav_back), v -> host.goBack()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(forwardIcon, "前进", v -> host.goForward()),
+        row.addView(navItem(forwardIcon, I18n.s(R.string.nav_forward), v -> host.goForward()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(new IconView(activity, Icons.HOME, theme.textPrimary), "主页",
+        row.addView(navItem(new IconView(activity, Icons.HOME, theme.textPrimary), I18n.s(R.string.nav_home),
                         v -> host.goHome()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(starIcon, "收藏", v -> host.toggleBookmark()),
+        row.addView(navItem(starIcon, I18n.s(R.string.nav_bookmark), v -> host.toggleBookmark()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(new IconView(activity, Icons.GRID, theme.textPrimary), "功能菜单",
+        row.addView(navItem(new IconView(activity, Icons.GRID, theme.textPrimary), I18n.s(R.string.nav_grid),
                         v -> host.openMenu()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
     }
@@ -361,7 +363,7 @@ public final class ChromeController {
         updateAddressDisplay();
         if (tabCount != null) tabCount.setText(String.valueOf(host.tabCount()));
         if (tabBtn != null) {
-            A11y.rename(tabBtn, "标签页，共 " + host.tabCount() + " 个");
+            A11y.rename(tabBtn, I18n.s(R.string.nav_tabs_count, host.tabCount()));
         }
         if (backIcon != null) {
             backIcon.setIconColor(tab != null && tab.canGoBack() ? theme.textPrimary : theme.textTertiary);
@@ -371,7 +373,7 @@ public final class ChromeController {
             boolean marked = Db.get(activity).isBookmarked(tab.url);
             starIcon.setType(marked ? Icons.STAR : Icons.BOOK);
             A11y.rename(starIcon.getParent() instanceof View ? (View) starIcon.getParent() : starIcon,
-                    marked ? "已收藏，点按取消收藏" : "收藏本页");
+                    marked ? I18n.s(R.string.nav_bookmark_on) : I18n.s(R.string.nav_bookmark_off));
         }
         if (progressLine != null) {
             progressLine.setLayoutParams(new FrameLayout.LayoutParams(0, dp(2)));
@@ -384,7 +386,7 @@ public final class ChromeController {
     public void setRefreshIcon(int type) {
         if (refreshIcon != null) refreshIcon.setType(type);
         if (refreshWrap != null) {
-            A11y.rename(refreshWrap, type == Icons.CLOSE ? "停止加载" : "刷新");
+            A11y.rename(refreshWrap, type == Icons.CLOSE ? I18n.s(R.string.nav_stop) : I18n.s(R.string.nav_refresh));
         }
     }
 
@@ -404,10 +406,10 @@ public final class ChromeController {
         if (address == null || address.hasFocus()) return;
         if (tab == null || tab.isHome) {
             address.setText("");
-            address.setHint("搜索或输入网址");
+            address.setHint(I18n.s(R.string.nav_search_hint));
             securityIcon.setType(Icons.SEARCH);
             securityIcon.setIconColor(theme.textTertiary);
-            securityWrapDesc("搜索");
+            securityWrapDesc(I18n.s(R.string.nav_search));
         } else {
             address.setText(SearchEngines.pretty(tab.url));
             boolean https = SiteSecurity.isHttps(tab.url);
@@ -415,12 +417,12 @@ public final class ChromeController {
                 // https 页面里有 http 子资源被拦：比「未加密的主页」更值得提醒
                 securityIcon.setType(Icons.WARNING);
                 securityIcon.setIconColor(WARN);
-                securityWrapDesc("已拦截 " + tab.mixedBlocked + " 项不安全内容");
+                securityWrapDesc(I18n.s(R.string.nav_mixed_blocked, tab.mixedBlocked));
             } else {
                 securityIcon.setType(https ? Icons.LOCK : Icons.GLOBE);
                 // 明文页面不给「安全」的绿色，用琥珀色提示未加密
                 securityIcon.setIconColor(https ? theme.accent3 : WARN);
-                securityWrapDesc(https ? "连接已加密" : "连接未加密");
+                securityWrapDesc(https ? I18n.s(R.string.nav_https) : I18n.s(R.string.nav_http));
             }
         }
     }
@@ -567,7 +569,7 @@ public final class ChromeController {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         col.addView(title);
 
-        String sub = it.type == Suggest.TYPE_SEARCH ? "搜索" : SearchEngines.pretty(it.url);
+        String sub = it.type == Suggest.TYPE_SEARCH ? I18n.s(R.string.nav_search) : SearchEngines.pretty(it.url);
         TextView subView = Ui.text(activity, sub, 11.5f, theme.textTertiary);
         subView.setSingleLine(true);
         subView.setEllipsize(android.text.TextUtils.TruncateAt.END);

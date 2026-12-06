@@ -18,6 +18,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 /**
  * 页面加载失败的占位视图：一体化的磨砂空状态页。
  *
@@ -113,7 +116,7 @@ public class ErrorView extends FrameLayout {
         tile.addView(icon, ilp);
 
         // ---- 标题
-        title = Ui.boldText(c, "页面加载失败", 21, t.textPrimary);
+        title = Ui.boldText(c, I18n.s(R.string.err_head), 21, t.textPrimary);
         title.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -156,7 +159,7 @@ public class ErrorView extends FrameLayout {
         blp.topMargin = Ui.dpi(c, 28);
         column.addView(buttons, blp);
 
-        TextView retry = pill(c, "重新加载", Color.WHITE);
+        TextView retry = pill(c, I18n.s(R.string.err_retry), Color.WHITE);
         retry.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         Drawable primary = Ui.gradient(
                 new int[]{t.accentGradientStart(), t.accentGradientEnd()}, Ui.dpi(c, 24));
@@ -166,7 +169,7 @@ public class ErrorView extends FrameLayout {
         });
         buttons.addView(retry, Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.25f));
 
-        TextView homeBtn = pill(c, "回到首页", t.textPrimary);
+        TextView homeBtn = pill(c, I18n.s(R.string.err_home), t.textPrimary);
         homeBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         Ui.addRipple(homeBtn,
                 Ui.roundStroke(t.dark ? 0x14FFFFFF : 0xEBFFFFFF, Ui.dpi(c, 24),
@@ -232,60 +235,60 @@ public class ErrorView extends FrameLayout {
         int glyph;
         switch (code) {
             case WebViewClient.ERROR_HOST_LOOKUP:
-                head = "找不到这个网站";
-                detail = "域名没能解析出地址。检查一下网址是否拼错，或换个 DNS / 代理再试。";
+                head = I18n.s(R.string.err_dns_head);
+                detail = I18n.s(R.string.err_dns_detail);
                 glyph = Icons.CLOUD_OFF;
                 break;
             case WebViewClient.ERROR_CONNECT:
-                head = "无法建立连接";
-                detail = "目标服务器没有接受连接。确认网络通畅、代理配置正确后再试一次。";
+                head = I18n.s(R.string.err_connect_head);
+                detail = I18n.s(R.string.err_connect_detail);
                 glyph = Icons.CLOUD_OFF;
                 break;
             case WebViewClient.ERROR_TIMEOUT:
-                head = "连接超时";
-                detail = "等了好久都没回应，可能是网络太慢或者服务器正忙。";
+                head = I18n.s(R.string.err_timeout_head);
+                detail = I18n.s(R.string.err_timeout_detail);
                 glyph = Icons.CLOCK;
                 break;
             case WebViewClient.ERROR_IO:
-                head = "连接被中断";
-                detail = "数据传到一半断开了，网络可能刚刚抖动了一下。";
+                head = I18n.s(R.string.err_io_head);
+                detail = I18n.s(R.string.err_io_detail);
                 glyph = Icons.CLOUD_OFF;
                 break;
             case WebViewClient.ERROR_FAILED_SSL_HANDSHAKE:
-                head = "安全连接失败";
-                detail = "网站的证书不被信任，或者系统时间不正确，无法建立加密连接。";
+                head = I18n.s(R.string.err_ssl_head);
+                detail = I18n.s(R.string.err_ssl_detail);
                 glyph = Icons.LOCK;
                 break;
             case WebViewClient.ERROR_REDIRECT_LOOP:
-                head = "跳转次数太多";
-                detail = "页面在几个地址之间来回打转，停不下来了。可以清一下 Cookie 再试。";
+                head = I18n.s(R.string.err_redirect_head);
+                detail = I18n.s(R.string.err_redirect_detail);
                 glyph = Icons.REFRESH;
                 break;
             case WebViewClient.ERROR_BAD_URL:
             case WebViewClient.ERROR_UNSUPPORTED_SCHEME:
-                head = "地址不太对";
-                detail = "这个链接的格式浏览器打不开，检查一下是不是漏了 http:// 或者拼错了。";
+                head = I18n.s(R.string.err_url_head);
+                detail = I18n.s(R.string.err_url_detail);
                 glyph = Icons.LINK;
                 break;
             case WebViewClient.ERROR_TOO_MANY_REQUESTS:
-                head = "请求太频繁";
-                detail = "对方服务器暂时限制了访问，休息一会儿再试吧。";
+                head = I18n.s(R.string.err_busy_head);
+                detail = I18n.s(R.string.err_busy_detail);
                 glyph = Icons.CLOCK;
                 break;
             case WebViewClient.ERROR_UNSAFE_RESOURCE:
-                head = "资源不安全";
-                detail = "页面里混入了不安全的资源，浏览器把它拦下来了。";
+                head = I18n.s(R.string.err_unsafe_head);
+                detail = I18n.s(R.string.err_unsafe_detail);
                 glyph = Icons.SHIELD;
                 break;
             case WebViewClient.ERROR_AUTHENTICATION:
             case WebViewClient.ERROR_PROXY_AUTHENTICATION:
-                head = "需要身份验证";
-                detail = "服务器（或代理）要求先登录才能访问这个页面。";
+                head = I18n.s(R.string.err_auth_head);
+                detail = I18n.s(R.string.err_auth_detail);
                 glyph = Icons.KEY;
                 break;
             default:
-                head = "页面加载失败";
-                detail = "这个页面暂时打不开。检查一下网络，或者过会儿再试。";
+                head = I18n.s(R.string.err_head);
+                detail = I18n.s(R.string.err_detail);
                 glyph = Icons.GLOBE;
                 break;
         }
@@ -294,7 +297,7 @@ public class ErrorView extends FrameLayout {
         icon.setType(glyph);
         urlChip.setText(pretty(boundUrl));
         String name = codeName(code);
-        codeLabel.setText(name == null ? ("错误码 " + code) : (name + " · " + code));
+        codeLabel.setText(name == null ? I18n.s(R.string.err_code_only, code) : I18n.s(R.string.err_code_named, name, code));
         codeLabel.setVisibility(VISIBLE);
     }
 

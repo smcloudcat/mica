@@ -9,8 +9,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.dns.DnsState;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.proxy.ProxyManager;
 import com.mica.browser.ui.IconView;
 import com.mica.browser.ui.Icons;
@@ -39,39 +41,39 @@ public final class MenuSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("菜单");
+        s.title(I18n.s(R.string.menu_title));
 
         LinearLayout grid = Ui.column(a);
         grid.setPadding(Ui.dpi(a, 10), Ui.dpi(a, 4), Ui.dpi(a, 10), Ui.dpi(a, 14));
 
         java.util.List<Item> items = new java.util.ArrayList<>();
-        items.add(new Item(Icons.STAR, "书签", false, a::openBookmarks));
-        items.add(new Item(Icons.CLOCK, "历史", false, a::openHistory));
-        items.add(new Item(Icons.DOWNLOAD, "下载", false, a::openDownloads));
-        items.add(new Item(Icons.SHARE, "分享", false, a::shareCurrent));
-        items.add(new Item(Icons.SEARCH, "页内查找", false, a::findInPage));
-        items.add(new Item(Icons.READ, "阅读模式",
+        items.add(new Item(Icons.STAR, I18n.s(R.string.menu_bookmarks), false, a::openBookmarks));
+        items.add(new Item(Icons.CLOCK, I18n.s(R.string.menu_history), false, a::openHistory));
+        items.add(new Item(Icons.DOWNLOAD, I18n.s(R.string.menu_downloads), false, a::openDownloads));
+        items.add(new Item(Icons.SHARE, I18n.s(R.string.menu_share), false, a::shareCurrent));
+        items.add(new Item(Icons.SEARCH, I18n.s(R.string.menu_find), false, a::findInPage));
+        items.add(new Item(Icons.READ, I18n.s(R.string.menu_reader),
                 a.current() != null && a.current().reading, a::toggleRead));
-        items.add(new Item(Icons.FONT, "阅读设置", false, a::openRead));
-        items.add(new Item(Icons.SHIELD, "站点信息", false, a::openCert));
-        items.add(new Item(Icons.MASK, "无痕", false, a::reopenAsIncognito));
-        items.add(new Item(Icons.DESKTOP, "桌面版", Prefs.desktopMode(a), () -> {
+        items.add(new Item(Icons.FONT, I18n.s(R.string.menu_reader_settings), false, a::openRead));
+        items.add(new Item(Icons.SHIELD, I18n.s(R.string.menu_site_info), false, a::openCert));
+        items.add(new Item(Icons.MASK, I18n.s(R.string.menu_incognito), false, a::reopenAsIncognito));
+        items.add(new Item(Icons.DESKTOP, I18n.s(R.string.menu_desktop), Prefs.desktopMode(a), () -> {
             Prefs.setDesktopMode(a, !Prefs.desktopMode(a));
             a.applyWebSettings();
             a.reload();
-            a.toast(Prefs.desktopMode(a) ? "已切换到桌面版 UA" : "已切换到移动版 UA");
+            a.toast(Prefs.desktopMode(a) ? I18n.s(R.string.toast_desktop_on) : I18n.s(R.string.toast_desktop_off));
         }));
-        items.add(new Item(Icons.MOON, "网页夜间",
+        items.add(new Item(Icons.MOON, I18n.s(R.string.menu_night),
                 com.mica.browser.web.NightMode.active(a), a::openNight));
-        items.add(new Item(Icons.DNS, "DNS", DnsState.running && !"system".equals(DnsState.serverId),
+        items.add(new Item(Icons.DNS, I18n.s(R.string.menu_dns), DnsState.running && !"system".equals(DnsState.serverId),
                 a::openDns));
-        items.add(new Item(Icons.PROXY, "代理", ProxyManager.active != null, a::openProxy));
-        items.add(new Item(Icons.PUZZLE, "插件", false, a::openPlugins));
+        items.add(new Item(Icons.PROXY, I18n.s(R.string.menu_proxy), ProxyManager.active != null, a::openProxy));
+        items.add(new Item(Icons.PUZZLE, I18n.s(R.string.menu_plugins), false, a::openPlugins));
         if (Prefs.devMode(a)) {
-            items.add(new Item(Icons.CODE, "开发者", false, a::openDev));
+            items.add(new Item(Icons.CODE, I18n.s(R.string.menu_dev), false, a::openDev));
         }
-        items.add(new Item(Icons.SETTINGS, "设置", false, a::openSettings));
-        items.add(new Item(Icons.REFRESH, "刷新", false, a::reload));
+        items.add(new Item(Icons.SETTINGS, I18n.s(R.string.menu_settings), false, a::openSettings));
+        items.add(new Item(Icons.REFRESH, I18n.s(R.string.menu_reload), false, a::reload));
 
         for (int i = 0; i < items.size(); i += 4) {
             LinearLayout row = Ui.row(a);

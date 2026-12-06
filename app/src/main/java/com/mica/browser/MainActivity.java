@@ -27,6 +27,7 @@ import com.mica.browser.net.DnsCoordinator;
 import com.mica.browser.net.ProxyCoordinator;
 import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.plugin.PluginEngine;
 import com.mica.browser.plugin.PluginStore;
 import com.mica.browser.dns.DnsState;
@@ -184,7 +185,7 @@ public class MainActivity extends Activity
                                 getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm == null) return;
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url));
-                        toast("链接已复制");
+                        toast(I18n.s(R.string.toast_link_copied));
                     }
                 });
         errorView.setVisibility(View.GONE);
@@ -311,10 +312,11 @@ public class MainActivity extends Activity
             if (ProxyManager.viaCore && MihomoCore.isRunning()) {
                 String t = MihomoCore.target();
                 if (t != null && !t.isEmpty()) name = t;
-                sb.append("代理 · ").append(name).append("（")
-                        .append("global".equals(Prefs.routeMode(this)) ? "全局" : "规则分流").append("）");
+                sb.append(I18n.s(R.string.proxy_status_named, name,
+                        I18n.s("global".equals(Prefs.routeMode(this))
+                                ? R.string.route_global : R.string.route_rules)));
             } else {
-                sb.append("代理 · ").append(name);
+                sb.append(I18n.s(R.string.proxy_status, name));
             }
         }
         home.setStatus(sb.toString());
@@ -416,27 +418,27 @@ public class MainActivity extends Activity
     public void toggleRead() {
         BrowserTab t = current();
         if (t == null || t.web == null || t.isHome) {
-            toast("请先打开一个网页");
+            toast(I18n.s(R.string.toast_need_page));
             return;
         }
         if (t.error) {
-            toast("页面没有加载成功");
+            toast(I18n.s(R.string.toast_page_failed));
             return;
         }
         ReadMode.toggle(this, t.web, r -> {
             if (!r.ok) {
                 t.reading = false;
                 if ("no-content".equals(r.reason) || "too-short".equals(r.reason)) {
-                    toast("这个页面没提取到正文，试试菜单里的「桌面版」");
+                    toast(I18n.s(R.string.toast_reader_empty));
                 } else {
-                    toast("阅读模式没有打开：" + r.reason);
+                    toast(I18n.s(R.string.toast_reader_failed, r.reason));
                 }
                 return;
             }
             t.reading = r.entered;
             if (r.entered) {
                 String label = r.label();
-                toast(label.isEmpty() ? "已进入阅读模式" : label);
+                toast(label.isEmpty() ? I18n.s(R.string.toast_reader_on) : label);
             }
         });
     }
@@ -494,7 +496,7 @@ public class MainActivity extends Activity
                             "application/javascript", "text/javascript", "text/plain", "*/*"});
             startActivityForResult(i, REQ_PLUGIN);
         } catch (Throwable t) {
-            toast("没有可用的文件选择器");
+            toast(I18n.s(R.string.toast_no_file_picker));
         }
     }
 
@@ -524,7 +526,7 @@ public class MainActivity extends Activity
     }
 
     private void installPlugin(final Uri uri) {
-        toast("正在安装插件…");
+        toast(I18n.s(R.string.toast_plugin_installing));
         final String displayName = displayNameOf(uri);
         AppExecutors.run(() -> {
             PluginStore.Result r = null;
@@ -548,7 +550,7 @@ public class MainActivity extends Activity
             final PluginStore.Result res = r;
             runOnUiThread(() -> {
                 if (res == null) {
-                    toast("读取插件包失败");
+                    toast(I18n.s(R.string.toast_plugin_read_failed));
                     return;
                 }
                 if (!res.ok) {
@@ -570,14 +572,14 @@ public class MainActivity extends Activity
                         () -> {
                             PluginStore.setEnabled(this, p.id(), true);
                             PluginEngine.clearCache();
-                            toast("已安装并启用：" + p.manifest.name);
+                            toast(I18n.s(R.string.toast_plugin_installed, p.manifest.name));
                             reload();
                             openPlugins();
                         },
                         () -> {
                             PluginStore.delete(this, p);
                             PluginEngine.clearCache();
-                            toast("已取消安装");
+                            toast(I18n.s(R.string.toast_plugin_cancelled));
                         });
             });
         });
@@ -621,16 +623,16 @@ public class MainActivity extends Activity
     public void toggleBookmark() {
         BrowserTab t = current();
         if (t == null || t.isHome || t.url == null || t.url.isEmpty()) {
-            toast("请先打开一个网页");
+            toast(I18n.s(R.string.toast_need_page));
             return;
         }
         Db db = Db.get(this);
         if (db.isBookmarked(t.url)) {
             db.removeBookmark(t.url);
-            toast("已取消收藏");
+            toast(I18n.s(R.string.toast_bookmark_off));
         } else {
             db.addBookmark(t.url, t.displayTitle());
-            toast("已收藏");
+            toast(I18n.s(R.string.toast_bookmark_on));
         }
         updateChrome();
     }
@@ -641,7 +643,7 @@ public class MainActivity extends Activity
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
         i.putExtra(Intent.EXTRA_TEXT, t.url);
-        startActivity(Intent.createChooser(i, "分享链接"));
+        startActivity(Intent.createChooser(i, I18n.s(R.string.share_link)));
     }
 
     public void copyCurrentUrl() {
@@ -650,13 +652,13 @@ public class MainActivity extends Activity
         android.content.ClipboardManager cm = (android.content.ClipboardManager)
                 getSystemService(Context.CLIPBOARD_SERVICE);
         cm.setPrimaryClip(android.content.ClipData.newPlainText("url", t.url));
-        toast("链接已复制");
+        toast(I18n.s(R.string.toast_link_copied));
     }
 
     public void findInPage() {
         BrowserTab t = current();
         if (t == null || t.web == null || t.isHome) return;
-        promptUrl("页内查找", "输入要查找的文字", "", (value, ok) -> {
+        promptUrl(I18n.s(R.string.find_title), I18n.s(R.string.find_hint), "", (value, ok) -> {
             if (!ok || value.isEmpty()) {
                 t.web.clearMatches();
                 return;
@@ -664,7 +666,8 @@ public class MainActivity extends Activity
             t.web.findAllAsync(value);
             t.web.setFindListener((activeMatchOrdinal, numberOfMatches, isDoneCounting) -> {
                 if (isDoneCounting) {
-                    toast(numberOfMatches == 0 ? "未找到匹配" : "第 " + activeMatchOrdinal + " / " + numberOfMatches + " 个匹配");
+                    toast(numberOfMatches == 0 ? I18n.s(R.string.find_no_match)
+                            : I18n.s(R.string.find_match, activeMatchOrdinal, numberOfMatches));
                 }
             });
         });
