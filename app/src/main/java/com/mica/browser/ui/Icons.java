@@ -19,7 +19,7 @@ public final class Icons {
             INFO = 31, STOP = 32, FULLSCREEN = 33, FONT = 34, PALETTE = 35, LINK = 36,
             SPEED = 37, WIFI = 38, ADD_TAB = 39, MORE_H = 40, IMAGE = 41, EDIT = 42,
             EXTERNAL = 43, SAVE = 44, FILTER = 45, UNLOCK = 46, SUN = 47, KEY = 48,
-            PUZZLE = 49, CODE = 50, TERMINAL = 51, CUBE = 52, CLOUD_OFF = 53;
+            PUZZLE = 49, CODE = 50, TERMINAL = 51, CUBE = 52, CLOUD_OFF = 53, READ = 54;
 
     private Icons() {}
 
@@ -396,6 +396,14 @@ public final class Icons {
                 p.cubicTo(0.96f, 0.60f, 0.92f, 0.70f, 0.80f, 0.70f);
                 p.lineTo(0.40f, 0.70f);
                 line(p, 0.16f, 0.86f, 0.84f, 0.14f);
+                break;
+            case READ:
+                // 一张「正文页」：外框 + 三条左对齐的文本行，末行短一截
+                r.set(0.16f, 0.12f, 0.84f, 0.88f);
+                p.addRoundRect(r, 0.10f, 0.10f, Path.Direction.CW);
+                line(p, 0.30f, 0.30f, 0.70f, 0.30f);
+                line(p, 0.30f, 0.50f, 0.70f, 0.50f);
+                line(p, 0.30f, 0.70f, 0.55f, 0.70f);
                 break;
             default:
                 r.set(0.2f, 0.2f, 0.8f, 0.8f);

@@ -75,6 +75,7 @@ import com.mica.browser.ui.sheets.SettingsSheet;
 import com.mica.browser.ui.sheets.TabsOverlay;
 import com.mica.browser.web.BrowserFactory;
 import com.mica.browser.web.BrowserHost;
+import com.mica.browser.web.ReadMode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -442,6 +443,51 @@ public class MainActivity extends Activity
         sheets.openNight();
     }
 
+    /** 阅读模式设置面板（字号、配色）。 */
+    public void openRead() {
+        sheets.openRead();
+    }
+
+    /**
+     * 阅读模式开关：提取当前页正文铺成全屏阅读版，再按一次退出（退出即删覆盖层，
+     * 原页面的滚动位置与状态原封不动）。
+     */
+    public void toggleRead() {
+        BrowserTab t = current();
+        if (t == null || t.web == null || t.isHome) {
+            toast("请先打开一个网页");
+            return;
+        }
+        if (t.error) {
+            toast("页面没有加载成功");
+            return;
+        }
+        ReadMode.toggle(this, t.web, r -> {
+            if (!r.ok) {
+                t.reading = false;
+                if ("no-content".equals(r.reason) || "too-short".equals(r.reason)) {
+                    toast("这个页面没提取到正文，试试菜单里的「桌面版」");
+                } else {
+                    toast("阅读模式没有打开：" + r.reason);
+                }
+                return;
+            }
+            t.reading = r.entered;
+            if (r.entered) {
+                String label = r.label();
+                toast(label.isEmpty() ? "已进入阅读模式" : label);
+            }
+        });
+    }
+
+    /** 阅读版字号/配色改了：已经打开的阅读页实时跟随。 */
+    public void applyReadStyle() {
+        BrowserTab t = current();
+        if (t != null && t.web != null && t.reading) {
+            ReadMode.restyle(this, t.web);
+        }
+    }
+
     public void openDns() {
         sheets.openDns();
     }
@@ -647,6 +693,8 @@ public class MainActivity extends Activity
 
     @Override
     public void onPageStarted(BrowserTab tab, String url) {
+        // 换页/刷新后覆盖层随旧文档一起没了，状态要复位
+        tab.reading = false;
         if (tab != current()) return;
         home.setVisibility(tab.isHome ? View.VISIBLE : View.GONE);
         if (errorView != null) errorView.hide();
@@ -973,6 +1021,11 @@ public class MainActivity extends Activity
             return;
         }
         BrowserTab t = current();
+        // 阅读模式下返回键先退阅读，不然会直接跳出网页
+        if (t != null && t.reading) {
+            toggleRead();
+            return;
+        }
         if (t != null && t.web != null && t.web.canGoBack()) {
             t.web.goBack();
             return;

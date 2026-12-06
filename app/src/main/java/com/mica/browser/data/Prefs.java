@@ -114,6 +114,14 @@ public final class Prefs {
     public static boolean gestureHide(Context c) { return getBool(c, "hide_bars", true); }
     public static void setGestureHide(Context c, boolean v) { setBool(c, "hide_bars", v); }
 
+    /** 阅读模式正文字号百分比（80-200，100 对应 18px）。 */
+    public static int readFont(Context c) { return getInt(c, "read_font", 110); }
+    public static void setReadFont(Context c, int v) { setInt(c, "read_font", v); }
+
+    /** 阅读模式配色：0 浅色 1 护眼 2 深色；-1 表示没设过，跟随应用深浅。 */
+    public static int readTheme(Context c) { return getInt(c, "read_theme", -1); }
+    public static void setReadTheme(Context c, int v) { setInt(c, "read_theme", v); }
+
     /** 自动测速选最快节点（内核 url-test 分组）。 */
     public static boolean autoBest(Context c) { return getBool(c, "proxy_auto_best", true); }
     public static void setAutoBest(Context c, boolean v) { setBool(c, "proxy_auto_best", v); }

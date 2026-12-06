@@ -50,6 +50,9 @@ public final class MenuSheet {
         items.add(new Item(Icons.DOWNLOAD, "下载", false, a::openDownloads));
         items.add(new Item(Icons.SHARE, "分享", false, a::shareCurrent));
         items.add(new Item(Icons.SEARCH, "页内查找", false, a::findInPage));
+        items.add(new Item(Icons.READ, "阅读模式",
+                a.current() != null && a.current().reading, a::toggleRead));
+        items.add(new Item(Icons.FONT, "阅读设置", false, a::openRead));
         items.add(new Item(Icons.SHIELD, "证书", false, a::openCert));
         items.add(new Item(Icons.MASK, "无痕", false, a::reopenAsIncognito));
         items.add(new Item(Icons.DESKTOP, "桌面版", Prefs.desktopMode(a), () -> {

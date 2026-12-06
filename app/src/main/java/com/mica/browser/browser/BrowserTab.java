@@ -19,6 +19,8 @@ public class BrowserTab {
     public String errorUrl = "";
     public int progress;
     public Bitmap favicon;
+    /** 当前页开着阅读模式（页面内覆盖层）；换页/刷新时置 false。 */
+    public boolean reading;
 
     public BrowserTab(long id, boolean incognito) {
         this.id = id;

@@ -13,6 +13,7 @@ import com.mica.browser.ui.sheets.NightSheet;
 import com.mica.browser.ui.sheets.PluginsSheet;
 import com.mica.browser.ui.sheets.PromptSheet;
 import com.mica.browser.ui.sheets.ProxySheet;
+import com.mica.browser.ui.sheets.ReadSheet;
 import com.mica.browser.ui.sheets.SettingsSheet;
 import com.mica.browser.ui.sheets.TabsOverlay;
 import com.mica.browser.ui.sheets.UpdateSheet;
@@ -81,6 +82,10 @@ public final class SheetHost {
 
     public void openNight() {
         NightSheet.show(activity, host.theme());
+    }
+
+    public void openRead() {
+        ReadSheet.show(activity, host.theme());
     }
 
     public void openSettings() {
