@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  传输安全配置。
+
+  浏览器和普通 App 的取舍不同：用户主动输入 http:// 时必须能打开，
+  所以 base-config 保留明文；但「应用自己发起的请求」（更新检查、
+  安装包下载、镜像回源）绝不允许降级到明文，用 domain-config 单独收紧。
+
+  信任锚：系统证书 + 用户证书。香港/内地不少校园网、公司网、以及
+  本地代理工具会装用户 CA 做中间人，这里不关掉，否则这些用户会突然
+  打不开任何 HTTPS 站点，且错误信息完全看不懂。
+-->
+<network-security-config>
+
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- 更新 / 下载 / 订阅通道：只走 HTTPS -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">api.github.com</domain>
+        <domain includeSubdomains="true">objects.githubusercontent.com</domain>
+        <domain includeSubdomains="true">raw.githubusercontent.com</domain>
+        <domain includeSubdomains="true">gh-proxy.com</domain>
+        <domain includeSubdomains="true">ghfast.top</domain>
+        <domain includeSubdomains="true">ghproxy.net</domain>
+        <domain includeSubdomains="true">api.kkgithub.com</domain>
+    </domain-config>
+
+</network-security-config>

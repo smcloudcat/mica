@@ -10,11 +10,14 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.data.Prefs;
+import com.mica.browser.ui.Icons;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
 import com.mica.browser.ui.Ui;
 import com.mica.browser.ui.Widgets;
 import com.mica.browser.web.CertInfo;
+import com.mica.browser.web.SiteSecurity;
 
 /**
  * 证书面板：展示当前 HTTPS 站点的证书链。
@@ -29,23 +32,26 @@ public final class CertSheet {
     private final String url;
     private final Sheet sheet;
     private final LinearLayout content;
+    /** 当前页被拦下的混合内容条数（由调用方从标签页带过来）。 */
+    private final int blocked;
 
     private static CertInfo.Result cached;
     private static String cachedUrl;
 
-    private CertSheet(MainActivity a, Theme t, String url) {
+    private CertSheet(MainActivity a, Theme t, String url, int blocked) {
         this.a = a;
         this.t = t;
         this.url = url;
+        this.blocked = blocked;
         sheet = new Sheet(a, t);
-        sheet.title("网站证书");
+        sheet.title("站点信息");
         sheet.maxHeightRatio(0.9f);
         content = sheet.body();
         content.setPadding(0, 0, 0, Ui.dpi(a, 20));
     }
 
-    public static void show(MainActivity a, Theme t, String url) {
-        CertSheet s = new CertSheet(a, t, url);
+    public static void show(MainActivity a, Theme t, String url, int blocked) {
+        CertSheet s = new CertSheet(a, t, url, blocked);
         s.build();
         s.sheet.show();
     }
@@ -53,6 +59,12 @@ public final class CertSheet {
     private void build() {
         content.removeAllViews();
         content.addView(header());
+        content.addView(security());
+
+        if (!url.startsWith("https")) {
+            // 非 HTTPS 没有证书可读，只保留连接安全说明
+            return;
+        }
 
         CertInfo.Result r = cachedUrl != null && cachedUrl.equals(url) ? cached : null;
         if (r == null) {
@@ -113,6 +125,70 @@ public final class CertSheet {
         tip.addView(tv);
         content.addView(tip);
         content.addView(actions());
+    }
+
+    /**
+     * 连接安全：明文提示 / 混合内容拦截情况 + 按站点放行。
+     *
+     * <p>放行是按主机记的（{@code mixed_allow} 集合），刷新后由
+     * {@code SiteSecurity.applyTo} 在 onPageStarted 时生效。</p>
+     */
+    private View security() {
+        LinearLayout wrap = Ui.column(a);
+        wrap.addView(section("连接安全"));
+        String host = SiteSecurity.hostOf(url);
+        boolean https = SiteSecurity.isHttps(url);
+        boolean allowed = host != null && Prefs.mixedAllowed(a, host);
+
+        LinearLayout card = card();
+        card.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 12), Ui.dpi(a, 16), Ui.dpi(a, 12));
+        TextView tv = Ui.text(a, "", 11.5f, t.textSecondary);
+        tv.setLineSpacing(Ui.dp(a, 3), 1f);
+        card.addView(tv);
+        wrap.addView(card);
+
+        if (!https) {
+            tv.setTextColor(0xFFC08A3E);
+            tv.setText("此页面以明文 HTTP 加载，传输途中的内容可能被查看或篡改。\n"
+                    + "登录、支付类页面请勿在这种连接下使用。");
+            LinearLayout ops = Ui.row(a);
+            ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 10), Ui.dpi(a, 16), 0);
+            ops.addView(pill("升级到 HTTPS", 0xFFFFFFFF, t.accent, v -> {
+                String up = SiteSecurity.upgradeToHttps(url);
+                sheet.dismiss();
+                a.loadUrl(up);
+            }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            wrap.addView(ops);
+            return wrap;
+        }
+
+        tv.setText(blocked > 0
+                ? "本页有 " + blocked + " 项 http 子资源被拦截（脚本、样式、图片等）。\n"
+                    + "如果页面显示不正常，可以对本站临时放行。"
+                : "本页未发现被拦截的不安全内容。\n"
+                    + "HTTPS 页面里的 http 子资源默认一律拦截。");
+
+        Widgets.Toggle tg = new Widgets.Toggle(a)
+                .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
+                .checked(allowed);
+        tg.setOnClickListener(v -> applyMixed(tg, host));
+        LinearLayout row = Widgets.row(a, t, Icons.WARNING, "允许不安全内容",
+                allowed ? "已对本站放行，刷新后生效" : "默认拦截，仅本站可临时放行", tg, null);
+        row.setOnClickListener(v -> applyMixed(tg, host));
+        Ui.addRipple(row, Ui.round(0x00000000, Ui.dpi(a, 14)),
+                t.dark ? 0x18FFFFFF : 0x0D000000);
+        wrap.addView(row);
+        return wrap;
+    }
+
+    /** 翻转开关 → 写偏好 → 关面板刷新（新策略在 onPageStarted 生效）。 */
+    private void applyMixed(Widgets.Toggle tg, String host) {
+        boolean now = !tg.isChecked();
+        tg.set(now);
+        Prefs.setMixedAllowed(a, host, now);
+        a.toast(now ? "已对本站放行不安全内容，正在刷新" : "已恢复拦截不安全内容，正在刷新");
+        sheet.dismiss();
+        a.reload();
     }
 
     private void load() {

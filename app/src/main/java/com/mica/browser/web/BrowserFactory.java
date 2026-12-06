@@ -67,7 +67,8 @@ public final class BrowserFactory {
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        // 混合内容默认拦死，只对用户明确放行的站点降级（见 SiteSecurity）
+        s.setMixedContentMode(SiteSecurity.mixedMode(tab.url, false));
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setUserAgentString(Prefs.desktopMode(a) ? UA_DESKTOP : UA_MOBILE);
         s.setTextZoom(Prefs.fontScale(a));
@@ -110,6 +111,9 @@ public final class BrowserFactory {
                 // about:blank 是回首页时清场用的，不算真正离开首页
                 if (url == null || !url.startsWith("about:")) tab.isHome = false;
                 tab.error = false;
+                // 混合内容计数与策略都按新页重置
+                tab.mixedBlocked = 0;
+                SiteSecurity.applyTo(a, view, url);
                 if (!tab.incognito) DevTools.setCurrent(view);
                 DevTools.setMeta(view, url, null);
                 // 尽早挂 console 钩子（页面脚本可能马上就跑），失败也无害，
@@ -167,8 +171,18 @@ public final class BrowserFactory {
                         Logs.d("devlog", "记录网络请求失败", e);
                     }
                 }
+                String reqUrl = request.getUrl().toString();
+                String pageUrl = tab.url;
+                // https 页面里的 http 子资源：默认拦掉并记数，用户放行的站点才放过
+                String reqHost = SiteSecurity.hostOf(pageUrl);
+                if (SiteSecurity.shouldBlock(pageUrl, reqUrl,
+                        reqHost != null && Prefs.mixedAllowed(a, reqHost), request.isForMainFrame())) {
+                    countMixed(view, tab, host);
+                    return new WebResourceResponse("text/plain", "utf-8",
+                            new ByteArrayInputStream(new byte[0]));
+                }
                 if (Prefs.adblock(a) && request.isForMainFrame() == false) {
-                    String u = request.getUrl().toString();
+                    String u = reqUrl;
                     // 站点白名单按「当前页面主机」判断，而不是资源自己的主机
                     String pageHost = tab.url == null ? null : com.mica.browser.web.AdRules.hostOf(tab.url);
                     if (AdBlocker.shouldBlock(u, pageHost)) {
@@ -204,6 +218,21 @@ public final class BrowserFactory {
             public void onReceivedIcon(WebView view, Bitmap icon) {
                 tab.favicon = icon;
                 host.onFavicon(tab, icon);
+            }
+
+            /**
+             * WebView 拦下混合内容时不会回调 App，只在控制台留一条日志。
+             * 这里顺手嗅一下：即使用户把子资源挡住了也拿不到请求（NEVER_ALLOW
+             * 在渲染进程就拦了），至少能让地址栏亮起提示，而不是让用户对着
+             * 「样式没了」猜原因。
+             */
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage cm) {
+                String msg = cm == null ? null : cm.message();
+                if (msg != null && msg.toLowerCase(java.util.Locale.ROOT).contains("mixed content")) {
+                    flagMixed(w, tab, host);
+                }
+                return false;
             }
 
             @Override
@@ -257,6 +286,32 @@ public final class BrowserFactory {
         });
 
         return w;
+    }
+
+    /**
+     * 记一次混合内容拦截。
+     *
+     * <p>在 shouldInterceptRequest 的 IO 线程上跑，所以计数用 tab 对象本身做锁；
+     * 回调再 post 回主线程，宿主只会碰 UI。</p>
+     */
+    private static void countMixed(WebView view, BrowserTab tab, BrowserHost host) {
+        int n;
+        synchronized (tab) {
+            n = ++tab.mixedBlocked;
+        }
+        view.post(() -> host.onMixedContent(tab, n));
+    }
+
+    /** 只知道「被拦了」但不知道具体几条时，至少把计数拉起来一次。 */
+    private static void flagMixed(WebView view, BrowserTab tab, BrowserHost host) {
+        boolean changed = false;
+        synchronized (tab) {
+            if (tab.mixedBlocked == 0) {
+                tab.mixedBlocked = 1;
+                changed = true;
+            }
+        }
+        if (changed) view.post(() -> host.onMixedContent(tab, tab.mixedBlocked));
     }
 
     private static boolean handleUrl(String url, BrowserTab tab, BrowserHost host) {

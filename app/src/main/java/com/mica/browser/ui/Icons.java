@@ -19,7 +19,8 @@ public final class Icons {
             INFO = 31, STOP = 32, FULLSCREEN = 33, FONT = 34, PALETTE = 35, LINK = 36,
             SPEED = 37, WIFI = 38, ADD_TAB = 39, MORE_H = 40, IMAGE = 41, EDIT = 42,
             EXTERNAL = 43, SAVE = 44, FILTER = 45, UNLOCK = 46, SUN = 47, KEY = 48,
-            PUZZLE = 49, CODE = 50, TERMINAL = 51, CUBE = 52, CLOUD_OFF = 53, READ = 54;
+            PUZZLE = 49, CODE = 50, TERMINAL = 51, CUBE = 52, CLOUD_OFF = 53, READ = 54,
+            WARNING = 55;
 
     private Icons() {}
 
@@ -287,6 +288,15 @@ public final class Icons {
                 p.addOval(r, Path.Direction.CW);
                 line(p, 0.5f, 0.44f, 0.5f, 0.70f);
                 line(p, 0.5f, 0.30f, 0.5f, 0.31f);
+                break;
+            case WARNING:
+                // 圆角三角形 + 感叹号
+                p.moveTo(0.5f, 0.14f);
+                p.lineTo(0.92f, 0.86f);
+                p.lineTo(0.08f, 0.86f);
+                p.close();
+                line(p, 0.5f, 0.40f, 0.5f, 0.63f);
+                line(p, 0.5f, 0.73f, 0.5f, 0.74f);
                 break;
             case STOP:
                 r.set(0.22f, 0.22f, 0.78f, 0.78f);

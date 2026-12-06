@@ -111,6 +111,12 @@ public final class PageCallbacks implements BrowserHost {
     }
 
     @Override
+    public void onMixedContent(BrowserTab tab, int blocked) {
+        if (tab != host.current()) return;
+        host.chrome().updateAddressDisplay();
+    }
+
+    @Override
     public void onPageError(BrowserTab tab, String url, int code, String desc) {
         if (tab == null) return;
         // 别让标签页卡片显示内核的默认标题「网页无法打开」

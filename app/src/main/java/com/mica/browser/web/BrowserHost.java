@@ -19,6 +19,13 @@ public interface BrowserHost {
     /** 主文档加载失败（只报一次，成功导航会清掉）。 */
     void onPageError(BrowserTab tab, String url, int code, String desc);
 
+    /**
+     * 页面拦下的混合内容条数变了（https 页面里的 http 子资源）。
+     *
+     * <p>只在计数变化时回调一次，宿主拿它刷新地址栏的安全图标。</p>
+     */
+    void onMixedContent(BrowserTab tab, int blocked);
+
     void onProgress(BrowserTab tab, int progress);
 
     void onTitle(BrowserTab tab, String title);

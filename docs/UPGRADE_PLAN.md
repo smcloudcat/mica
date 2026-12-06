@@ -25,7 +25,7 @@
 | P2-5 | 自动检查更新 | ✅ 已完成 | 2026-12-06 | 冷启动延迟 9s、24h 一次、新版本发通知，点击直达更新面板 |
 | P2-6 | 网页夜间完善（API 33+） | ✅ 已完成 | 2026-12-06 | 四档模式（跟随/总是/定时/关闭）+ 反色兜底 + 深色站自动跳过 |
 | P3-1 | 插件权限模型 | ⬜ 未开始 | — | — |
-| P3-2 | 传输安全收口 | ⬜ 未开始 | — | — |
+| P3-2 | 传输安全收口 | ✅ 已完成 | 2026-12-06 | 混合内容默认 `NEVER_ALLOW`；m.baidu.com 实测拦下 1 项；network security config 收口自有通道；136 用例全绿 |
 | P3-3 | 无障碍 | ⬜ 未开始 | — | — |
 | P3-4 | i18n 真做 | ⬜ 未开始 | — | — |
 | P3-5 | WebDAV 同步（可选） | ⬜ 未开始 | — | — |
@@ -561,3 +561,35 @@ update/   多源检查更新
 - ~~`BrowserHost` 的 20 个回调仍在 `MainActivity`（约 280 行），属 P1-1 未完成部分，不在本轮范围。~~ 已在 P1-1 收尾（2026-12-06）搬进 `web/PageCallbacks`。
 - 长驻线程（看门狗、读流、DNS loop）没有统一的生命周期管理对象，仍由各自模块的 `start/stop` 管；进一步可收敛成 `ManagedThread`，但收益有限。
 - `Logs` 的面板节流按 scope 计数，同一 scope 突发大量不同错误仍会丢掉一些细节，完整栈始终在 logcat 里。
+
+### P3-2 传输安全收口 ✅ 2026-12-06
+
+**做了什么**
+
+| 落点 | 变化 |
+| --- | --- |
+| `res/xml/network_security_config.xml` | 新增。`base-config` 保留明文（浏览器必须能打开用户输入的 http 站点），但把更新/下载/镜像域名（`github.com`、`api.github.com`、`objects.githubusercontent.com`、`raw.githubusercontent.com` 与 gh-proxy 系镜像）单独收进 `domain-config` 强制 HTTPS |
+| `AndroidManifest.xml` | 删掉裸的 `usesCleartextTraffic="true"`，改为引用上面的配置 —— 明文从「全局默许」变成「只在浏览上下文里允许」 |
+| `web/SiteSecurity.java` | 新增。策略判定全为纯函数：`mixedMode` / `shouldBlock` / `upgradeToHttps` / `warningFor` |
+| `BrowserFactory` | 混合内容默认 `NEVER_ALLOW`；`shouldInterceptRequest` 里主动拦 https 页面中的 http 子资源并计数；`onConsoleMessage` 兜底识别 WebView 自己拦下的情况（渲染进程就拦掉时不会走到拦截器） |
+| `data/Prefs` | 新增 `getSet/setSet` 与按主机的 `mixed_allow` 白名单（SharedPreferences 的 Set 不可直接改，已复制后写回） |
+| `ui/sheets/CertSheet` | 「网站证书」升级为「站点信息」：明文档位给未加密说明 + 「升级到 HTTPS」；HTTPS 档位给拦截条数 + 「允许不安全内容」开关（按主机记，刷新生效） |
+| `ui/ChromeController` | 地址栏安全图标分三态：锁（已加密）/ 地球·琥珀（明文）/ 三角警告·琥珀（有混合内容被拦）；同时补上 `contentDescription` |
+
+**验证（模拟器 Medium_Phone_API_36 / Android 16）**
+
+| # | 场景 | 结果 |
+| --- | --- | --- |
+| 1 | `http://10.0.2.2:8099/t.html` | 地址栏图标为琥珀色地球；站点信息显示「非 HTTPS」+ 未加密说明 + 升级按钮 |
+| 2 | `https://m.baidu.com` | **实测拦下 1 项 http 子资源**，面板显示「本页有 1 项 http 子资源被拦截」，图标转三角警告 |
+| 3 | 对 baidu 放行 | 开关打开后刷新，`mixed_allow` 写入 `m.baidu.com`，页面恢复完整、图标回到锁 |
+| 4 | 关闭放行 | 名单里移除 `m.baidu.com`，恢复拦截 |
+| 5 | 回归：163 首页 / wikipedia | 图片、样式、脚本全部正常，无因 `NEVER_ALLOW` 造成的破版 |
+| 6 | 单测 | 新增 `SiteSecurityTest` **19 例**；全量 **136 用例全绿** |
+
+**保留项**
+
+- 只做了「混合内容」这一层。真正让明文流量归零需要 HSTS 预载表与 https-first 自动升级，现在只提供站点信息面板里的手动「升级到 HTTPS」，没有自动尝试。
+- `network_security_config` 仍信任用户证书 —— 校园网/公司网/本地代理装 CA 的用户不少，关掉会让这批人整站打不开，且报错完全看不懂，暂不改。
+- 混合内容计数是「本页累计」，不做按资源分类（脚本 / 样式 / 图片），也就没法只放行被动内容。要做需要解析 `Accept` 或在 JS 侧监听，成本明显更高。
+- 生产构建的模拟器无法 `adb root`，不能装系统 CA，所以「自建 HTTPS 站点 + http 子资源」的纯实验室复现没做；改用真实站点（baidu）验证，结论一致。

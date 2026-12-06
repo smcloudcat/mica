@@ -27,6 +27,27 @@ public final class Prefs {
     public static String getStr(Context c, String k, String def) { return p(c).getString(k, def); }
     public static void setStr(Context c, String k, String v) { p(c).edit().putString(k, v).apply(); }
 
+    /**
+     * 字符串集合读写。
+     *
+     * <p>注意：SharedPreferences 返回的 Set 不保证可变，直接改会抛
+     * UnsupportedOperationException，所以这里一律复制一份再写回。</p>
+     */
+    public static java.util.Set<String> getSet(Context c, String k) {
+        java.util.Set<String> v;
+        try {
+            v = p(c).getStringSet(k, null);
+        } catch (ClassCastException e) {
+            // 键被老版本写成过 String，忽略旧值当作空集
+            return new java.util.HashSet<>();
+        }
+        return v == null ? new java.util.HashSet<>() : new java.util.HashSet<>(v);
+    }
+
+    public static void setSet(Context c, String k, java.util.Set<String> v) {
+        p(c).edit().putStringSet(k, new java.util.HashSet<>(v)).apply();
+    }
+
     // 主题：0 跟随系统 1 浅色 2 深色
     public static int theme(Context c) { return getInt(c, "theme", 0); }
     public static void setTheme(Context c, int v) { setInt(c, "theme", v); }
@@ -140,4 +161,23 @@ public final class Prefs {
     /** 详细日志：debug 构建恒开，release 下由开发者面板手动打开（排查用，会多写 logcat）。 */
     public static boolean verboseLog(Context c) { return getBool(c, "verbose_log", false); }
     public static void setVerboseLog(Context c, boolean v) { setBool(c, "verbose_log", v); }
+
+    /** 允许加载混合内容（http 子资源）的主机白名单。 */
+    public static java.util.Set<String> mixedAllowHosts(Context c) {
+        return getSet(c, "mixed_allow");
+    }
+
+    public static boolean mixedAllowed(Context c, String host) {
+        if (host == null || host.isEmpty()) return false;
+        return mixedAllowHosts(c).contains(host.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public static void setMixedAllowed(Context c, String host, boolean allow) {
+        if (host == null || host.isEmpty()) return;
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        java.util.Set<String> all = mixedAllowHosts(c);
+        if (allow) all.add(h);
+        else all.remove(h);
+        setSet(c, "mixed_allow", all);
+    }
 }

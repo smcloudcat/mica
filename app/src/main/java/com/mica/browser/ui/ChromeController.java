@@ -23,6 +23,7 @@ import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.search.SearchEngines;
 import com.mica.browser.search.Suggest;
+import com.mica.browser.web.SiteSecurity;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,6 +39,8 @@ import java.util.List;
 public final class ChromeController {
 
     private static final int TOP_BAR_DP = 54;
+    /** 「需要留意」的琥珀色：明文页面、被拦的混合内容都用它。 */
+    private static final int WARN = 0xFFC08A3E;
     private static final int BOTTOM_BAR_DP = 56;
 
     public interface Host {
@@ -90,6 +93,7 @@ public final class ChromeController {
     private FrameLayout pill;
     private EditText address;
     private IconView securityIcon;
+    private FrameLayout securityWrap;
     private IconView refreshIcon;
     private View progressLine;
     private TextView tabCount;
@@ -186,7 +190,7 @@ public final class ChromeController {
         // 图标 22dp，外面套 34dp 点击区：手指好点，也方便看证书
         securityIcon = new IconView(activity, Icons.SEARCH, theme.textTertiary);
         securityIcon.setLayoutParams(new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        FrameLayout securityWrap = new FrameLayout(activity);
+        securityWrap = new FrameLayout(activity);
         securityWrap.addView(securityIcon);
         GradientDrawable swbg = new GradientDrawable();
         swbg.setShape(GradientDrawable.OVAL);
@@ -369,6 +373,17 @@ public final class ChromeController {
         if (refreshIcon != null) refreshIcon.setType(type);
     }
 
+    /**
+     * 安全图标的读屏名（也充当点击后的说明）。
+     *
+     * <p>{@link IconView} 是 Canvas 自绘的，没有文字节点，不设 contentDescription
+     * 时 TalkBack 只会念「按钮」，等于不可用。</p>
+     */
+    private void securityWrapDesc(String desc) {
+        if (securityWrap == null) return;
+        securityWrap.setContentDescription(desc);
+    }
+
     public void updateAddressDisplay() {
         BrowserTab tab = host.current();
         if (address == null || address.hasFocus()) return;
@@ -377,11 +392,21 @@ public final class ChromeController {
             address.setHint("搜索或输入网址");
             securityIcon.setType(Icons.SEARCH);
             securityIcon.setIconColor(theme.textTertiary);
+            securityWrapDesc("搜索");
         } else {
             address.setText(SearchEngines.pretty(tab.url));
-            boolean https = tab.url != null && tab.url.startsWith("https");
-            securityIcon.setType(https ? Icons.LOCK : Icons.GLOBE);
-            securityIcon.setIconColor(https ? theme.accent3 : theme.textTertiary);
+            boolean https = SiteSecurity.isHttps(tab.url);
+            if (tab.mixedBlocked > 0) {
+                // https 页面里有 http 子资源被拦：比「未加密的主页」更值得提醒
+                securityIcon.setType(Icons.WARNING);
+                securityIcon.setIconColor(WARN);
+                securityWrapDesc("已拦截 " + tab.mixedBlocked + " 项不安全内容");
+            } else {
+                securityIcon.setType(https ? Icons.LOCK : Icons.GLOBE);
+                // 明文页面不给「安全」的绿色，用琥珀色提示未加密
+                securityIcon.setIconColor(https ? theme.accent3 : WARN);
+                securityWrapDesc(https ? "连接已加密" : "连接未加密");
+            }
         }
     }
 

@@ -126,18 +126,14 @@ public final class SheetHost {
         ListSheet.showDownloads(activity, host.theme());
     }
 
-    /** 打开当前站点的证书详情。 */
+    /** 打开当前站点的信息（连接安全 + 证书详情）。 */
     public void openCert() {
         BrowserTab t = host.current();
         if (t == null || t.isHome || t.url == null || t.url.isEmpty()) {
             host.toast("先打开一个网站");
             return;
         }
-        if (!t.url.startsWith("https://")) {
-            host.toast("当前页面不是 HTTPS，没有证书信息");
-            return;
-        }
-        CertSheet.show(activity, host.theme(), t.url);
+        CertSheet.show(activity, host.theme(), t.url, t.mixedBlocked);
     }
 
     public void openCrash() {
