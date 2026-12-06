@@ -43,4 +43,70 @@ public final class Http {
             }
         }
     }
+
+    /** 下载进度回调（后台线程，返回 false 表示取消）。 */
+    public interface Progress {
+        boolean onProgress(long done, long total);
+    }
+
+    /** 用户主动取消。 */
+    public static final class Cancelled extends Exception {
+        public Cancelled() {
+            super("已取消");
+        }
+    }
+
+    /**
+     * 下载到文件：先写 .part，校验长度后再改名，避免中断留下半截包被当成好包安装。
+     *
+     * @return 实际写入字节数
+     */
+    public static long download(String url, java.io.File dst, int timeoutMs, Progress p) throws Exception {
+        java.io.File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        java.io.File tmp = new java.io.File(dst.getAbsolutePath() + ".part");
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(timeoutMs);
+        conn.setReadTimeout(30000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "Mica/1.1 (+https://github.com/smcloudcat/mica)");
+        try {
+            int code = conn.getResponseCode();
+            if (code != 200) throw new IllegalStateException("HTTP " + code);
+            long total = conn.getContentLengthLong();
+            InputStream in = conn.getInputStream();
+            long done = 0;
+            try (java.io.OutputStream out = new java.io.FileOutputStream(tmp)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    done += n;
+                    if (p != null && !p.onProgress(done, total)) throw new Cancelled();
+                }
+                out.flush();
+            } finally {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (total > 0 && done != total) {
+                throw new IllegalStateException("下载不完整：" + done + "/" + total);
+            }
+            if (done <= 0) throw new IllegalStateException("下载内容为空");
+            if (dst.exists() && !dst.delete()) dst = new java.io.File(dst.getAbsolutePath() + "1");
+            if (!tmp.renameTo(dst)) throw new IllegalStateException("无法保存安装包");
+            return done;
+        } catch (Throwable t) {
+            if (tmp.exists()) tmp.delete();
+            if (t instanceof Exception) throw (Exception) t;
+            throw new Exception(t);
+        } finally {
+            try {
+                conn.disconnect();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只暴露下载好的完整版安装包所在目录，其余 cache 内容概不外露 -->
+<paths>
+    <cache-path name="full_pack" path="full/" />
+</paths>

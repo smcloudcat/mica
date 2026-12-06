@@ -37,6 +37,10 @@ jobs:
       - name: 构建 Debug APK（双 ABI）
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      # 精简版：打包时排除内核（约 24MB → 约 3MB），每个 PR 都要验证它还能编出来
+      - name: 构建精简版 Debug APK
+        run: ./gradlew -Plite :app:assembleDebug --stacktrace
+
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@v4

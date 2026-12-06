@@ -59,6 +59,12 @@ public final class UpdateChecker {
         public String apkName;
         public String apkUrl;
         public long apkSize;
+        /** 完整版资产（精简版用来升级到含内核的包）。 */
+        public String fullApkName;
+        public String fullApkUrl;
+        public long fullApkSize;
+        /** 当前安装的是否为精简版（无内置内核）。 */
+        public boolean lite;
         public boolean newer;
         public String currentVersion;
     }
@@ -152,34 +158,37 @@ public final class UpdateChecker {
             r.pageUrl = o.optString("html_url", RELEASE_PAGE);
             r.publishedAt = o.optString("published_at", "");
             r.newer = compare(r.version, current) > 0;
+            r.lite = !com.mica.browser.proxy.MihomoCore.bundled(ctx);
 
-            String want = "-android-" + abiSuffix() + ".apk";
+            // 资产按约定命名区分形态与架构，严格匹配不跨形态回退：
+            // 精简版不能自动拉走完整版（体积差 3 倍），完整版也不该被降级成精简版。
+            String abi = abiSuffix();
             JSONArray assets = o.optJSONArray("assets");
-            String fallbackUrl = null;
-            String fallbackName = null;
-            long fallbackSize = 0;
+            List<String> names = new ArrayList<>();
+            List<JSONObject> rows = new ArrayList<>();
             if (assets != null) {
                 for (int i = 0; i < assets.length(); i++) {
                     JSONObject a = assets.optJSONObject(i);
                     if (a == null) continue;
                     String nm = a.optString("name", "");
-                    String dl = a.optString("browser_download_url", "");
-                    if (nm.isEmpty() || dl.isEmpty()) continue;
-                    if (nm.endsWith(want)) {
-                        r.apkName = nm;
-                        r.apkUrl = dl;
-                        r.apkSize = a.optLong("size", 0);
-                    } else if (nm.endsWith(".apk") && fallbackUrl == null) {
-                        fallbackUrl = dl;
-                        fallbackName = nm;
-                        fallbackSize = a.optLong("size", 0);
-                    }
+                    if (nm.isEmpty() || a.optString("browser_download_url", "").isEmpty()) continue;
+                    names.add(nm);
+                    rows.add(a);
                 }
             }
-            if (r.apkUrl == null && fallbackUrl != null) {
-                r.apkUrl = fallbackUrl;
-                r.apkName = fallbackName;
-                r.apkSize = fallbackSize;
+            int fi = ReleaseAsset.pick(names, abi, false);
+            if (fi >= 0) {
+                JSONObject a = rows.get(fi);
+                r.fullApkName = names.get(fi);
+                r.fullApkUrl = a.optString("browser_download_url", "");
+                r.fullApkSize = a.optLong("size", 0);
+            }
+            int ci = ReleaseAsset.pick(names, abi, r.lite);
+            if (ci >= 0) {
+                JSONObject a = rows.get(ci);
+                r.apkName = names.get(ci);
+                r.apkUrl = a.optString("browser_download_url", "");
+                r.apkSize = a.optLong("size", 0);
             }
             r.ok = true;
             return r;

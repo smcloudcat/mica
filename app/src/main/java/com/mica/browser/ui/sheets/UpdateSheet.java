@@ -30,7 +30,8 @@ public final class UpdateSheet {
     public static void show(MainActivity a, Theme t, UpdateChecker.Result r) {
         Sheet s = new Sheet(a, t);
         s.title(r.ok && r.newer ? "发现新版本" : "检查更新");
-        s.subtitle("当前 v" + r.currentVersion + (r.ok ? " · 最新 " + r.tag : " · 查询失败"));
+        s.subtitle("当前 v" + r.currentVersion + (r.lite ? "（精简版）" : "")
+                + (r.ok ? " · 最新 " + r.tag : " · 查询失败"));
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -80,6 +81,15 @@ public final class UpdateSheet {
                 s.dismiss();
                 a.postDelayed(() -> a.loadUrlInNewTab(UpdateChecker.RELEASE_PAGE), 130);
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            if (r.lite) {
+                LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+                gap.leftMargin = Ui.dpi(a, 8);
+                ops.addView(pill(a, t, "下载完整版", 0xFFFFFFFF, t.accent, v -> {
+                    s.dismiss();
+                    a.postDelayed(a::openLite, 130);
+                }), gap);
+            }
             body.addView(ops);
             s.show();
             return;
@@ -126,7 +136,10 @@ public final class UpdateSheet {
         }), gap2);
         body.addView(ops2);
 
-        TextView hint = Ui.text(a, "下载完成后从通知栏或菜单「下载」里点开安装；"
+        TextView hint = Ui.text(a, r.lite
+                ? "精简版只会下载精简版更新包（约 8 MB）；要用 SS / VMess 等协议，"
+                + "请到「精简版」面板下载完整版覆盖安装。"
+                : "下载完成后从通知栏或菜单「下载」里点开安装；"
                 + "签名与当前版本一致，可以直接覆盖升级。", 11.5f, t.textTertiary);
         hint.setLineSpacing(Ui.dp(a, 3), 1f);
         hint.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 12), Ui.dpi(a, 18), 0);

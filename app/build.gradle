@@ -23,6 +23,12 @@ def ksKeyPass = signingValue('keyPassword', 'MICA_KEY_PASSWORD')
 def hasReleaseSigning = ksFile != null && ksPass != null && ksAlias != null && ksKeyPass != null
         && file(ksFile).exists()
 
+// 精简版：打包时排除内核二进制（24MB → 约 8MB）。
+// 需要在应用内下载完整版覆盖安装才能用 SS/VMess 等加密协议——
+// 原因见 docs/UPGRADE_PLAN.md 的 P2-4：Android 10+ 不允许执行 App 可写目录里的文件。
+def liteBuild = project.hasProperty('lite')
+        && !'false'.equals(project.property('lite').toString().trim())
+
 android {
     namespace 'com.mica.browser'
     compileSdk 36
@@ -88,6 +94,9 @@ android {
         // 内置 mihomo 以 libmihomo.so 形式随 APK 安装到可执行的 nativeLibraryDir
         jniLibs {
             useLegacyPackaging = true
+            if (liteBuild) {
+                excludes += '**/libmihomo.so'
+            }
         }
     }
 

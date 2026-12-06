@@ -21,7 +21,7 @@
 | P2-1 | 地址栏输入建议 | ✅ 已完成 | 2026-12-06 | 输入即出下拉：搜索行 + 历史/书签命中；点击跳转并收起键盘 |
 | P2-2 | 阅读模式 | ✅ 已完成 | 2026-12-06 | 覆盖层提取正文（不重写 DOM，退出即还原）；字号 80–200%、三档配色、退出保留滚动位置 |
 | P2-3 | 广告拦截升级（ABP 语法 / 白名单） | ✅ 已完成 | 2026-12-06 | ABP 子集规则引擎 + 内置快照 + 第三方在线更新 + 站点白名单 + 元素隐藏 |
-| P2-4 | 精简版内核按需下载（待技术验证） | ⬜ 未开始 | — | — |
+| P2-4 | 精简版内核按需下载 | ✅ 已完成 | 2026-12-06 | exec 验证不通过 → 改双包：`-Plite` 出 2.7MB 精简包，应用内按需下载完整版覆盖安装（真机走通） |
 | P2-5 | 自动检查更新 | ✅ 已完成 | 2026-12-06 | 冷启动延迟 9s、24h 一次、新版本发通知，点击直达更新面板 |
 | P2-6 | 网页夜间完善（API 33+） | ✅ 已完成 | 2026-12-06 | 四档模式（跟随/总是/定时/关闭）+ 反色兜底 + 深色站自动跳过 |
 | P3-1 | 插件权限模型 | ⬜ 未开始 | — | — |
@@ -149,7 +149,7 @@ update/   多源检查更新
 | ★★★ | 地址栏输入建议 | 历史 + 书签 + 搜索引擎候选下拉 |
 | ★★★ | 阅读模式 | JS 抽正文 + 自绘排版，字号/夜间/离线收藏 |
 | ★★★ | 广告拦截升级 | ABP 语法子集 + EasyList China 快照 + 在线更新 + 按站点白名单 |
-| ★★☆ | 精简版内核按需下载 | 待技术验证：Android 10+ 数据目录 exec 限制，验证不过改双包发布 |
+| ★★☆ | 精简版内核按需下载 | 已验证：裸内核不可行（见 P2-4），落成「精简版包 + 应用内下载完整版」 |
 | ★★☆ | 自动检查更新 | 冷启动延迟 24h 静默查询，多源回退已有，可关 |
 | ★★☆ | 网页夜间完善 | 补齐 API 33+ `algorithmicDarkening` 路径，加跟随系统/强制/定时 |
 
@@ -408,3 +408,54 @@ update/   多源检查更新
 - 站点若开了严格 CSP 禁止内联样式，排版样式表会被拦（内联的全屏定位与底色仍生效，内容能读但排版简陋）。
 - 正文区里点链接会正常导航离开阅读模式（新页面需重新开启），没做「站内链接保持阅读模式」。
 - 极少数在 `body` 上加了 `transform` 的站点，`position:fixed` 会相对该祖先定位，覆盖层可能不铺满。
+
+---
+
+### P2-4 精简版内核按需下载 ✅ 2026-12-06
+
+**先做技术验证，结论决定了实现形状**
+
+目标本来是「APK 不带内核，用户要用代理时下载 `libmihomo.so` 直接跑」。真机上逐条验证（Android 14 / targetSdk 36 / SELinux Enforcing，探针跑在 App 自己的 `untrusted_app` 域 —— `run-as` 给的是有特权的 `runas_app` 域，拿它测会得到假结论）：
+
+| 路径 | 结果 |
+| --- | --- |
+| ① 数据目录 exec（`ProcessBuilder` 跑 `files/exectest/probe.sh`） | ❌ `IOException: Cannot run program ...: error=13, Permission denied` |
+| ② 写 `nativeLibraryDir`（唯一被允许 exec 的目录） | ❌ `AccessDeniedException: /data/app/~~…/lib/arm64/libprobe.so` |
+| ③ 数据目录 `System.load`（NDK 现编 5KB `libtiny.so`） | ✅ 竟然放行（`dlopen-rw=OK`） |
+
+① 说明 Android 10+ 的 W^X 是 SELinux 层硬拦，`chmod 755` 也救不回来；② 说明找不到「可写 + 可执行」的落点。③ 虽然放行，但 `dlopen` 只能加载**共享库**，而 mihomo 是 Go 编译的**可执行文件**，没有可调用的入口，也没有源码重编成 `c-shared`。
+
+→ 结论：**「下载裸内核再执行」在本工程不可行**，按台账预案改双包。但「按需」的体验要保留，所以下载对象换成**完整版 APK**：同 applicationId、同签名，覆盖安装后内核自动回到 `nativeLibraryDir`，数据与设置全留。
+
+**做了什么**
+
+- `app/build.gradle`：`-Plite` 时 `packaging.jniLibs.excludes += '**/libmihomo.so'`，其余配置完全一致（同一 versionCode / versionName / 签名）。实测 **完整版 release 23.4 MB → 精简版 2.7 MB（-88%）**。
+- `update/ReleaseAsset`：资产命名约定解析（`Mica-1.2.0-android-arm64.apk` = 完整版，`Mica-Lite-1.2.0-android-arm64.apk` = 精简版）。**严格不跨形态回退** —— 精简版绝不能自动拉走完整版（三倍流量），完整版也不该被降级。
+- `update/UpdateChecker`：Result 增 `fullApkUrl / fullApkName / fullApkSize` 与 `lite`；资产挑选改走 `ReleaseAsset.pick`。
+- `update/FullPack`：完整版下载与安装。直连失败自动换 gh-proxy 镜像重试；先写 `.part` 再校验长度改名，避免半截包被当成好包；进度按 140ms 节流回主线程；同尺寸缓存直接复用；`canRequestPackageInstalls()` 未授权时跳「安装未知应用」页；安装走 `FileProvider` + `ACTION_VIEW`。
+- `ui/sheets/LiteSheet`：精简版面板 —— 体积对比、哪些协议受限、完整版版本与大小、下载进度条、失败重试、安装入口。
+- `ProxySheet`：精简版插一条可点提示条；副标题改成「精简版 · 仅支持 HTTP / SOCKS5 节点直连」（HTTP/SOCKS5 由 WebView 原生代理直连，不需要内核，所以精简版并非完全没有代理）。
+- `ui/sheets/UpdateSheet`：副标题标出「精简版」，已是最新时给「下载完整版」入口，更新说明里讲清「精简版只下精简版更新包」。
+- `MihomoCore.bundled()`：以**文件真实存在且 > 40MB** 判定，精简版恒 false，内核被意外破坏时也不会误判成「有」；启动失败文案改为「精简版不含内核：SS / VMess / VLESS / Trojan 需要下载完整版」。
+- `AndroidManifest`：`REQUEST_INSTALL_PACKAGES` + `androidx.core.content.FileProvider`（`res/xml/mica_paths.xml` 只暴露 `cache/full/`，其余 cache 不外露）。
+- CI：`build.yml` 每个 PR 额外构建一次精简版；`release.yml` 出四个资产并**校验精简版里确实没有 `libmihomo.so`、且体积不到完整版的 60%**，否则直接失败（防止排除规则悄悄失效，用户白下 24MB）。
+
+**验证（真机 HA1XXATJ，Android 14）**
+
+1. 体积：完整版 release 23.4 MB / 精简版 release **2.7 MB**（debug 37.8 MB → 13.8 MB）；精简版 APK 内无 `lib/` ✅
+2. 精简版代理面板：副标题「精简版 · 仅支持 HTTP / SOCKS5 节点直连」，顶部提示条「精简版不含内核 / SS · VMess · VLESS · Trojan 需要完整版，点此下载」✅
+3. 点提示条 → 精简版面板：查到「完整版 v1.1.0 · 31.4 MB」+「下载并安装」；下载进度条 0% → 100%，显示「已下载 31.4 MB」→「下载完成，准备安装」✅
+4. 点立即安装 → 系统安装器弹出「Mica(1.1.0) 将替换当前版本，会保存所有以前的用户数据」→ 安装完成，`primaryCpuAbi` 从 `null` 变成 `arm64-v8a`，`nativeLibraryDir/libmihomo.so` 64 MB 可执行 ✅
+5. 再覆盖回精简版：历史记录里完整版期间访问的 `ruanyifeng.com/blog/…/curl-reference.html` 仍在 → **两形态互转数据全留** ✅
+6. 完整版代理面板恢复「内置 Clash.Meta 接管浏览器流量」副标题、无提示条 ✅
+7. 单测：`ReleaseAssetTest` 5 个用例（形态识别 / 架构匹配 / 按需挑选 / 不跨形态回退 / 空输入），全量 **108 用例全绿** ✅
+
+**过程中修掉的真机 bug**
+
+- **提示条底色被抹掉**：`Ui.addRipple(row, Ui.round(0x00000000, …))` 会把背景整体替换，传透明 mask 等于把底色清空，于是紫底白字变成「白底白字」几乎看不见。改为把同一个 `GradientDrawable` 既当背景又当 ripple mask。
+
+**保留项**
+
+- 精简版下载的完整版来自**最新 Release 资产**，所以两个包必须是同一次发布产出（CI 已保证）。若只补发完整版、精简版留在旧 tag，会出现「装完还是老内容」。
+- 反向「完整版 → 精简版」没有做应用内入口，只能手动下精简包覆盖（省流量场景罕见）。
+- 覆盖安装是系统安装器的行为，用户拒绝或中途返回就停在原来形态，下次进面板还能继续（缓存已复用，不会重复下载）。

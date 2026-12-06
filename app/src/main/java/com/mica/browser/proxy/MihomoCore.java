@@ -142,9 +142,19 @@ public final class MihomoCore {
         return "";
     }
 
-    public static boolean supported(Context c) {
+    /**
+     * 本安装包是否内置了内核二进制。
+     *
+     * <p>精简版（构建时 {@code -Plite} 排除了 libmihomo.so）恒为 false；
+     * 判定依据是文件真实存在，所以内核被意外破坏时也不会误判成「有」。</p>
+     */
+    public static boolean bundled(Context c) {
         File bin = binary(c);
         return bin != null && bin.length() > 40L * 1024 * 1024;
+    }
+
+    public static boolean supported(Context c) {
+        return bundled(c);
     }
 
     /**
@@ -171,7 +181,9 @@ public final class MihomoCore {
             return;
         }
         if (!supported(ctx)) {
-            cb.onDone(false, "未内置 " + (abi().isEmpty() ? "当前架构" : abi()) + " 内核");
+            cb.onDone(false, bundled(ctx)
+                    ? "内核不完整，请重新安装"
+                    : "精简版不含内核：SS / VMess / VLESS / Trojan 需要下载完整版");
             return;
         }
         appCtx = ctx.getApplicationContext();

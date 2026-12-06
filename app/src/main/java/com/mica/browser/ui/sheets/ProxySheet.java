@@ -79,10 +79,20 @@ public final class ProxySheet {
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
         s.title("代理");
-        s.subtitle("内置 Clash.Meta 接管浏览器流量 · 国内直连 / 国外走代理");
+        s.subtitle(LiteSheet.needed(a)
+                ? "精简版 · 仅支持 HTTP / SOCKS5 节点直连"
+                : "内置 Clash.Meta 接管浏览器流量 · 国内直连 / 国外走代理");
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 24));
+
+        // 精简版：先插一条提示，说明哪些协议要完整版，点击直达下载面板
+        if (LiteSheet.needed(a)) {
+            body.addView(LiteSheet.banner(a, t, v -> {
+                s.dismiss();
+                a.postDelayed(a::openLite, 130);
+            }));
+        }
 
         // ---------------- 状态卡
         ProxyEntry active = ProxyManager.active;

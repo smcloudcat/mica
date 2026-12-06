@@ -8,6 +8,7 @@ import com.mica.browser.ui.sheets.CrashSheet;
 import com.mica.browser.ui.sheets.DevSheet;
 import com.mica.browser.ui.sheets.DnsSheet;
 import com.mica.browser.ui.sheets.ListSheet;
+import com.mica.browser.ui.sheets.LiteSheet;
 import com.mica.browser.ui.sheets.MenuSheet;
 import com.mica.browser.ui.sheets.NightSheet;
 import com.mica.browser.ui.sheets.PluginsSheet;
@@ -98,6 +99,11 @@ public final class SheetHost {
 
     public void openProxy() {
         ProxySheet.show(activity, host.theme());
+    }
+
+    /** 精简版面板：说明无内核 + 按需下载完整版覆盖安装。 */
+    public void openLite() {
+        LiteSheet.show(activity, host.theme());
     }
 
     public void openPlugins() {

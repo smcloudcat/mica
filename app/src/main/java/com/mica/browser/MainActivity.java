@@ -510,6 +510,11 @@ public class MainActivity extends Activity
         sheets.openProxy();
     }
 
+    /** 精简版说明与「下载完整版」入口。 */
+    public void openLite() {
+        sheets.openLite();
+    }
+
     public void openPlugins() {
         sheets.openPlugins();
     }
