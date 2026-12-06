@@ -51,6 +51,19 @@ public final class PluginBridge {
         return DevTools.currentTitle();
     }
 
+    /**
+     * 当前页面命中的广告位隐藏 CSS。
+     *
+     * <p>由 {@link com.mica.browser.web.AdBlocker} 的 document-start 脚本调用，
+     * 只读 {@link DevTools} 的主线程缓存，不碰 WebView。
+     */
+    @JavascriptInterface
+    public String hideCss() {
+        if (!Prefs.adblock(activity)) return "";
+        return com.mica.browser.web.AdBlocker.hideCss(DevTools.currentUrl());
+    }
+
+
     /** 插件私有配置读写（按 key 存 SharedPreferences）。 */
     @JavascriptInterface
     public void store(String key, String value) {

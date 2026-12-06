@@ -19,6 +19,9 @@ public final class IntentRouter {
         void openUrlInNewTab(String url);
 
         void toast(String msg);
+
+        /** 打开「检查更新」面板（通知点击进来时用）。 */
+        void openUpdate();
     }
 
     private final Activity activity;
@@ -33,7 +36,14 @@ public final class IntentRouter {
      * @param openInNewTab 冷启动时若已恢复旧标签，外部链接另开一页而不是覆盖用户原页面
      */
     public void handle(Intent intent, final boolean openInNewTab) {
-        if (intent == null || intent.getData() == null) return;
+        if (intent == null) return;
+        // 更新通知点进来：直接弹更新面板，别把用户丢到首页
+        if (intent.getBooleanExtra("open_update", false)) {
+            intent.removeExtra("open_update");
+            AppExecutors.mainDelayed(host::openUpdate, LOAD_DELAY_MS);
+            return;
+        }
+        if (intent.getData() == null) return;
         final String url = intent.getData().toString();
         AppExecutors.mainDelayed(() -> {
             if (openInNewTab) host.openUrlInNewTab(url);

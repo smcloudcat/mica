@@ -144,15 +144,17 @@ public final class SettingsSheet {
                     a.reload();
                 }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card3.addView(switchRow(a, t, Icons.MOON, "网页夜间模式", "对不支持的站点自动反色",
-                Prefs.nightWeb(a), v -> {
-                    Prefs.setNightWeb(a, v);
-                    a.applyWebSettings();
-                    a.reload();
+        card3.addView(Widgets.row(a, t, Icons.MOON, "网页夜间", nightSummary(a),
+                chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(a::openNight, 130);
                 }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card3.addView(switchRow(a, t, Icons.SHIELD, "广告拦截", "拦截常见广告与统计脚本",
-                Prefs.adblock(a), v -> Prefs.setAdblock(a, v)));
+        card3.addView(Widgets.row(a, t, Icons.SHIELD, "广告拦截", adblockSummary(a),
+                chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(a::openAdBlock, 130);
+                }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
         card3.addView(switchRow(a, t, Icons.IMAGE, "不加载图片", "节省流量，仅显示文字",
                 Prefs.imageBlock(a), v -> {
@@ -258,6 +260,18 @@ public final class SettingsSheet {
                     a.postDelayed(a::checkUpdate, 130);
                 }));
         card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+        card6.addView(switchRow(a, t, Icons.DOWNLOAD, "自动检查更新",
+                "启动后每 24 小时静默查一次，发现新版发通知", Prefs.autoUpdate(a), v -> {
+                    Prefs.setAutoUpdate(a, v);
+                    if (v) {
+                        com.mica.browser.update.UpdateScheduler.markChecked(a);
+                        requestNotifyPermission(a);
+                    } else {
+                        com.mica.browser.update.UpdateScheduler.cancel(a);
+                    }
+                    a.toast(v ? "已开启自动检查更新" : "已关闭自动检查更新");
+                }));
+        card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
         card6.addView(Widgets.row(a, t, Icons.STAR, "开源许可", "MIT License",
                 chevron(a, t), v -> {
                     s.dismiss();
@@ -272,6 +286,44 @@ public final class SettingsSheet {
                 }));
 
         s.show();
+    }
+
+    /** 夜间入口的副标题：模式 + 当前是否生效。 */
+    private static String nightSummary(MainActivity a) {
+        int mode = Prefs.nightMode(a);
+        String name;
+        switch (mode) {
+            case Prefs.NIGHT_ALWAYS:
+                name = "总是开启";
+                break;
+            case Prefs.NIGHT_SCHEDULE:
+                name = "定时 " + com.mica.browser.web.NightMode.scheduleLabel(a);
+                break;
+            case Prefs.NIGHT_OFF:
+                return "已关闭";
+            default:
+                name = "跟随系统";
+                break;
+        }
+        return name + (com.mica.browser.web.NightMode.active(a) ? " · 生效中" : " · 未生效");
+    }
+
+    /** 广告拦截入口的副标题：开关 + 规则数。 */
+    private static String adblockSummary(MainActivity a) {
+        int n = com.mica.browser.web.AdBlocker.ruleCount();
+        return Prefs.adblock(a) ? "已开启 · " + n + " 条规则"
+                : "已关闭 · " + n + " 条规则可用";
+    }
+
+    /** Android 13+ 发通知要运行时授权，开自动更新时顺手要一次。 */
+    private static void requestNotifyPermission(MainActivity a) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (a.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            a.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x91);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void rebuild(MainActivity a, Theme t, Sheet old) {

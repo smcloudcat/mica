@@ -22,6 +22,8 @@ public final class Prefs {
     public static void setInt(Context c, String k, int v) { p(c).edit().putInt(k, v).apply(); }
     public static boolean getBool(Context c, String k, boolean def) { return p(c).getBoolean(k, def); }
     public static void setBool(Context c, String k, boolean v) { p(c).edit().putBoolean(k, v).apply(); }
+    public static long getLong(Context c, String k, long def) { return p(c).getLong(k, def); }
+    public static void setLong(Context c, String k, long v) { p(c).edit().putLong(k, v).apply(); }
     public static String getStr(Context c, String k, String def) { return p(c).getString(k, def); }
     public static void setStr(Context c, String k, String v) { p(c).edit().putString(k, v).apply(); }
 
@@ -43,6 +45,50 @@ public final class Prefs {
 
     public static boolean desktopMode(Context c) { return getBool(c, "desktop", false); }
     public static void setDesktopMode(Context c, boolean v) { setBool(c, "desktop", v); }
+
+    // 网页夜间：0 跟随系统 1 总是开启 2 定时 3 关闭
+    public static final int NIGHT_SYSTEM = 0;
+    public static final int NIGHT_ALWAYS = 1;
+    public static final int NIGHT_SCHEDULE = 2;
+    public static final int NIGHT_OFF = 3;
+
+    public static int nightMode(Context c) {
+        int v = getInt(c, "night_mode", -1);
+        if (v < 0) {
+            // 老版本只有 night_web 布尔：true 的迁移成「总是开启」，否则跟随系统
+            v = getBool(c, "night_web", false) ? NIGHT_ALWAYS : NIGHT_SYSTEM;
+            setInt(c, "night_mode", v);
+        }
+        return v;
+    }
+
+    public static void setNightMode(Context c, int v) {
+        setInt(c, "night_mode", v);
+        // 保留旧键，防止降级后设置丢失
+        setBool(c, "night_web", v == NIGHT_ALWAYS);
+    }
+
+    /** 定时区间的起止小时（默认 22 点到次日 7 点）。 */
+    public static int nightStartHour(Context c) { return getInt(c, "night_start", 22); }
+    public static void setNightStartHour(Context c, int v) { setInt(c, "night_start", v); }
+    public static int nightEndHour(Context c) { return getInt(c, "night_end", 7); }
+    public static void setNightEndHour(Context c, int v) { setInt(c, "night_end", v); }
+
+    /** 强制反色：不依赖 WebView 的算法暗化（浅色主题下算法暗化本来就不生效）。 */
+    public static boolean nightForceInvert(Context c) { return getBool(c, "night_invert", true); }
+    public static void setNightForceInvert(Context c, boolean v) { setBool(c, "night_invert", v); }
+
+    /** 自动检查更新。 */
+    public static boolean autoUpdate(Context c) { return getBool(c, "update_auto", true); }
+    public static void setAutoUpdate(Context c, boolean v) { setBool(c, "update_auto", v); }
+
+    /** 上次自动检查更新的时间戳（毫秒）。 */
+    public static long updateLastCheck(Context c) { return getLong(c, "update_last", 0L); }
+    public static void setUpdateLastCheck(Context c, long v) { setLong(c, "update_last", v); }
+
+    /** 用户选择「跳过此版本」的 tag。 */
+    public static String updateSkipTag(Context c) { return getStr(c, "update_skip", ""); }
+    public static void setUpdateSkipTag(Context c, String v) { setStr(c, "update_skip", v == null ? "" : v); }
 
     public static boolean nightWeb(Context c) { return getBool(c, "night_web", false); }
     public static void setNightWeb(Context c, boolean v) { setBool(c, "night_web", v); }

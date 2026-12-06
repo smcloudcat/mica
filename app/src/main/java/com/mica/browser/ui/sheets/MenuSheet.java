@@ -58,12 +58,8 @@ public final class MenuSheet {
             a.reload();
             a.toast(Prefs.desktopMode(a) ? "已切换到桌面版 UA" : "已切换到移动版 UA");
         }));
-        items.add(new Item(Icons.MOON, "网页夜间", Prefs.nightWeb(a), () -> {
-            Prefs.setNightWeb(a, !Prefs.nightWeb(a));
-            a.applyWebSettings();
-            a.reload();
-            a.toast(Prefs.nightWeb(a) ? "网页夜间已开启" : "网页夜间已关闭");
-        }));
+        items.add(new Item(Icons.MOON, "网页夜间",
+                com.mica.browser.web.NightMode.active(a), a::openNight));
         items.add(new Item(Icons.DNS, "DNS", DnsState.running && !"system".equals(DnsState.serverId),
                 a::openDns));
         items.add(new Item(Icons.PROXY, "代理", ProxyManager.active != null, a::openProxy));

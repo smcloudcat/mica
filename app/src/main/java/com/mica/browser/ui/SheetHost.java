@@ -2,12 +2,14 @@ package com.mica.browser.ui;
 
 import com.mica.browser.MainActivity;
 import com.mica.browser.browser.BrowserTab;
+import com.mica.browser.ui.sheets.AdBlockSheet;
 import com.mica.browser.ui.sheets.CertSheet;
 import com.mica.browser.ui.sheets.CrashSheet;
 import com.mica.browser.ui.sheets.DevSheet;
 import com.mica.browser.ui.sheets.DnsSheet;
 import com.mica.browser.ui.sheets.ListSheet;
 import com.mica.browser.ui.sheets.MenuSheet;
+import com.mica.browser.ui.sheets.NightSheet;
 import com.mica.browser.ui.sheets.PluginsSheet;
 import com.mica.browser.ui.sheets.PromptSheet;
 import com.mica.browser.ui.sheets.ProxySheet;
@@ -71,6 +73,14 @@ public final class SheetHost {
 
     public void openTabs() {
         TabsOverlay.show(activity, host.theme());
+    }
+
+    public void openAdBlock() {
+        AdBlockSheet.show(activity, host.theme());
+    }
+
+    public void openNight() {
+        NightSheet.show(activity, host.theme());
     }
 
     public void openSettings() {

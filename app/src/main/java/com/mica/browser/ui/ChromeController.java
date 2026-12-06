@@ -84,6 +84,8 @@ public final class ChromeController {
     private final boolean dark;
 
     private FrameLayout topBar;
+    /** 顶栏内容行：要把状态栏高度让出来，否则内容被状态栏盖住。 */
+    private LinearLayout topRow;
     private FrameLayout bottomBar;
     private FrameLayout pill;
     private EditText address;
@@ -166,6 +168,7 @@ public final class ChromeController {
         rlp.leftMargin = dp(8);
         rlp.rightMargin = dp(6);
         topBar.addView(row, rlp);
+        topRow = row;
 
         // 地址胶囊
         pill = new FrameLayout(activity);
@@ -615,6 +618,13 @@ public final class ChromeController {
             ViewGroup.LayoutParams lp = topBar.getLayoutParams();
             lp.height = statusBarHeight + dp(TOP_BAR_DP);
             topBar.setLayoutParams(lp);
+        }
+        if (topRow != null) {
+            // 顶栏容器把状态栏那截也算进来了，内容行必须跟着下移；
+            // 之前只在模拟器上验过（那边 statusBarHeight 为 0），真机上会被状态栏整个盖住
+            FrameLayout.LayoutParams rlp = (FrameLayout.LayoutParams) topRow.getLayoutParams();
+            rlp.topMargin = statusBarHeight + dp(5);
+            topRow.setLayoutParams(rlp);
         }
         if (bottomBar != null) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bottomBar.getLayoutParams();

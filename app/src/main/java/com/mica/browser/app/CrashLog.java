@@ -105,9 +105,16 @@ public final class CrashLog {
         }
     }
 
+    /**
+     * 记录一条「不该静默」的非致命异常：只进 logcat，不落盘。
+     * 用于通知失败、网络回调异常这类不影响主流程、但要能查到的场景。
+     */
+    public static void note(String where, Throwable e) {
+        android.util.Log.w("Mica", where, e);
+    }
+
     /** 崩溃日志文件，按修改时间倒序（最新在前）。 */
-    public static File[] list(Context c) {
-        File[] fs = dir(c).listFiles((d, name) -> name.startsWith("crash-") && name.endsWith(".txt"));
+    public static File[] list(Context c) {        File[] fs = dir(c).listFiles((d, name) -> name.startsWith("crash-") && name.endsWith(".txt"));
         if (fs == null) return new File[0];
         Arrays.sort(fs, Comparator.comparingLong(File::lastModified).reversed());
         return fs;

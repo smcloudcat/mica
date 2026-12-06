@@ -1,0 +1,115 @@
+! Mica 内置广告/追踪规则快照（ABP 子集）
+! 只写「确定是广告/统计」的规则，路径类一律带主机锚定，
+! 避免 |/ads/ 这种全文子串把 /downloads/ 也干掉。
+[Adblock Plus 2.0]
+
+! ---------------- 国际广告交易 / 投放
+||doubleclick.net^
+||googleadservices.com^
+||googlesyndication.com^
+||adservice.google.com^
+||ad.doubleclick.net^
+||adsrvr.org^
+||adnxs.com^
+||rubiconproject.com^
+||pubmatic.com^
+||openx.net^
+||criteo.com^
+||criteo.net^
+||taboola.com^
+||outbrain.com^
+||moatads.com^
+||yieldmo.com^
+||smartadserver.com^
+||adform.net^
+||adswizz.com^
+||innovid.com^
+||spotxchange.com^
+||teads.tv^
+||adcolony.com^
+||applovin.com^
+||unityads.unity3d.com^
+||mopub.com^
+||inmobi.com^
+||chartboost.com^
+||ironsrc.com^
+
+! ---------------- 统计 / 行为分析
+||google-analytics.com^
+||analytics.google.com^
+||googletagmanager.com^
+||googletagservices.com^
+||scorecardresearch.com^
+||quantserve.com^
+||hotjar.com^
+||mouseflow.com^
+||fullstory.com^
+||amplitude.com^
+||mixpanel.com^
+||segment.io^
+||segment.com^
+||heapanalytics.com^
+||branch.io^
+||app-measurement.com^
+||firebase-settings.com^
+||crashlytics.com^
+||bugly.qq.com^
+||beacon.sina.com.cn^
+
+! ---------------- 社交平台广告
+||connect.facebook.net^
+||graph.facebook.com/tr^
+||ads-twitter.com^
+||ads.linkedin.com^
+||analytics.tiktok.com^
+||business-api.tiktok.com^
+
+! ---------------- 国内广告联盟 / 统计
+||hm.baidu.com^
+||pos.baidu.com^
+||cpro.baidu.com^
+||mobads.baidu.com^
+||cbjs.baidu.com^
+||tanx.com^
+||alimama.com^
+||simba.taobao.com^
+||irs01.com^
+||umeng.com^
+||umeng.co^
+||cnzz.com^
+||talkingdata.com^
+||growingio.com^
+||adsame.com^
+||allyes.com^
+||adchina.com^
+||miaozhen.com^
+||mediav.com^
+||ipinyou.com^
+||irs01.net^
+||kejet.net^
+||admob.com^
+
+! ---------------- 常见广告脚本路径（都带主机名，不裸写路径）
+||googlesyndication.com/pagead/js/adsbygoogle.js
+||pagead2.googlesyndication.com/pagead/js/adsbygoogle.js
+||google-analytics.com/analytics.js
+||google-analytics.com/gtag/js
+||googletagmanager.com/gtag/js
+
+! ---------------- 例外：人机验证之类的「正常资源」必须放行
+@@||www.google.com/recaptcha/*
+@@||recaptcha.net/*
+@@||gstatic.com/recaptcha/*
+
+! ---------------- 元素隐藏（只用明确是广告位的类名，宁少勿滥）
+##.adsbygoogle
+##.ad-banner
+##.ad-banner-top
+##.advertisement
+##.advert-container
+##.adsbygoogle-noablate
+##[id^="google_ads_"]
+##iframe[src^="https://googleads.g.doubleclick.net/"]
+##iframe[src*="googlesyndication.com"]
+##.taboola-container
+##.OUTBRAIN

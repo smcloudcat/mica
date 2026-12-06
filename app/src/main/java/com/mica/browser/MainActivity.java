@@ -136,6 +136,7 @@ public class MainActivity extends Activity
         // 优先恢复上次的标签；没有记录才开新标签页
         boolean restored = restoreTabs();
         if (!restored) newTab(false);
+        maybeAskNotify();
         intentRouter.handle(getIntent(), restored);
         proxy.bindCoreWatcher();
         proxy.bindBrain();
@@ -429,6 +430,16 @@ public class MainActivity extends Activity
 
     public void openSettings() {
         sheets.openSettings();
+    }
+
+    /** 广告拦截面板（白名单、规则更新、规则统计）。 */
+    public void openAdBlock() {
+        sheets.openAdBlock();
+    }
+
+    /** 网页夜间面板（模式、定时、反色兜底）。 */
+    public void openNight() {
+        sheets.openNight();
     }
 
     public void openDns() {
@@ -891,6 +902,29 @@ public class MainActivity extends Activity
     @Override
     public void openUrlInNewTab(String url) {
         loadUrlInNewTab(url);
+    }
+
+    /**
+     * 自动更新靠通知告知，Android 13+ 没授权就永远发不出去；
+     * 这里只问一次，不反复骚扰。
+     */
+    private void maybeAskNotify() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (!Prefs.autoUpdate(this)) return;
+        if (Prefs.getBool(this, "notif_asked", false)) return;
+        try {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            Prefs.setBool(this, "notif_asked", true);
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x92);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 更新通知点进来：直接打开检查更新面板。 */
+    @Override
+    public void openUpdate() {
+        sheets.checkUpdate();
     }
 
     /** 代理状态/分流变了：首页摘要 + 所有 WebView 的代理设置。 */

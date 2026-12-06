@@ -22,8 +22,6 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
-import androidx.webkit.WebSettingsCompat;
-import androidx.webkit.WebViewFeature;
 
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.data.Prefs;
@@ -80,22 +78,15 @@ public final class BrowserFactory {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
-        if (Prefs.nightWeb(a)) {
-            try {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                    WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, true);
-                } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-                    WebSettingsCompat.setForceDark(s, WebSettingsCompat.FORCE_DARK_ON);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        NightMode.apply(a, w);
 
         // 插件 / 开发者模式的原生桥：window.Mica
         w.addJavascriptInterface(new PluginBridge(a), "Mica");
         // document-start 脚本必须在导航开始前注册，所以创建时就挂上，
         // 否则第一次打开页面的首屏日志抓不到
         DevTools.installConsole(w);
+        // 广告位隐藏样式：document-start 注入，首屏绘制前就把广告位收掉
+        if (Prefs.adblock(a)) AdBlocker.install(w);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -176,7 +167,9 @@ public final class BrowserFactory {
                 }
                 if (Prefs.adblock(a) && request.isForMainFrame() == false) {
                     String u = request.getUrl().toString();
-                    if (AdBlocker.shouldBlock(u)) {
+                    // 站点白名单按「当前页面主机」判断，而不是资源自己的主机
+                    String pageHost = tab.url == null ? null : com.mica.browser.web.AdRules.hostOf(tab.url);
+                    if (AdBlocker.shouldBlock(u, pageHost)) {
                         return new WebResourceResponse("text/plain", "utf-8",
                                 new ByteArrayInputStream(new byte[0]));
                     }
@@ -290,24 +283,6 @@ public final class BrowserFactory {
         s.setUserAgentString(Prefs.desktopMode(a) ? UA_DESKTOP : UA_MOBILE);
         s.setTextZoom(Prefs.fontScale(a));
         s.setBlockNetworkImage(Prefs.imageBlock(a));
-        if (Prefs.nightWeb(a)) {
-            try {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                    WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, true);
-                } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-                    WebSettingsCompat.setForceDark(s, WebSettingsCompat.FORCE_DARK_ON);
-                }
-            } catch (Throwable ignored) {
-            }
-        } else {
-            try {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                    WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, false);
-                } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-                    WebSettingsCompat.setForceDark(s, WebSettingsCompat.FORCE_DARK_OFF);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        NightMode.apply(a, w);
     }
 }
