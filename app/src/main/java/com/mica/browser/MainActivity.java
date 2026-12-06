@@ -551,11 +551,34 @@ public class MainActivity extends Activity
                     toast("读取插件包失败");
                     return;
                 }
-                toast(res.message);
-                if (res.ok) {
-                    PluginEngine.clearCache();
-                    openPlugins();
+                if (!res.ok) {
+                    toast(res.message);
+                    return;
                 }
+                // 先停用，等用户在权限确认里点了「安装并启用」再打开 ——
+                // 这样即使用户中途退出，插件也不会悄悄生效
+                PluginStore.setEnabled(this, res.id, false);
+                PluginEngine.clearCache();
+                final com.mica.browser.plugin.Plugin p =
+                        PluginStore.find(this, res.id);
+                if (p == null) {
+                    toast(res.message);
+                    openPlugins();
+                    return;
+                }
+                com.mica.browser.ui.sheets.PluginConsentSheet.show(this, theme, p,
+                        () -> {
+                            PluginStore.setEnabled(this, p.id(), true);
+                            PluginEngine.clearCache();
+                            toast("已安装并启用：" + p.manifest.name);
+                            reload();
+                            openPlugins();
+                        },
+                        () -> {
+                            PluginStore.delete(this, p);
+                            PluginEngine.clearCache();
+                            toast("已取消安装");
+                        });
             });
         });
     }

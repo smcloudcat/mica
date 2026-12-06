@@ -6,5 +6,6 @@
   "author": "Mica 内置",
   "matches": ["*://*/*"],
   "run_at": "end",
-  "js": "main.js"
+  "js": "main.js",
+  "permissions": ["store", "toast", "log"]
 }

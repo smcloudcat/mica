@@ -4,6 +4,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -117,16 +118,20 @@ public final class PluginsSheet {
                 + "  \"matches\": [\"*://*/*\"],\n"
                 + "  \"run_at\": \"end\",\n"
                 + "  \"js\": \"main.js\",\n"
-                + "  \"css\": \"style.css\"\n"
+                + "  \"css\": \"style.css\",\n"
+                + "  \"permissions\": [\"store\"]\n"
                 + "}";
         TextView tv = Ui.text(a, code, 11f, t.textSecondary);
         tv.setTypeface(android.graphics.Typeface.MONOSPACE);
         tv.setLineSpacing(Ui.dp(a, 2.5f), 1f);
         tv.setTextIsSelectable(true);
         doc.addView(tv);
-        TextView tip = Ui.text(a, "脚本里可以调用 window.Mica：\n"
+        TextView tip = Ui.text(a, "脚本里可以调用 Mica：\n"
                 + "Mica.log(level, msg) · Mica.toast(msg) · Mica.url() · Mica.title()\n"
-                + "Mica.store(key, value) / Mica.load(key) 存插件自己的配置",
+                + "Mica.store(key, value) / Mica.load(key) 存插件自己的配置\n\n"
+                + "permissions 可选 store / toast / log。没写时只给 log + toast；"
+                + "store 存的是按插件隔离的本机配置，必须声明才会生效。"
+                + "插件之间读不到彼此的数据，网页脚本也调不了这些接口。",
                 11f, t.textTertiary);
         tip.setPadding(0, Ui.dpi(a, 10), 0, 0);
         tip.setLineSpacing(Ui.dp(a, 3), 1f);
@@ -140,8 +145,47 @@ public final class PluginsSheet {
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
                 .checked(p.enabled);
-        LinearLayout row = Widgets.row(a, t, Icons.PUZZLE, p.manifest.name,
-                buildSub(p), tg, null);
+
+        // 不用 Widgets.row：它的副标题是单行省略，权限那一行会被截掉，
+        // 而「这个插件能干什么」正是这个面板最该说清楚的东西
+        LinearLayout row = Ui.row(a);
+        row.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 12), Ui.dpi(a, 16), Ui.dpi(a, 12));
+
+        FrameLayout iconWrap = new FrameLayout(a);
+        int isz = Ui.dpi(a, 34);
+        iconWrap.setBackground(Ui.round(Ui.alpha(t.textPrimary, t.dark ? 14 : 10), Ui.dpi(a, 11)));
+        IconView iv = new IconView(a, Icons.PUZZLE, t.textSecondary);
+        iv.setLayoutParams(new FrameLayout.LayoutParams(isz, isz));
+        iconWrap.addView(iv);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(isz, isz);
+        ilp.rightMargin = Ui.dpi(a, 14);
+        row.addView(iconWrap, ilp);
+
+        LinearLayout col = Ui.column(a);
+        col.addView(Ui.ellipsize(Ui.text(a, p.manifest.name, 15f, t.textPrimary)));
+        TextView meta = Ui.ellipsize(Ui.text(a, p.subtitle(), 11.5f, t.textTertiary));
+        meta.setPadding(0, Ui.dpi(a, 2), 0, 0);
+        col.addView(meta);
+
+        TextView perm = Ui.text(a, "权限：" + p.permissionSummary()
+                + (p.manifest.permissionsDeclared() ? "" : "（清单未声明）"),
+                11.5f, t.textSecondary);
+        perm.setPadding(0, Ui.dpi(a, 3), 0, 0);
+        perm.setLineSpacing(Ui.dp(a, 1.5f), 1f);
+        col.addView(perm);
+
+        if (p.manifest.description != null && !p.manifest.description.isEmpty()) {
+            TextView desc = Ui.text(a, p.manifest.description, 11.5f, t.textTertiary);
+            desc.setPadding(0, Ui.dpi(a, 4), 0, 0);
+            desc.setMaxLines(2);
+            desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            desc.setLineSpacing(Ui.dp(a, 2), 1f);
+            col.addView(desc);
+        }
+        row.addView(col, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(tg, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         row.setOnClickListener(v -> {
             boolean next = !tg.isChecked();
             tg.set(next);
@@ -158,14 +202,6 @@ public final class PluginsSheet {
         Ui.addRipple(row, Ui.round(0x00000000, Ui.dpi(a, 14)),
                 t.dark ? 0x18FFFFFF : 0x0D000000);
         return row;
-    }
-
-    private static String buildSub(Plugin p) {
-        StringBuilder sb = new StringBuilder(p.subtitle());
-        if (p.manifest.description != null && !p.manifest.description.isEmpty()) {
-            sb.append("\n").append(p.manifest.description);
-        }
-        return sb.toString();
     }
 
     private static void confirmDelete(MainActivity a, Theme t, Sheet old, Plugin p) {

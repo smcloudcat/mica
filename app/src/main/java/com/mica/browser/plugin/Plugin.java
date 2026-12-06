@@ -32,6 +32,23 @@ public final class Plugin {
         return dir.getName().startsWith("builtin-");
     }
 
+    /**
+     * 来源：内置 / 油猴脚本 / 导入包。
+     *
+     * <p>权限确认时要让用户看清「这是谁给的脚本」—— 内置的是随包发布的，
+     * 从网上下载的包和脚本则是第三方代码。</p>
+     */
+    public String sourceLabel() {
+        if (builtin()) return "内置";
+        if (manifest.userscript) return "油猴脚本";
+        return "导入的插件包";
+    }
+
+    /** 列表里用的权限摘要。 */
+    public String permissionSummary() {
+        return PluginPermissions.summary(manifest.effectivePermissions());
+    }
+
     public String subtitle() {
         StringBuilder sb = new StringBuilder("v").append(manifest.version);
         if (manifest.author != null && !manifest.author.isEmpty()) {

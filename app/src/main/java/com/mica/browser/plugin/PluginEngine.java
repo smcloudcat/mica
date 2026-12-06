@@ -60,6 +60,7 @@ public final class PluginEngine {
         try {
             List<Plugin> all = PluginStore.list(c);
             if (all.isEmpty()) return;
+            PluginBridge bridge = PluginBridge.of(w);
             StringBuilder css = new StringBuilder();
             StringBuilder js = new StringBuilder();
             for (Plugin p : all) {
@@ -70,7 +71,8 @@ public final class PluginEngine {
                 if (!style.isEmpty()) css.append(style).append('\n');
                 String code = read(p.jsFile());
                 if (!code.isEmpty()) {
-                    code = shim + code;
+                    String token = bridge == null ? "" : bridge.tokenFor(p.id());
+                    code = apiShim(p.manifest, token) + shim + code;
                     // 同一个文档里只跑一次，避免重复挂载
                     js.append("(function(){if(window.__mica_plg_").append(safeVar(p.id()))
                             .append(")return;window.__mica_plg_").append(safeVar(p.id()))
@@ -103,8 +105,61 @@ public final class PluginEngine {
     }
 
 
-    /** 油猴脚本的 GM_* 兼容垫片（用 localStorage / Mica 桥实现常用几个）。 */
-    private static String gmShim(PluginManifest m) {
+    /**
+     * 插件专属的 {@code Mica} 门面。
+     *
+     * <p>把真正的 {@code window.Mica} 收进闭包，只暴露清单里声明过的能力；{@code store /
+     * load} 额外带上本插件专属 token。插件源码写法不变（还是 {@code Mica.store(k, v)}），
+     * 但页面上那个全局 {@code window.Mica} 因为没有 token，既写不进也读不到任何插件数据。</p>
+     */
+    static String apiShim(PluginManifest m, String token) {
+        boolean store = m.has(PluginPermissions.STORE);
+        boolean toast = m.has(PluginPermissions.TOAST);
+        boolean log = m.has(PluginPermissions.LOG);
+        String pid = JSONObject.quote(m.id == null ? "" : m.id);
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("var Mica=(function(n,t,pid){var a={")
+                .append("url:function(){try{return n.url();}catch(e){return '';}},")
+                .append("title:function(){try{return n.title();}catch(e){return '';}},")
+                .append("hideCss:function(){try{return n.hideCss();}catch(e){return '';}},");
+        // log
+        if (log) {
+            sb.append("log:function(l,v){try{n.log(l,v);}catch(e){}},");
+        } else {
+            sb.append("log:").append(deny(pid, PluginPermissions.LOG)).append(',');
+        }
+        // toast
+        if (toast) {
+            sb.append("toast:function(v){try{n.toast(v);}catch(e){}},");
+        } else {
+            sb.append("toast:").append(deny(pid, PluginPermissions.TOAST)).append(',');
+        }
+        // store / load：要带 token，且必须是本插件自己的 token
+        if (store) {
+            sb.append("store:function(k,v){try{n.storeFor(t,k,v);}catch(e){}},")
+                    .append("load:function(k){try{return n.loadFor(t,k);}catch(e){return '';}}");
+        } else {
+            sb.append("store:").append(deny(pid, PluginPermissions.STORE)).append(',')
+                    .append("load:function(){try{console.warn(")
+                    .append(JSONObject.quote("插件 " + (m.id == null ? "" : m.id)
+                            + " 未声明 permissions: [\"store\"]，读取被忽略"));
+            sb.append(");}catch(e){}return '';}");
+        }
+        sb.append("};return a;})(window.Mica,")
+                .append(JSONObject.quote(token == null ? "" : token))
+                .append(',').append(pid).append(");\n");
+        return sb.toString();
+    }
+
+    /** 无权限时的空实现：只打一条 warning，不抛错（抛错会让整个插件挂掉）。 */
+    private static String deny(String pid, String perm) {
+        return "function(){try{console.warn("
+                + JSONObject.quote("插件 " + pid.replace("\"", "")
+                + " 未声明 permissions: [\"" + perm + "\"]，调用被忽略")
+                + ");}catch(e){}}";
+    }
+
+    /** 油猴脚本的 GM_* 兼容垫片（用 localStorage / Mica 桥实现常用几个）。 */    private static String gmShim(PluginManifest m) {
         return "(function(){if(!window.__mica_gm){window.__mica_gm=1;var P='__mica_gm_';"
                 + "window.unsafeWindow=window;"
                 + "window.GM_addStyle=function(css){var d=document,s=d.createElement('style');"

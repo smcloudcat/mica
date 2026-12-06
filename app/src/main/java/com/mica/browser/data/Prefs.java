@@ -48,6 +48,11 @@ public final class Prefs {
         p(c).edit().putStringSet(k, new java.util.HashSet<>(v)).apply();
     }
 
+    /** 删掉一个键（插件卸载时清理它留下的启停状态）。 */
+    public static void remove(Context c, String k) {
+        p(c).edit().remove(k).apply();
+    }
+
     // 主题：0 跟随系统 1 浅色 2 深色
     public static int theme(Context c) { return getInt(c, "theme", 0); }
     public static void setTheme(Context c, int v) { setInt(c, "theme", v); }

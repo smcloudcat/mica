@@ -24,7 +24,7 @@
 | P2-4 | 精简版内核按需下载 | ✅ 已完成 | 2026-12-06 | exec 验证不通过 → 改双包：`-Plite` 出 2.7MB 精简包，应用内按需下载完整版覆盖安装（真机走通） |
 | P2-5 | 自动检查更新 | ✅ 已完成 | 2026-12-06 | 冷启动延迟 9s、24h 一次、新版本发通知，点击直达更新面板 |
 | P2-6 | 网页夜间完善（API 33+） | ✅ 已完成 | 2026-12-06 | 四档模式（跟随/总是/定时/关闭）+ 反色兜底 + 深色站自动跳过 |
-| P3-1 | 插件权限模型 | ⬜ 未开始 | — | — |
+| P3-1 | 插件权限模型 | ✅ 已完成 | 2026-12-06 | 权限声明 + 安装确认 + token 隔离；页面冒充写入被拒、插件写入落 `plg_<id>_*`；147 用例全绿 |
 | P3-2 | 传输安全收口 | ✅ 已完成 | 2026-12-06 | 混合内容默认 `NEVER_ALLOW`；m.baidu.com 实测拦下 1 项；network security config 收口自有通道；136 用例全绿 |
 | P3-3 | 无障碍 | ⬜ 未开始 | — | — |
 | P3-4 | i18n 真做 | ⬜ 未开始 | — | — |
@@ -593,3 +593,40 @@ update/   多源检查更新
 - `network_security_config` 仍信任用户证书 —— 校园网/公司网/本地代理装 CA 的用户不少，关掉会让这批人整站打不开，且报错完全看不懂，暂不改。
 - 混合内容计数是「本页累计」，不做按资源分类（脚本 / 样式 / 图片），也就没法只放行被动内容。要做需要解析 `Accept` 或在 JS 侧监听，成本明显更高。
 - 生产构建的模拟器无法 `adb root`，不能装系统 CA，所以「自建 HTTPS 站点 + http 子资源」的纯实验室复现没做；改用真实站点（baidu）验证，结论一致。
+
+### P3-1 插件权限模型 ✅ 2026-12-06
+
+**做了什么**
+
+| 落点 | 变化 |
+| --- | --- |
+| `plugin/PluginPermissions` | 新增。权限表（`store` / `toast` / `log`）+ `normalize`（小写去重丢未知）+ `effective`（未声明给默认值）+ 中文标签与摘要，全是纯函数 |
+| `PluginManifest` | 增 `permissions` 字段；`permissionsDeclared()` 区分「没写这个字段」和「写了空数组」；`effectivePermissions()` / `has()` |
+| `plugin/PluginBridge` | `store/load` 拆成 `storeFor/loadFor`，必须带插件专属 token；token 由 `tokenFor(pluginId)` 在主线程签发、只写进插件闭包。存储键从全局 `plg_<key>` 改成 `plg_<插件id>_<key>`，插件之间互不可见。旧版两参数 `store/load` 保留但只记一条 warning |
+| `plugin/PluginEngine` | 注入时先造一个插件专属的 `Mica` 门面（只挂有权限的方法），插件源码写法不变；没声明的能力调用后只写 `console.warn`，不抛错 |
+| `ui/sheets/PluginConsentSheet` | 新增。安装前展示名称 / 来源（内置 / 油猴脚本 / 导入包）/ 作者 / 逐条权限说明 + 「插件与网页同环境运行」提示 |
+| `MainActivity.installPlugin` | 装完先置为停用，等用户在确认面板点「安装并启用」才生效；取消则连目录一起删掉 |
+| `PluginsSheet` | 列表改成自定义行（`Widgets.row` 的副标题是单行省略，会把权限行截掉），显示权限摘要与「清单未声明」标记 |
+| `PluginStore.seedBuiltins` | 已存在的内置插件也会同步 `manifest.json`（权限声明要跟着 APK 版本走）；卸载时清掉 `plugin_on_<id>` |
+| `assets/plugins/video-speed` | 补 `permissions: [store, toast, log]` —— 它确实用到了配置存储 |
+
+**验证（模拟器 Medium_Phone_API_36 / Android 16）**
+
+| # | 场景 | 结果 |
+| --- | --- | --- |
+| 1 | 插件列表 | 视频倍速显示「权限：读写插件配置 · 弹原生提示 · 写开发者日志」；另两个内置显示「弹原生提示 · 写开发者日志（清单未声明）」 |
+| 2 | 页面冒充写配置 `Mica.store(leak, 1)` | 被拒；`shared_prefs` 里没有任何 `plg_` 键；logcat 留下「忽略旧版 Mica.store(leak)：需要插件 token」 |
+| 3 | 页面冒充读配置 `Mica.load(leak)` | 返回空串（页面里显示 `load(leak) = "" （应为空）`） |
+| 4 | 插件带 token 写配置 | 视频倍速连点两次 → `plg_builtin-video-speed_video_speed = 1.5`，键名带插件 id |
+| 5 | 安装油猴脚本 | 弹出「安装插件」面板：`权限测试脚本` / `v1.0 · 油猴脚本 · Mica Test` / 两条权限说明 / 「清单未声明权限，按默认授予…」 |
+| 6 | 面板点「取消」 | `files/plugins/` 下没有新增目录 |
+| 7 | 面板点「安装并启用」 | `us-af7517a9` 目录出现，`plugin_on_us-af7517a9 = true` |
+| 8 | 单测 | 新增 `PluginPermissionsTest` **11 例**；全量 **147 用例全绿** |
+
+**保留项**
+
+- Android WebView 没有隔离世界，插件脚本和网页脚本仍在同一个 JS 上下文里：权限模型挡的是「原生桥」和「插件数据」，挡不住插件读写页面 DOM（那本来就是插件的用途）。所以安装确认里那句「只装信得过的来源」才是最后一道防线。
+- 权限只有 `store / toast / log` 三项。`net` 想过但没做 —— 真要越过页面 CORS 得在原生侧代发请求，是另一摊工程，先不给空头权限。
+- 插件卸载不会清理它的配置键（散在 `plg_<插件id>_*` 里，没有前缀索引）。要清得把预置项改成「一插件一文件」的 SharedPreferences，留作后续。
+- 油猴脚本的 `@grant` 没有映射到权限：`GM_setValue` 走的是 `localStorage`，天然不需要原生权限；`GM_xmlhttpRequest` 仍是页面 fetch。
+- 模拟器本轮极不稳定（`-gpu swiftshader_indirect` 下多次 SIGSEGV），最终用 `-no-window -gpu off` 跑通验证；同时每次重启都要重新确认一次通知权限，否则权限弹窗会吃掉点击。

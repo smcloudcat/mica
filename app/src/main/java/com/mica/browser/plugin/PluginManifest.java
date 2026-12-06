@@ -38,6 +38,15 @@ public final class PluginManifest {
     public boolean defaultEnabled = true;
     /** 由 .user.js 转换而来（油猴脚本）。 */
     public boolean userscript = false;
+    /**
+     * 清单里声明的权限（未规范化）。
+     *
+     * <p>为 {@code null} 表示清单里根本没写 {@code permissions} 这个字段 —— 与
+     * 「写了一个空数组」不同：前者走兼容默认值，后者是「明确不需要任何权限」。</p>
+     */
+    public List<String> permissions;
+    /** 实际生效的权限集合（已规范化；没声明时是默认值）。 */
+    private transient java.util.Set<String> effectivePermissions;
 
     public static PluginManifest parse(String json) throws Exception {
         JSONObject o = new JSONObject(json);
@@ -57,7 +66,29 @@ public final class PluginManifest {
             for (int i = 0; i < arr.length(); i++) m.matches.add(arr.optString(i, ""));
         }
         if (m.matches.isEmpty()) m.matches.add("*://*/*");
+        org.json.JSONArray perms = o.optJSONArray("permissions");
+        if (perms != null) {
+            m.permissions = new ArrayList<>();
+            for (int i = 0; i < perms.length(); i++) m.permissions.add(perms.optString(i, ""));
+        }
         return m;
+    }
+
+    /** 清单是否显式声明了 permissions 字段。 */
+    public boolean permissionsDeclared() {
+        return permissions != null;
+    }
+
+    /** 生效的权限集合（含未声明时的默认值）。 */
+    public java.util.Set<String> effectivePermissions() {
+        if (effectivePermissions == null) {
+            effectivePermissions = PluginPermissions.effective(PluginPermissions.normalize(permissions));
+        }
+        return effectivePermissions;
+    }
+
+    public boolean has(String perm) {
+        return PluginPermissions.granted(effectivePermissions(), perm);
     }
 
 
@@ -172,6 +203,11 @@ public final class PluginManifest {
             o.put("css", css);
             o.put("default_enabled", defaultEnabled);
             if (userscript) o.put("userscript", true);
+            if (permissions != null) {
+                org.json.JSONArray perms = new org.json.JSONArray();
+                for (String s : permissions) perms.put(s);
+                o.put("permissions", perms);
+            }
             org.json.JSONArray arr = new org.json.JSONArray();
             for (String s : matches) arr.put(s);
             o.put("matches", arr);

@@ -83,7 +83,9 @@ public final class BrowserFactory {
         NightMode.apply(a, w);
 
         // 插件 / 开发者模式的原生桥：window.Mica
-        w.addJavascriptInterface(new PluginBridge(a), "Mica");
+        PluginBridge bridge = new PluginBridge(a);
+        bridge.attach(w);
+        w.addJavascriptInterface(bridge, "Mica");
         // document-start 脚本必须在导航开始前注册，所以创建时就挂上，
         // 否则第一次打开页面的首屏日志抓不到
         DevTools.installConsole(w);

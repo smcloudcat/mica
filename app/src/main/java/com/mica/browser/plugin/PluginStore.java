@@ -188,6 +188,10 @@ public final class PluginStore {
             return Result.fail("内置插件不能删除，已为你停用");
         }
         boolean ok = deleteDir(p.dir);
+        if (ok) {
+            // 连同该插件的启停状态一起清掉，否则下次装同名插件会「继承」上次的开关
+            Prefs.remove(c, key(p.id()));
+        }
         PluginEngine.clearCache();
         return ok ? Result.ok(p.id(), p.manifest.name) : Result.fail("删除失败");
     }
@@ -202,12 +206,19 @@ public final class PluginStore {
             if (ids == null || ids.length == 0) return;
             for (String id : ids) {
                 File dest = new File(root(c), "builtin-" + id);
-                if (dest.exists()) continue;
                 String[] files = am.list(ROOT + "/" + id);
                 if (files == null || files.length == 0) continue;
-                if (!dest.mkdirs()) continue;
-                for (String f : files) {
-                    copyAsset(am, ROOT + "/" + id + "/" + f, new File(dest, f));
+                if (!dest.exists()) {
+                    if (!dest.mkdirs()) continue;
+                    for (String f : files) {
+                        copyAsset(am, ROOT + "/" + id + "/" + f, new File(dest, f));
+                    }
+                } else {
+                    // 已经装过：只同步清单。内置插件的清单由 APK 提供，不归用户管；
+                    // 权限声明改了（或新增 permissions 字段）必须跟着版本走，否则老用户
+                    // 会一直停在「未声明权限」的旧状态。
+                    copyAsset(am, ROOT + "/" + id + "/manifest.json",
+                            new File(dest, "manifest.json"));
                 }
                 // 内置插件的 id 以 builtin- 开头，避免和用户装的撞车
                 File mf = new File(dest, "manifest.json");
