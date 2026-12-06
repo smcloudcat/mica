@@ -1,6 +1,7 @@
 package com.mica.browser.ui.sheets;
 
 import com.mica.browser.app.Logs;
+import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.database.Cursor;
@@ -238,7 +239,7 @@ public final class ListSheet {
         s.show();
     }
 
-    public static void showActions(MainActivity a, Theme t, String[] items, ItemCallback cb) {
+    public static void showActions(Activity a, Theme t, String[] items, ItemCallback cb) {
         Sheet s = new Sheet(a, t);
         s.title("操作");
         LinearLayout body = s.body();
@@ -254,7 +255,8 @@ public final class ListSheet {
             tv.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 15), Ui.dpi(a, 20), Ui.dpi(a, 15));
             tv.setOnClickListener(v -> {
                 s.dismiss();
-                a.postDelayed(() -> cb.onSelect(idx), 200);
+                // 等面板收起的动画走完再执行，避免动作直接把面板撕掉
+                a.getWindow().getDecorView().postDelayed(() -> cb.onSelect(idx), 200);
             });
             GradientDrawable rb = Ui.round(0x00000000, Ui.dpi(a, 14));
             Ui.addRipple(tv, rb, t.dark ? 0x22FFFFFF : 0x14000000);

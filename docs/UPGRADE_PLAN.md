@@ -15,7 +15,7 @@
 | P0-3 | 单元测试骨架（6 项） | ✅ 已完成 | 2026-12-05 | `testDebugUnitTest` 40 用例全绿 |
 | P0-4 | R8 混淆与资源压缩 | ✅ 已完成 | 2026-12-05 | arm64 包 31.4MB → 23.4MB（-25%）；release 包实机走通首页/多站点/菜单/设置；JS 桥接自检 4 项全绿 |
 | P0-5 | 崩溃日志落盘与导出 | ✅ 已完成 | 2026-12-05 | 手动触发崩溃后 `files/crash/crash-*.txt` 落盘，设置页「崩溃日志」面板正确渲染 |
-| P1-1 | MainActivity 解耦 | ⚠️ 主体完成 | 2026-12-05 | 1529 → 1011 行；标签/导航/面板/工具栏/代理/DNS/Intent 已迁出；BrowserHost 回调仍留在 Activity |
+| P1-1 | MainActivity 解耦 | ✅ 已完成 | 2026-12-06 | 1529 → 921 行；标签/导航/面板/工具栏/代理/DNS/Intent/内核回调全部迁出，`BrowserHost` 由 `web/PageCallbacks` 承接 |
 | P1-2 | 统一调度 AppExecutors | ✅ 已完成 | 2026-12-06 | 裸线程清零；区分「池化短任务 / 独立长驻线程 / 长任务 bulk」三类，源码护栏测试守住 |
 | P1-3 | 异常吞噬治理 | ✅ 已完成 | 2026-12-06 | 85 处 `catch (... ignored)` 全部按 d/w/e 分级；新增 app/Logs；护栏测试防回潮 |
 | P2-1 | 地址栏输入建议 | ✅ 已完成 | 2026-12-06 | 输入即出下拉：搜索行 + 历史/书签命中；点击跳转并收起键盘 |
@@ -254,7 +254,7 @@ update/   多源检查更新
 
 **保留项**：崩溃日志不带 `logcat` 前后文（部分 native 崩溃只有 tombstone，Java 层抓不到）；用户主动“分享/导出到文件”暂未做，只有复制到剪贴板。
 
-### P1-1 MainActivity 解耦 ⚠️ 主体完成 2026-12-05
+### P1-1 MainActivity 解耦 ✅ 完成 2026-12-06
 
 **做了什么**（只搬不改逻辑，每步都编译 + 单测）
 
@@ -279,11 +279,33 @@ update/   多源检查更新
 5. 标签浮层：卡片标题与 URL 正确，「全部关闭」「+」在位 ✅
 6. 单测 40 个用例仍全绿；`assembleDebug` 通过 ✅
 
-**没做完（下一轮）**
-- **`browser/WebCallbacks` 未拆**：`BrowserHost` 的 20 个回调仍在 Activity（约 280 行），它们要动 `home` / `errorView` / `fullscreenHost` / `fileCallback`，需要先定一套视图访问器，属于下一批。
-- **Activity 目标 350 行未达成**：当前 1011 行。剩余大头是回调分发（280）、`buildUi` 装配（80）、插件安装（70）、下载与全屏（60）、生命周期。
-- `AppExecutors` 只新建未铺开：历史 37 处 `new Thread` 尚未逐个替换，属于 P1-2 的收尾。
-- `catch (... ignored)` 69 处尚未分级，属于 P1-3。
+**收尾（2026-12-06）**
+
+- 新增 `web/PageCallbacks`（300 行）：`BrowserHost` 的 16 个回调全部搬出 Activity，只通过 `PageCallbacks.Host` 往回要 11 个视图动作（`theme/current/chrome/tabManager/overlayHost/toast/openUrl/openUrlInNewTab/openExternal/setHomeVisible/showErrorPage/hideErrorPage`）。
+- 两处带 Activity 状态的活一并收进该类：**文件选择器**（`fileCallback` 挂起 + `onActivityResult` 回收，Activity 只剩一行转交）、**全屏视频覆盖层**（懒建的 `FrameLayout`，第一次全屏才创建，不用时连视图都不存在）。
+- 顺手删掉 `BrowserHost.onNewWindow`（`BrowserFactory` 从未调用过的死接口）、`MainActivity` 里 35 个失效 import、`fullscreenHost` 字段。
+- 长按菜单的类型映射抽成纯函数 `web/LongPressMenu`，补 `LongPressMenuTest` 6 例（文案与动作一一对应、动作标识不重复、非链接/图片返回 null）。
+- `ListSheet.showActions` 的入参从 `MainActivity` 放宽到 `Activity`（只用到 `getWindow().getDecorView().postDelayed`），这样 web 层调它不必强转。
+
+**结果**：`MainActivity` **1109 → 921 行**，`implements` 里不再有 `BrowserHost`；返回键的全屏判断改为 `page.isFullscreen()`。
+
+**验证（模拟器 Medium_Phone_API_36，x86_64 debug）**
+
+| 场景 | 结果 |
+| --- | --- |
+| 冷启动 / 首页 / 地址栏同步 / 进度条 | ✅ |
+| 长按链接 → 「操作」面板三项（在新标签打开 / 复制链接 / 下载链接），面板盖在底栏之上 | ✅ |
+| 点「在新标签打开」→ 新标签 +1，落地页正确 | ✅ |
+| 长按普通文字 → 内核原生选择菜单（复制/分享/全选/朗读），不误弹我们的面板 | ✅ |
+| `requestFullscreen` → 整屏覆盖，返回键退出全屏并回到原页面 | ✅ |
+| `<input type=file>` → 系统文件选择器（DocumentsUI）弹出，取消后原页面完好、无崩溃 | ✅ |
+| 滚动收起/展开顶栏底栏（`hide_bars` 打开时） | ✅ |
+
+单元测试 **117 例 0 失败**；`assembleDebug` 通过。
+
+**保留项**
+- Activity 仍有 921 行，未到 350 行的目标。剩下的大头是 `buildUi` 装配（80）、插件安装（70）、`retryFailedPage`/`findInPage`/收藏分享等页面动作（约 120）、生命周期。要继续压行数，下一步应抽 `ui/UiBuilder`（装配）与 `plugin/PluginInstaller`（选择器 + 解析 + 安装）。
+- 全屏覆盖层与顶栏底栏的层级沿用原顺序（覆盖层后加但仍被 `updateChrome` 里 bring 到前面的底栏压住），真机上视频全屏时底栏仍在——这是重构前就有的表现，未在本次一并处理。
 
 ### P2-1 地址栏输入建议 ✅ 2026-12-06
 

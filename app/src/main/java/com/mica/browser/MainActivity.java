@@ -1,38 +1,18 @@
 package com.mica.browser;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.DownloadManager;
-import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
-import android.text.InputType;
-import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
-import android.view.WindowManager;
-import android.view.animation.DecelerateInterpolator;
-import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputMethodManager;
-import android.webkit.CookieManager;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebView;
-import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import com.mica.browser.app.AppExecutors;
@@ -47,43 +27,28 @@ import com.mica.browser.net.DnsCoordinator;
 import com.mica.browser.net.ProxyCoordinator;
 import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
-import com.mica.browser.devtools.DevTools;
 import com.mica.browser.plugin.PluginEngine;
 import com.mica.browser.plugin.PluginStore;
 import com.mica.browser.dns.DnsState;
 import com.mica.browser.proxy.MihomoCore;
-import com.mica.browser.proxy.ProxyBrain;
 import com.mica.browser.proxy.ProxyEntry;
 import com.mica.browser.proxy.ProxyManager;
-import com.mica.browser.proxy.ProxyStore;
-import com.mica.browser.search.SearchEngines;
 import com.mica.browser.ui.Backdrop;
-import com.mica.browser.ui.FrostView;
 import com.mica.browser.ui.HomeView;
-import com.mica.browser.ui.IconView;
-import com.mica.browser.ui.Icons;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
 import com.mica.browser.ui.Ui;
-import com.mica.browser.ui.Widgets;
-import com.mica.browser.ui.sheets.DnsSheet;
-import com.mica.browser.ui.sheets.ListSheet;
 import com.mica.browser.ui.sheets.MenuSheet;
 import com.mica.browser.ui.sheets.PromptSheet;
-import com.mica.browser.ui.sheets.PluginsSheet;
-import com.mica.browser.ui.sheets.ProxySheet;
-import com.mica.browser.ui.sheets.DevSheet;
-import com.mica.browser.ui.sheets.SettingsSheet;
 import com.mica.browser.ui.sheets.TabsOverlay;
 import com.mica.browser.web.BrowserFactory;
-import com.mica.browser.web.BrowserHost;
+import com.mica.browser.web.PageCallbacks;
 import com.mica.browser.web.ReadMode;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends Activity
-        implements BrowserHost, HomeView.Listener,
+        implements HomeView.Listener, PageCallbacks.Host,
         IntentRouter.Host, DnsCoordinator.Host, ProxyCoordinator.Host,
         TabManager.Host, Navigator.Host, SheetHost.Host, ChromeController.Host {
 
@@ -92,7 +57,6 @@ public class MainActivity extends Activity
 
     private FrameLayout root;
     private FrameLayout contentHost;
-    private FrameLayout fullscreenHost;
     private HomeView home;
     private com.mica.browser.ui.ErrorView errorView;
 
@@ -103,9 +67,7 @@ public class MainActivity extends Activity
     private SheetHost sheets;
     private TabsOverlay tabsOverlay;
 
-    private ValueCallback<Uri[]> fileCallback;
-    private static final int REQ_FILE = 0x11;
-
+    private PageCallbacks page;
     private static final int REQ_PLUGIN = 0x44;
     private IntentRouter intentRouter;
     private DnsCoordinator dns;
@@ -129,8 +91,10 @@ public class MainActivity extends Activity
         }
         applySystemUi();
         PluginStore.seedBuiltins(this);
-        tabManager = new TabManager(this, this, this);
-        navigator = new Navigator(this, this, this);
+        // 内核回调先有个实体，TabManager/Navigator 建标签时要拿到它
+        page = new PageCallbacks(this, this);
+        tabManager = new TabManager(this, page, this);
+        navigator = new Navigator(this, page, this);
         sheets = new SheetHost(this, this);
         intentRouter = new IntentRouter(this, this);
         dns = new DnsCoordinator(this, this);
@@ -228,11 +192,6 @@ public class MainActivity extends Activity
 
         chrome = new ChromeController(this, this);
         chrome.build();
-
-        fullscreenHost = new FrameLayout(this);
-        fullscreenHost.setVisibility(View.GONE);
-        fullscreenHost.setBackgroundColor(0xFF000000);
-        root.addView(fullscreenHost, Ui.match());
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top, bottom;
@@ -698,173 +657,45 @@ public class MainActivity extends Activity
         dns.stop();
     }
 
-    // ---------------------------------------------------------------- BrowserFactory.Host
+    // ---------------------------------------------------------------- PageCallbacks.Host
+    // 内核那十几个回调搬去了 web/PageCallbacks，这边只留它需要的视图动作
 
     @Override
-    public void onPageStarted(BrowserTab tab, String url) {
-        // 换页/刷新后覆盖层随旧文档一起没了，状态要复位
-        tab.reading = false;
-        if (tab != current()) return;
-        home.setVisibility(tab.isHome ? View.VISIBLE : View.GONE);
-        if (errorView != null) errorView.hide();
-        updateAddressDisplay();
-        chrome.setRefreshIcon(Icons.CLOSE);
+    public ChromeController chrome() {
+        return chrome;
     }
 
     @Override
-    public void onPageError(BrowserTab tab, String url, int code, String desc) {
-        if (tab == null) return;
-        // 别让标签页卡片显示内核的默认标题「网页无法打开」
-        tab.title = "页面加载失败";
-        if (tab != current()) return;
+    public TabManager tabManager() {
+        return tabManager;
+    }
+
+    /** 全屏视频的覆盖层挂根容器上，后加的自然在最上层。 */
+    @Override
+    public FrameLayout overlayHost() {
+        return root;
+    }
+
+    @Override
+    public void setHomeVisible(boolean visible) {
+        if (home != null) home.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    @Override
+    public void showErrorPage(String url, int code, String desc) {
         if (errorView == null) return;
-        home.setVisibility(View.GONE);
+        setHomeVisible(false);
         errorView.show(url, code, desc);
-        chrome.setRefreshIcon(Icons.REFRESH);
-        Backdrop.requestRefresh();
     }
 
     @Override
-    public void onPageFinished(BrowserTab tab, String url) {
-        if (tab != current()) return;
-        updateChrome();
-        chrome.setRefreshIcon(Icons.REFRESH);
-        Backdrop.requestRefresh();
+    public void hideErrorPage() {
+        if (errorView == null) return;
+        errorView.hide();
     }
 
     @Override
-    public void onProgress(BrowserTab tab, int progress) {
-        if (tab != current()) return;
-        chrome.onProgress(progress);
-        if (progress >= 100) chrome.setRefreshIcon(Icons.REFRESH);
-        if (progress > 5) Backdrop.requestRefresh();
-    }
-
-    @Override
-    public void onTitle(BrowserTab tab, String title) {
-        if (tab != null && tab.error) return; // 错误页的默认标题不采用
-        if (tab != current()) return;
-        updateAddressDisplay();
-    }
-
-    @Override
-    public void onFavicon(BrowserTab tab, Bitmap icon) {
-    }
-
-    @Override
-    public void onNewWindow(BrowserTab from, String url) {
-    }
-
-    @Override
-    public WebView createWindowWebView(BrowserTab from) {
-        BrowserTab nt = tabManager.createWindowTab(from);
-        int idx = tabManager.all().size() - 1;
-        new android.os.Handler(getMainLooper()).post(() -> tabManager.select(idx));
-        return nt.web;
-    }
-
-    @Override
-    public void onDownload(String url, String userAgent, String contentDisposition, String mime, long size) {
-        try {
-            String fileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mime);
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-            req.setMimeType(mime);
-            req.addRequestHeader("User-Agent", userAgent);
-            req.setTitle(fileName);
-            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            if (dm != null) {
-                dm.enqueue(req);
-                toast("开始下载: " + fileName);
-            }
-        } catch (Exception e) {
-            toast("下载失败: " + e.getMessage());
-        }
-    }
-
-    @Override
-    public void onScroll(BrowserTab tab, int dy) {
-        if (tab != current()) return;
-        chrome.onScroll(dy);
-        // 滚动期间不做磨砂取样，避免软绘制 WebView 造成掉帧与闪烁
-        Backdrop.onScroll();
-    }
-
-    @Override
-    public void onShowFileChooser(BrowserTab tab, ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
-        if (fileCallback != null) fileCallback.onReceiveValue(null);
-        fileCallback = cb;
-        try {
-            Intent intent = params.createIntent();
-            startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_FILE);
-        } catch (ActivityNotFoundException e) {
-            fileCallback = null;
-            toast("没有可用的文件选择器");
-        }
-    }
-
-    @Override
-    public void onLongPress(BrowserTab tab, WebView.HitTestResult result) {
-        String extra = result.getExtra();
-        int type = result.getType();
-        String[] items;
-        final String[] action;
-        if (type == WebView.HitTestResult.SRC_ANCHOR_TYPE || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-            items = new String[]{"在新标签打开", "复制链接", "下载链接"};
-            action = new String[]{"newtab", "copy", "download"};
-        } else if (type == WebView.HitTestResult.IMAGE_TYPE) {
-            items = new String[]{"查看图片", "复制图片地址", "下载图片"};
-            action = new String[]{"view", "copy", "download"};
-        } else {
-            return;
-        }
-        ListSheet.showActions(this, theme, items, index -> {
-            String a = action[index];
-            switch (a) {
-                case "newtab":
-                    loadUrlInNewTab(extra);
-                    break;
-                case "copy":
-                    android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                            getSystemService(Context.CLIPBOARD_SERVICE);
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("url", extra));
-                    toast("已复制");
-                    break;
-                case "view":
-                    loadUrl(extra);
-                    break;
-                case "download":
-                    onDownload(extra, "", "", null, 0);
-                    break;
-            }
-        });
-    }
-
-    @Override
-    public void onFullscreen(View view, WebChromeClient.CustomViewCallback callback) {
-        if (fullscreenHost.getChildCount() > 0) {
-            callback.onCustomViewHidden();
-            return;
-        }
-        fullscreenHost.addView(view, Ui.match());
-        fullscreenHost.setVisibility(View.VISIBLE);
-        fullscreenHost.setTag(callback);
-    }
-
-    @Override
-    public void onHideFullscreen() {
-        Object tag = fullscreenHost.getTag();
-        fullscreenHost.removeAllViews();
-        fullscreenHost.setVisibility(View.GONE);
-        fullscreenHost.setTag(null);
-        if (tag instanceof WebChromeClient.CustomViewCallback) {
-            ((WebChromeClient.CustomViewCallback) tag).onCustomViewHidden();
-        }
-    }
-
-    @Override
-    public void onExternalScheme(String url) {
+    public void openExternal(String url) {
         intentRouter.openExternal(url);
     }
 
@@ -998,11 +829,6 @@ public class MainActivity extends Activity
         updateHomeStatus();
     }
 
-    @Override
-    public void onRenderGone(BrowserTab tab) {
-        tabManager.onRenderGone(tab);
-    }
-
     // ---------------------------------------------------------------- HomeView.Listener
 
     @Override
@@ -1019,8 +845,8 @@ public class MainActivity extends Activity
 
     @Override
     public void onBackPressed() {
-        if (fullscreenHost.getVisibility() == View.VISIBLE) {
-            onHideFullscreen();
+        if (page.isFullscreen()) {
+            page.hideFullscreen();
             return;
         }
         if (sheets.isShowing()) {
@@ -1059,22 +885,8 @@ public class MainActivity extends Activity
             }
             return;
         }
-        if (requestCode == REQ_FILE) {
-            if (fileCallback != null) {
-                Uri[] results = null;
-                if (resultCode == RESULT_OK && data != null) {
-                    if (data.getClipData() != null) {
-                        int n = data.getClipData().getItemCount();
-                        results = new Uri[n];
-                        for (int i = 0; i < n; i++) results[i] = data.getClipData().getItemAt(i).getUri();
-                    } else if (data.getData() != null) {
-                        results = new Uri[]{data.getData()};
-                    }
-                }
-                fileCallback.onReceiveValue(results);
-                fileCallback = null;
-            }
-        }
+        // 文件选择器的结果由回调实体自己回收
+        page.onActivityResult(requestCode, resultCode, data);
     }
 
     @Override

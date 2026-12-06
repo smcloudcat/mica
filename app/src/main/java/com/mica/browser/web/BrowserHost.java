@@ -25,8 +25,6 @@ public interface BrowserHost {
 
     void onFavicon(BrowserTab tab, Bitmap icon);
 
-    void onNewWindow(BrowserTab from, String url);
-
     /** 为一个 window.open / target=_blank 新建承载 WebView（宿主会同时创建标签页）。 */
     WebView createWindowWebView(BrowserTab from);
 
