@@ -170,7 +170,8 @@ public final class CertSheet {
 
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
-                .checked(allowed);
+                .checked(allowed)
+                .label("允许不安全内容");
         tg.setOnClickListener(v -> applyMixed(tg, host));
         LinearLayout row = Widgets.row(a, t, Icons.WARNING, "允许不安全内容",
                 allowed ? "已对本站放行，刷新后生效" : "默认拦截，仅本站可临时放行", tg, null);

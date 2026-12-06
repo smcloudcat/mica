@@ -621,7 +621,8 @@ public final class ProxySheet {
                                   boolean value, BoolConsumer onChange) {
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
-                .checked(value);
+                .checked(value)
+                .label(title);
         LinearLayout row = Widgets.row(a, t, icon, title, sub, tg, null);
         row.setOnClickListener(v -> {
             tg.set(!tg.isChecked());

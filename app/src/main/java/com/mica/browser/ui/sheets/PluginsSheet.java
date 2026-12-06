@@ -144,7 +144,8 @@ public final class PluginsSheet {
     private static View pluginRow(MainActivity a, Theme t, Sheet s, Plugin p, List<Plugin> all) {
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
-                .checked(p.enabled);
+                .checked(p.enabled)
+                .label((p.enabled ? "停用 " : "启用 ") + p.manifest.name);
 
         // 不用 Widgets.row：它的副标题是单行省略，权限那一行会被截掉，
         // 而「这个插件能干什么」正是这个面板最该说清楚的东西

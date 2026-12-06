@@ -64,8 +64,43 @@ public class SourceHygieneTest {
                 + join(hits), hits.isEmpty());
     }
 
-    // ---------------------------------------------------------------- 扫描
+    /**
+     * 自绘开关必须挂读屏名字。
+     *
+     * <p>{@link com.mica.browser.ui.Widgets.Toggle} 是纯 Canvas 绘制的，没有文字节点；
+     * 不调 {@code .label(...)} 时 TalkBack 只会念「开关」而不说是干什么的开关。
+     * 图标按钮那边靠「不提供无 label 的重载」在编译期挡住，开关是链式调用，
+     * 只能在源码层面查。</p>
+     */
+    @Test
+    public void 自绘开关必须给读屏名字() throws IOException {
+        List<File> files = new ArrayList<>();
+        collect(ROOT, files);
+        List<String> hits = new ArrayList<>();
+        for (File f : files) {
+            String rel = ROOT.toPath().relativize(f.toPath()).toString().replace('\\', '/');
+            if (ALLOW.containsKey(rel)) continue;
+            String[] lines = strip(f).split("\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                if (!lines[i].contains("new Widgets.Toggle(") && !lines[i].contains("new Toggle(")) {
+                    continue;
+                }
+                boolean labeled = false;
+                int end = Math.min(lines.length, i + 7);
+                for (int j = i; j < end; j++) {
+                    if (lines[j].contains(".label(")) {
+                        labeled = true;
+                        break;
+                    }
+                }
+                if (!labeled) hits.add(rel + ":" + (i + 1) + "  " + lines[i].trim());
+            }
+        }
+        assertTrue("发现没有 .label(...) 的自绘开关，读屏只会念「开关」：\n" + join(hits),
+                hits.isEmpty());
+    }
 
+    // ---------------------------------------------------------------- 扫描
     private List<String> scan(Pattern[] patterns, String allowedSelf) throws IOException {
         List<String> hits = new ArrayList<>();
         if (!ROOT.isDirectory()) {

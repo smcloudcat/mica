@@ -160,7 +160,8 @@ public class Sheet {
         row.setPadding(Ui.dpi(activity, 22), Ui.dpi(activity, 4), Ui.dpi(activity, 10), Ui.dpi(activity, 10));
         TextView tv = Ui.boldText(activity, title, 19f, theme.textPrimary);
         row.addView(tv, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        FrameLayout close = Widgets.iconButton(activity, Icons.CLOSE, theme.textSecondary, 36, v -> dismiss());
+        FrameLayout close = Widgets.iconButton(activity, Icons.CLOSE, theme.textSecondary, 36,
+                "关闭面板", v -> dismiss());
         row.addView(close);
         header.addView(row);
         return this;

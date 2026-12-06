@@ -26,7 +26,7 @@
 | P2-6 | 网页夜间完善（API 33+） | ✅ 已完成 | 2026-12-06 | 四档模式（跟随/总是/定时/关闭）+ 反色兜底 + 深色站自动跳过 |
 | P3-1 | 插件权限模型 | ✅ 已完成 | 2026-12-06 | 权限声明 + 安装确认 + token 隔离；页面冒充写入被拒、插件写入落 `plg_<id>_*`；147 用例全绿 |
 | P3-2 | 传输安全收口 | ✅ 已完成 | 2026-12-06 | 混合内容默认 `NEVER_ALLOW`；m.baidu.com 实测拦下 1 项；network security config 收口自有通道；136 用例全绿 |
-| P3-3 | 无障碍 | ⬜ 未开始 | — | — |
+| P3-3 | 无障碍 | ✅ 已完成 | 2026-12-06 | 9 个纯图标按钮有读屏名、自绘开关报告 Switch+checked；护栏抓到 3 处漏标后补齐；148 用例全绿 |
 | P3-4 | i18n 真做 | ⬜ 未开始 | — | — |
 | P3-5 | WebDAV 同步（可选） | ⬜ 未开始 | — | — |
 | P3-6 | TUN 全局代理（可选，高风险） | ⬜ 未开始 | — | — |
@@ -630,3 +630,34 @@ update/   多源检查更新
 - 插件卸载不会清理它的配置键（散在 `plg_<插件id>_*` 里，没有前缀索引）。要清得把预置项改成「一插件一文件」的 SharedPreferences，留作后续。
 - 油猴脚本的 `@grant` 没有映射到权限：`GM_setValue` 走的是 `localStorage`，天然不需要原生权限；`GM_xmlhttpRequest` 仍是页面 fetch。
 - 模拟器本轮极不稳定（`-gpu swiftshader_indirect` 下多次 SIGSEGV），最终用 `-no-window -gpu off` 跑通验证；同时每次重启都要重新确认一次通知权限，否则权限弹窗会吃掉点击。
+
+### P3-3 无障碍 ✅ 2026-12-06
+
+**做了什么**
+
+| 落点 | 变化 |
+| --- | --- |
+| `ui/A11y` | 新增。`label(容器, 名字)` 顺手把容器里的装饰子视图标成「无障碍忽略」（否则读屏会先停一个无名节点再停容器）；`rename` 用于状态变化；`describe` 给自绘控件补角色 |
+| `Widgets.iconButton` | 加 `label` 参数，并删掉不带 label 的重载 —— 新代码漏写会直接编译不过，比靠 review 可靠 |
+| `Widgets.Toggle` | 构造时显式 `clickable + focusable`；新增 `label(...)`；覆盖 `onInitializeAccessibilityNodeInfo` 报告成 `android.widget.Switch` 且带 checkable/checked |
+| `ChromeController` | 安全图标 / 刷新 / 标签数 / 更多菜单 / 后退 / 前进 / 主页 / 收藏 / 功能菜单 全部补名字；刷新与收藏的名字随状态变（停止加载 / 已收藏、点按取消收藏 / 标签页，共 N 个） |
+| `Sheet` / `TabsOverlay` | 关闭按钮补「关闭面板」「关闭这个标签页」 |
+| `HomeView` | 首页徽标、搜索框里的放大镜与闪电标为装饰，不再单独占焦点 |
+| `SettingsSheet` / `AdBlockSheet` / `NightSheet` / `ProxySheet` / `PluginsSheet` / `CertSheet` | 所有自绘开关补 `.label(标题)` |
+| `SourceHygieneTest` | 新增护栏：`new Widgets.Toggle(` 后 7 行内必须有 `.label(` |
+
+**验证（模拟器 Medium_Phone_API_36 / Android 16）**
+
+| # | 场景 | 结果 |
+| --- | --- | --- |
+| 1 | `uiautomator dump` 主界面 | 出现「连接未加密 / 刷新 / 标签页，共 3 个 / 更多菜单 / 后退 / 前进 / 主页 / 收藏本页 / 功能菜单」九个名字（改前只有「连接未加密」一个） |
+| 2 | 设置面板开关 | `class="android.widget.Switch"` + `checkable="true"` + `checked`，名字分别为「启用 JavaScript / 桌面版网站 / 不加载图片 / 滑动隐藏工具栏」 |
+| 3 | 护栏自证 | 第一次跑就抓到 `AdBlockSheet` / `NightSheet` / `ProxySheet` 三处漏标，补完后全绿 —— 不是「扫不到所以全绿」 |
+| 4 | 单测 | 新增护栏 1 例；全量 **148 用例全绿** |
+
+**保留项**
+
+- 验证手段是 `uiautomator dump` 读无障碍树（TalkBack 读的就是这棵树），没有真的开 TalkBack 做全程滑动手势走查；手势层（双指滚动、焦点框绘制）没验。
+- 自绘的 `IconView` 仍不是真正的 `ImageButton`，TalkBack 会念「按钮」而不是「图片按钮」；纯图标工具条没必要区分。
+- 首页快捷卡片、书签/历史列表的每个条目已经是 TextView，读屏能读，但没有「第 N 项，共 M 项」这类列表语义。
+- 界面里大量写死的 `dp` 高度不随系统字号放大，超大字号下可能挤压 —— 属字体缩放适配，未立项。

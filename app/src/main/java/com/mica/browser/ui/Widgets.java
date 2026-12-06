@@ -18,7 +18,14 @@ public final class Widgets {
 
     private Widgets() {}
 
-    public static FrameLayout iconButton(Context c, int icon, int color, int sizeDp, View.OnClickListener l) {
+    /**
+     * 圆形图标按钮。
+     *
+     * @param label 读屏用的中文名；图标是 Canvas 自绘的，不给名字 TalkBack 读不出东西。
+     *              故意不提供不带 label 的重载 —— 让它成为编译期约束，新代码漏写会直接编译不过
+     */
+    public static FrameLayout iconButton(Context c, int icon, int color, int sizeDp,
+                                         String label, View.OnClickListener l) {
         FrameLayout f = new FrameLayout(c);
         int s = Ui.dpi(c, sizeDp);
         f.setLayoutParams(new LinearLayout.LayoutParams(s, s));
@@ -33,6 +40,7 @@ public final class Widgets {
         Ui.addRipple(f, bg, 0x22888888);
         f.setOnClickListener(l);
         f.setClickable(true);
+        if (label != null) A11y.label(f, label);
         return f;
     }
 
@@ -148,6 +156,28 @@ public final class Widgets {
 
         public Toggle(Context c) {
             super(c);
+            // 自绘开关默认不可聚焦，读屏直接跳过；显式打开
+            setClickable(true);
+            setFocusable(true);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        }
+
+        /** 读屏播报用的名字（一般是所在行的标题）。 */
+        public Toggle label(String text) {
+            setContentDescription(text);
+            return this;
+        }
+
+        /**
+         * 报告成标准开关。
+         *
+         * <p>不覆盖这个方法的话，TalkBack 只会念「视图」，也不会播报开/关状态 ——
+         * 用户按了也不知道现在是什么状态。</p>
+         */
+        @Override
+        public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            A11y.describe(info, A11y.ROLE_SWITCH, true, checked);
         }
 
         public Toggle colors(int on, int off, int thumb) {

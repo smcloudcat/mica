@@ -94,6 +94,8 @@ public final class ChromeController {
     private EditText address;
     private IconView securityIcon;
     private FrameLayout securityWrap;
+    private FrameLayout tabBtn;
+    private FrameLayout refreshWrap;
     private IconView refreshIcon;
     private View progressLine;
     private TextView tabCount;
@@ -216,7 +218,7 @@ public final class ChromeController {
         prow.addView(address, Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
         refreshIcon = new IconView(activity, Icons.REFRESH, theme.textSecondary);
-        FrameLayout refreshWrap = new FrameLayout(activity);
+        refreshWrap = new FrameLayout(activity);
         refreshWrap.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
         refreshIcon.setLayoutParams(new FrameLayout.LayoutParams(dp(34), dp(34)));
         refreshWrap.addView(refreshIcon);
@@ -234,13 +236,14 @@ public final class ChromeController {
             }
         });
         prow.addView(refreshWrap);
+        A11y.label(refreshWrap, "刷新");
 
         pill.setOnClickListener(v -> focusAddress());
         // EditText 自己会吃掉点击，单独再挂一次，否则点地址栏没反应
         address.setOnClickListener(v -> focusAddress());
 
         // 标签数按钮
-        FrameLayout tabBtn = new FrameLayout(activity);
+        tabBtn = new FrameLayout(activity);
         GradientDrawable tbg = new GradientDrawable();
         tbg.setShape(GradientDrawable.OVAL);
         tbg.setColor(dark ? 0x1FFFFFFF : 0x1A000000);
@@ -253,9 +256,10 @@ public final class ChromeController {
         tabBtn.addView(tabCount, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         tabBtn.setOnClickListener(v -> host.openTabs());
+        A11y.label(tabBtn, "标签页");
 
         FrameLayout menuBtn = Widgets.iconButton(activity, Icons.MORE_H, theme.textPrimary, 40,
-                v -> host.openMenu());
+                "更多菜单", v -> host.openMenu());
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(40), dp(40));
         mlp.leftMargin = dp(2);
         row.addView(menuBtn, mlp);
@@ -320,19 +324,21 @@ public final class ChromeController {
         forwardIcon = new IconView(activity, Icons.FORWARD, theme.textPrimary);
         starIcon = new IconView(activity, Icons.BOOK, theme.textPrimary);
 
-        row.addView(navItem(backIcon, v -> host.goBack()),
+        row.addView(navItem(backIcon, "后退", v -> host.goBack()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(forwardIcon, v -> host.goForward()),
+        row.addView(navItem(forwardIcon, "前进", v -> host.goForward()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(new IconView(activity, Icons.HOME, theme.textPrimary), v -> host.goHome()),
+        row.addView(navItem(new IconView(activity, Icons.HOME, theme.textPrimary), "主页",
+                        v -> host.goHome()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(starIcon, v -> host.toggleBookmark()),
+        row.addView(navItem(starIcon, "收藏", v -> host.toggleBookmark()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        row.addView(navItem(new IconView(activity, Icons.GRID, theme.textPrimary), v -> host.openMenu()),
+        row.addView(navItem(new IconView(activity, Icons.GRID, theme.textPrimary), "功能菜单",
+                        v -> host.openMenu()),
                 Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
     }
 
-    private View navItem(IconView icon, View.OnClickListener l) {
+    private View navItem(IconView icon, String label, View.OnClickListener l) {
         FrameLayout f = new FrameLayout(activity);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(29), dp(29));
         lp.gravity = Gravity.CENTER;
@@ -344,6 +350,7 @@ public final class ChromeController {
         Ui.addRipple(f, bg, dark ? 0x33FFFFFF : 0x22888888);
         f.setOnClickListener(l);
         f.setClickable(true);
+        A11y.label(f, label);
         return f;
     }
 
@@ -353,6 +360,9 @@ public final class ChromeController {
         BrowserTab tab = host.current();
         updateAddressDisplay();
         if (tabCount != null) tabCount.setText(String.valueOf(host.tabCount()));
+        if (tabBtn != null) {
+            A11y.rename(tabBtn, "标签页，共 " + host.tabCount() + " 个");
+        }
         if (backIcon != null) {
             backIcon.setIconColor(tab != null && tab.canGoBack() ? theme.textPrimary : theme.textTertiary);
             forwardIcon.setIconColor(tab != null && tab.canGoForward() ? theme.textPrimary : theme.textTertiary);
@@ -360,6 +370,8 @@ public final class ChromeController {
         if (starIcon != null && tab != null && !tab.isHome) {
             boolean marked = Db.get(activity).isBookmarked(tab.url);
             starIcon.setType(marked ? Icons.STAR : Icons.BOOK);
+            A11y.rename(starIcon.getParent() instanceof View ? (View) starIcon.getParent() : starIcon,
+                    marked ? "已收藏，点按取消收藏" : "收藏本页");
         }
         if (progressLine != null) {
             progressLine.setLayoutParams(new FrameLayout.LayoutParams(0, dp(2)));
@@ -371,6 +383,9 @@ public final class ChromeController {
     /** 地址栏右侧的刷新/停止图标：加载中用 X，加载完换回刷新箭头。 */
     public void setRefreshIcon(int type) {
         if (refreshIcon != null) refreshIcon.setType(type);
+        if (refreshWrap != null) {
+            A11y.rename(refreshWrap, type == Icons.CLOSE ? "停止加载" : "刷新");
+        }
     }
 
     /**
@@ -381,7 +396,7 @@ public final class ChromeController {
      */
     private void securityWrapDesc(String desc) {
         if (securityWrap == null) return;
-        securityWrap.setContentDescription(desc);
+        A11y.label(securityWrap, desc);
     }
 
     public void updateAddressDisplay() {

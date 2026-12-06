@@ -96,6 +96,7 @@ public class HomeView extends FrameLayout {
         badge.setElevation(Ui.dp(a, 8));
         IconView globe = new IconView(a, Icons.GLOBE, 0xFFFFFFFF);
         globe.setLayoutParams(new FrameLayout.LayoutParams(bs, bs));
+        A11y.decorative(globe);
         badge.addView(globe);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(bs, bs);
         blp.rightMargin = Ui.dpi(a, 14);
@@ -134,11 +135,13 @@ public class HomeView extends FrameLayout {
         search.addView(srow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         IconView si = new IconView(a, Icons.SEARCH, t.textSecondary);
+        A11y.decorative(si);
         srow.addView(si, new LinearLayout.LayoutParams(Ui.dpi(a, 24), Ui.dpi(a, 24)));
         TextView hint = Ui.text(a, "搜索或输入网址", 15f, t.textTertiary);
         hint.setPadding(Ui.dpi(a, 11), 0, 0, 0);
         srow.addView(hint, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         IconView si2 = new IconView(a, Icons.BOLT, t.accent);
+        A11y.decorative(si2);
         srow.addView(si2, new LinearLayout.LayoutParams(Ui.dpi(a, 18), Ui.dpi(a, 18)));
 
         statusLine = Ui.text(a, "", 11.5f, t.textTertiary);

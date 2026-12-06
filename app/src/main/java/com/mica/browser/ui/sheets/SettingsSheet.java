@@ -365,7 +365,8 @@ public final class SettingsSheet {
                                   boolean value, BoolConsumer onChange) {
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
-                .checked(value);
+                .checked(value)
+                .label(title);
         tg.setOnClickListener(v -> {
             tg.set(!tg.isChecked());
             onChange.accept(tg.isChecked());

@@ -170,7 +170,7 @@ public final class TabsOverlay {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         top.addView(name, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        FrameLayout close = Widgets.iconButton(a, Icons.CLOSE, t.textTertiary, 24, v -> {
+        FrameLayout close = Widgets.iconButton(a, Icons.CLOSE, t.textTertiary, 24, "关闭这个标签页", v -> {
             a.closeTab(index);
             hide();
             a.postDelayed(() -> show(a, t), 180);
