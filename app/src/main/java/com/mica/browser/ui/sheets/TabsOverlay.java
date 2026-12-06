@@ -11,6 +11,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.search.SearchEngines;
 import com.mica.browser.ui.Backdrop;
@@ -72,9 +74,9 @@ public final class TabsOverlay {
         // 头部
         LinearLayout head = Ui.row(a);
         head.setPadding(Ui.dpi(a, 22), Ui.dpi(a, 10), Ui.dpi(a, 14), Ui.dpi(a, 8));
-        TextView title = Ui.boldText(a, "标签页", 22f, t.textPrimary);
+        TextView title = Ui.boldText(a, I18n.s(R.string.nav_tabs), 22f, t.textPrimary);
         head.addView(title, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView closeAll = Ui.text(a, "全部关闭", 12.5f, t.textSecondary);
+        TextView closeAll = Ui.text(a, I18n.s(R.string.tabs_close_all), 12.5f, t.textSecondary);
         closeAll.setPadding(Ui.dpi(a, 12), Ui.dpi(a, 8), Ui.dpi(a, 12), Ui.dpi(a, 8));
         closeAll.setOnClickListener(v -> {
             a.closeAllTabs();
@@ -170,7 +172,7 @@ public final class TabsOverlay {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         top.addView(name, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        FrameLayout close = Widgets.iconButton(a, Icons.CLOSE, t.textTertiary, 24, "关闭这个标签页", v -> {
+        FrameLayout close = Widgets.iconButton(a, Icons.CLOSE, t.textTertiary, 24, I18n.s(R.string.tabs_close_one), v -> {
             a.closeTab(index);
             hide();
             a.postDelayed(() -> show(a, t), 180);
@@ -183,13 +185,13 @@ public final class TabsOverlay {
         LinearLayout bottom = Ui.row(a);
         bottom.setPadding(Ui.dpi(a, 28), Ui.dpi(a, 4), 0, 0);
         TextView host = Ui.ellipsize(Ui.text(a,
-                tab.isHome ? "Mica 起始页" : SearchEngines.pretty(tab.url), 10.5f, t.textTertiary));
+                tab.isHome ? I18n.s(R.string.tabs_start_page) : SearchEngines.pretty(tab.url), 10.5f, t.textTertiary));
         bottom.addView(host, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (tab.incognito) {
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             mlp.leftMargin = Ui.dpi(a, 6);
-            bottom.addView(Widgets.chip(a, t, "无痕", t.accent2), mlp);
+            bottom.addView(Widgets.chip(a, t, I18n.s(R.string.menu_incognito), t.accent2), mlp);
         }
         card.addView(bottom);
 

@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -106,7 +107,11 @@ public final class Widgets {
         TextView tv = Ui.ellipsize(Ui.text(c, title, 15f, t.textPrimary));
         text.addView(tv);
         if (subtitle != null && !subtitle.isEmpty()) {
-            TextView st = Ui.ellipsize(Ui.text(c, subtitle, 12f, t.textSecondary));
+            // 副标题给两行：英文普遍比中文长 1.5–2 倍，单行会在句尾把关键信息切掉
+            TextView st = Ui.text(c, subtitle, 12f, t.textSecondary);
+            st.setSingleLine(false);
+            st.setMaxLines(2);
+            st.setEllipsize(TextUtils.TruncateAt.END);
             st.setPadding(0, Ui.dpi(c, 2), 0, 0);
             text.addView(st);
         }

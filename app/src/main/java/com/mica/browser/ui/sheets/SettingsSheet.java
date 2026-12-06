@@ -42,7 +42,7 @@ public final class SettingsSheet {
         body.setPadding(0, 0, 0, Ui.dpi(a, 24));
 
         // ---------------- 外观
-        body.addView(Widgets.sectionTitle(a, t, "外观", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_look), null, null));
         LinearLayout card1 = Widgets.card(a, t);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -53,20 +53,20 @@ public final class SettingsSheet {
 
         LinearLayout themeRow = Ui.column(a);
         themeRow.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 14), Ui.dpi(a, 20), Ui.dpi(a, 14));
-        TextView tl = Ui.text(a, "主题", 14f, t.textPrimary);
+        TextView tl = Ui.text(a, I18n.s(R.string.settings_theme), 14f, t.textPrimary);
         themeRow.addView(tl);
         LinearLayout chips = Ui.row(a);
         chips.setPadding(0, Ui.dpi(a, 10), 0, 0);
         int cur = Prefs.theme(a);
-        chips.addView(chip(a, t, "跟随系统", cur == 0, v -> {
+        chips.addView(chip(a, t, I18n.s(R.string.common_follow_system), cur == 0, v -> {
             Prefs.setTheme(a, 0);
             a.recreate();
         }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        chips.addView(chip(a, t, "浅色", cur == 1, v -> {
+        chips.addView(chip(a, t, I18n.s(R.string.settings_theme_light), cur == 1, v -> {
             Prefs.setTheme(a, 1);
             a.recreate();
         }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        chips.addView(chip(a, t, "深色", cur == 2, v -> {
+        chips.addView(chip(a, t, I18n.s(R.string.settings_theme_dark), cur == 2, v -> {
             Prefs.setTheme(a, 2);
             a.recreate();
         }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -82,7 +82,7 @@ public final class SettingsSheet {
         LinearLayout langChips = Ui.row(a);
         langChips.setPadding(0, Ui.dpi(a, 10), 0, 0);
         String curLang = I18n.lang();
-        langChips.addView(chip(a, t, I18n.s(R.string.lang_follow),
+        langChips.addView(chip(a, t, I18n.s(R.string.common_follow_system),
                 I18n.FOLLOW.equals(curLang), v -> {
                     I18n.setLang(a, I18n.FOLLOW);
                     a.recreate();
@@ -104,7 +104,7 @@ public final class SettingsSheet {
         LinearLayout fontRow = Ui.column(a);
         fontRow.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 14), Ui.dpi(a, 20), Ui.dpi(a, 8));
         LinearLayout fontHead = Ui.row(a);
-        fontHead.addView(Ui.text(a, "网页字号", 14f, t.textPrimary), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        fontHead.addView(Ui.text(a, I18n.s(R.string.settings_font_size), 14f, t.textPrimary), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         TextView fontVal = Ui.boldText(a, Prefs.fontScale(a) + "%", 13f, t.accent);
         fontHead.addView(fontVal);
         fontRow.addView(fontHead);
@@ -131,7 +131,7 @@ public final class SettingsSheet {
         card1.addView(fontRow);
 
         // ---------------- 搜索
-        body.addView(Widgets.sectionTitle(a, t, "搜索", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_search), null, null));
         LinearLayout card2 = Widgets.card(a, t);
         card2.setLayoutParams(copyOf(clp));
         body.addView(card2);
@@ -155,103 +155,111 @@ public final class SettingsSheet {
         card2.addView(hs);
 
         // ---------------- 浏览
-        body.addView(Widgets.sectionTitle(a, t, "浏览", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_browse), null, null));
         LinearLayout card3 = Widgets.card(a, t);
         card3.setLayoutParams(copyOf(clp));
         body.addView(card3);
-        card3.addView(switchRow(a, t, Icons.BOLT, "启用 JavaScript", "关闭后部分网页无法正常显示",
+        card3.addView(switchRow(a, t, Icons.BOLT, I18n.s(R.string.settings_js), I18n.s(R.string.settings_js_sub),
                 Prefs.javascript(a), v -> {
                     Prefs.setJavascript(a, v);
                     a.applyWebSettings();
                     a.reload();
                 }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card3.addView(switchRow(a, t, Icons.DESKTOP, "桌面版网站", "以桌面浏览器 UA 加载页面",
+        card3.addView(switchRow(a, t, Icons.DESKTOP, I18n.s(R.string.settings_desktop), I18n.s(R.string.settings_desktop_sub),
                 Prefs.desktopMode(a), v -> {
                     Prefs.setDesktopMode(a, v);
                     a.applyWebSettings();
                     a.reload();
                 }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card3.addView(Widgets.row(a, t, Icons.MOON, "网页夜间", nightSummary(a),
+        card3.addView(Widgets.row(a, t, Icons.MOON, I18n.s(R.string.settings_night), nightSummary(a),
                 chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(a::openNight, 130);
                 }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card3.addView(Widgets.row(a, t, Icons.SHIELD, "广告拦截", adblockSummary(a),
+        card3.addView(Widgets.row(a, t, Icons.SHIELD, I18n.s(R.string.settings_adblock), adblockSummary(a),
                 chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(a::openAdBlock, 130);
                 }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card3.addView(switchRow(a, t, Icons.IMAGE, "不加载图片", "节省流量，仅显示文字",
+        card3.addView(switchRow(a, t, Icons.IMAGE, I18n.s(R.string.settings_no_image), I18n.s(R.string.settings_no_image_sub),
                 Prefs.imageBlock(a), v -> {
                     Prefs.setImageBlock(a, v);
                     a.applyWebSettings();
                     a.reload();
                 }));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card3.addView(switchRow(a, t, Icons.CHEVRON_UP, "滑动隐藏工具栏", "向下滚动时自动收起地址栏",
+        card3.addView(switchRow(a, t, Icons.CHEVRON_UP, I18n.s(R.string.settings_hide_bars), I18n.s(R.string.settings_hide_bars_sub),
                 Prefs.gestureHide(a), v -> Prefs.setGestureHide(a, v)));
 
         // ---------------- 网络
-        body.addView(Widgets.sectionTitle(a, t, "网络", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_network), null, null));
         LinearLayout card4 = Widgets.card(a, t);
         card4.setLayoutParams(copyOf(clp));
         body.addView(card4);
-        String dnsSub = DnsState.running ? ("运行中 · " + DnsState.label) : "未启用";
-        card4.addView(Widgets.row(a, t, Icons.DNS, "DNS 切换", dnsSub, chevron(a, t), v -> {
+        String dnsSub = DnsState.running
+                ? I18n.s(R.string.settings_dns_running, DnsState.label)
+                : I18n.s(R.string.common_disabled);
+        card4.addView(Widgets.row(a, t, Icons.DNS, I18n.s(R.string.settings_dns), dnsSub, chevron(a, t), v -> {
             s.dismiss();
             a.postDelayed(a::openDns, 130);
         }));
         card4.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
         String proxySub = ProxyManager.active != null
-                ? ("已启用 · " + ProxyManager.active.name) : "未启用";
-        card4.addView(Widgets.row(a, t, Icons.PROXY, "代理 / Clash 订阅", proxySub, chevron(a, t), v -> {
+                ? I18n.s(R.string.settings_proxy_on, ProxyManager.active.name)
+                : I18n.s(R.string.common_disabled);
+        card4.addView(Widgets.row(a, t, Icons.PROXY, I18n.s(R.string.settings_proxy), proxySub, chevron(a, t), v -> {
             s.dismiss();
             a.postDelayed(a::openProxy, 130);
         }));
 
         // ---------------- 隐私
-        body.addView(Widgets.sectionTitle(a, t, "隐私与数据", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_privacy), null, null));
         LinearLayout card5 = Widgets.card(a, t);
         card5.setLayoutParams(copyOf(clp));
         body.addView(card5);
-        card5.addView(Widgets.row(a, t, Icons.TRASH, "清除浏览历史", Db.get(a).history(1, null).size() + " 条记录",
-                null, v -> PromptSheet.confirm(a, t, "清除历史", "将删除本机全部浏览记录，不可恢复。", "清除", () -> {
+        card5.addView(Widgets.row(a, t, Icons.TRASH, I18n.s(R.string.settings_clear_history),
+                I18n.s(R.string.settings_history_count, Db.get(a).history(1, null).size()),
+                null, v -> PromptSheet.confirm(a, t, I18n.s(R.string.settings_clear_history_title),
+                        I18n.s(R.string.settings_clear_history_msg),
+                        I18n.s(R.string.settings_clear), () -> {
                     Db.get(a).clearHistory();
-                    a.toast("历史记录已清除");
+                    a.toast(I18n.s(R.string.settings_history_cleared));
                     rebuild(a, t, s);
                 })));
         card5.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card5.addView(Widgets.row(a, t, Icons.CLOSE, "清除 Cookie 与缓存", null, null,
-                v -> PromptSheet.confirm(a, t, "清除数据", "将清除所有网站的 Cookie、缓存与本地存储。", "清除", () -> {
+        card5.addView(Widgets.row(a, t, Icons.CLOSE, I18n.s(R.string.settings_clear_cookies), null, null,
+                v -> PromptSheet.confirm(a, t, I18n.s(R.string.settings_clear_cookies_title),
+                        I18n.s(R.string.settings_clear_cookies_msg),
+                        I18n.s(R.string.settings_clear), () -> {
                     CookieManager.getInstance().removeAllCookies(null);
                     CookieManager.getInstance().flush();
                     WebStorage.getInstance().deleteAllData();
-                    a.toast("已清除");
+                    a.toast(I18n.s(R.string.settings_cleared));
                 })));
 
         // ---------------- 高级
-        body.addView(Widgets.sectionTitle(a, t, "高级", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_advanced), null, null));
         LinearLayout card7 = Widgets.card(a, t);
         card7.setLayoutParams(copyOf(clp));
         body.addView(card7);
-        card7.addView(Widgets.row(a, t, Icons.PUZZLE, "插件",
-                PluginStore.list(a).size() + " 个已安装", chevron(a, t), v -> {
+        card7.addView(Widgets.row(a, t, Icons.PUZZLE, I18n.s(R.string.settings_plugins),
+                I18n.s(R.string.settings_plugins_count, PluginStore.list(a).size()), chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(a::openPlugins, 130);
                 }));
         card7.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-        card7.addView(switchRow(a, t, Icons.CODE, "开发者模式",
-                "菜单里出现开发者工具，并开始记录页面请求", Prefs.devMode(a), v -> {
+        card7.addView(switchRow(a, t, Icons.CODE, I18n.s(R.string.settings_dev),
+                I18n.s(R.string.settings_dev_sub), Prefs.devMode(a), v -> {
                     Prefs.setDevMode(a, v);
-                    a.toast(v ? "开发者模式已开启，菜单里可进入" : "开发者模式已关闭");
+                    a.toast(I18n.s(v ? R.string.settings_dev_on : R.string.settings_dev_off));
                 }));
 
         // ---------------- 关于
-        body.addView(Widgets.sectionTitle(a, t, "关于", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_about), null, null));
         LinearLayout card6 = Widgets.card(a, t);
         card6.setLayoutParams(copyOf(clp));
         body.addView(card6);
@@ -268,29 +276,29 @@ public final class SettingsSheet {
         blp.rightMargin = Ui.dpi(a, 12);
         brand.addView(badge, blp);
         LinearLayout names = Ui.column(a);
-        names.addView(Ui.boldText(a, "Mica 浏览器", 15f, t.textPrimary));
-        names.addView(Ui.text(a, "版本 " + com.mica.browser.update.UpdateChecker.currentVersion(a)
-                + " · 基于 Android WebView", 11.5f, t.textTertiary));
+        names.addView(Ui.boldText(a, I18n.s(R.string.settings_about_name), 15f, t.textPrimary));
+        names.addView(Ui.text(a, I18n.s(R.string.settings_about_version,
+                com.mica.browser.update.UpdateChecker.currentVersion(a)), 11.5f, t.textTertiary));
         brand.addView(names);
         about.addView(brand);
         TextView desc = Ui.text(a,
-                "磨砂玻璃界面 · DNS 加密解析 · Clash 订阅导入 · 多标签 · 广告拦截",
+                I18n.s(R.string.settings_about_tagline),
                 12f, t.textSecondary);
         desc.setPadding(0, Ui.dpi(a, 12), 0, 0);
         desc.setLineSpacing(Ui.dp(a, 3), 1f);
         about.addView(desc);
         card6.addView(about);
         card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
-        card6.addView(Widgets.row(a, t, Icons.REFRESH, "检查更新",
-                "当前 v" + com.mica.browser.update.UpdateChecker.currentVersion(a)
-                        + " · 直连失败会自动尝试镜像",
+        card6.addView(Widgets.row(a, t, Icons.REFRESH, I18n.s(R.string.settings_update),
+                I18n.s(R.string.settings_update_sub,
+                        com.mica.browser.update.UpdateChecker.currentVersion(a)),
                 chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(a::checkUpdate, 130);
                 }));
         card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
-        card6.addView(switchRow(a, t, Icons.DOWNLOAD, "自动检查更新",
-                "启动后每 24 小时静默查一次，发现新版发通知", Prefs.autoUpdate(a), v -> {
+        card6.addView(switchRow(a, t, Icons.DOWNLOAD, I18n.s(R.string.settings_update_auto),
+                I18n.s(R.string.settings_update_auto_sub), Prefs.autoUpdate(a), v -> {
                     Prefs.setAutoUpdate(a, v);
                     if (v) {
                         com.mica.browser.update.UpdateScheduler.markChecked(a);
@@ -298,17 +306,17 @@ public final class SettingsSheet {
                     } else {
                         com.mica.browser.update.UpdateScheduler.cancel(a);
                     }
-                    a.toast(v ? "已开启自动检查更新" : "已关闭自动检查更新");
+                    a.toast(I18n.s(v ? R.string.settings_update_auto_on : R.string.settings_update_auto_off));
                 }));
         card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
-        card6.addView(Widgets.row(a, t, Icons.STAR, "开源许可", "MIT License",
+        card6.addView(Widgets.row(a, t, Icons.STAR, I18n.s(R.string.settings_license), "MIT License",
                 chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(() -> a.loadUrlInNewTab(
                             "https://github.com/smcloudcat/mica/blob/main/LICENSE"), 130);
                 }));
         card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
-        card6.addView(Widgets.row(a, t, Icons.TERMINAL, "崩溃日志", crashSummary(a),
+        card6.addView(Widgets.row(a, t, Icons.TERMINAL, I18n.s(R.string.settings_crash), crashSummary(a),
                 chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(a::openCrash, 130);
@@ -323,25 +331,27 @@ public final class SettingsSheet {
         String name;
         switch (mode) {
             case Prefs.NIGHT_ALWAYS:
-                name = "总是开启";
+                name = I18n.s(R.string.night_always);
                 break;
             case Prefs.NIGHT_SCHEDULE:
-                name = "定时 " + com.mica.browser.web.NightMode.scheduleLabel(a);
+                name = I18n.s(R.string.night_schedule_label,
+                        com.mica.browser.web.NightMode.scheduleLabel(a));
                 break;
             case Prefs.NIGHT_OFF:
-                return "已关闭";
+                return I18n.s(R.string.night_summary_off);
             default:
-                name = "跟随系统";
+                name = I18n.s(R.string.common_follow_system);
                 break;
         }
-        return name + (com.mica.browser.web.NightMode.active(a) ? " · 生效中" : " · 未生效");
+        return I18n.s(com.mica.browser.web.NightMode.active(a)
+                ? R.string.night_summary_active : R.string.night_summary_inactive, name);
     }
 
     /** 广告拦截入口的副标题：开关 + 规则数。 */
     private static String adblockSummary(MainActivity a) {
         int n = com.mica.browser.web.AdBlocker.ruleCount();
-        return Prefs.adblock(a) ? "已开启 · " + n + " 条规则"
-                : "已关闭 · " + n + " 条规则可用";
+        return I18n.s(Prefs.adblock(a) ? R.string.adblock_summary_on
+                : R.string.adblock_summary_off, n);
     }
 
     /** Android 13+ 发通知要运行时授权，开自动更新时顺手要一次。 */
@@ -379,13 +389,14 @@ public final class SettingsSheet {
     /** 崩溃日志入口的副标题：有记录就显示最近一次的时间。 */
     private static String crashSummary(MainActivity a) {
         try {
-            if (com.mica.browser.app.CrashLog.count(a) == 0) return "暂无记录";
+            if (com.mica.browser.app.CrashLog.count(a) == 0)
+                return I18n.s(R.string.settings_crash_empty);
             long ts = com.mica.browser.app.CrashLog.latestTime(a);
-            return "最近一次 "
-                    + new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
-                    .format(new java.util.Date(ts));
+            return I18n.s(R.string.settings_crash_latest,
+                    new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                            .format(new java.util.Date(ts)));
         } catch (Exception e) {
-            return "暂无记录";
+            return I18n.s(R.string.settings_crash_empty);
         }
     }
 

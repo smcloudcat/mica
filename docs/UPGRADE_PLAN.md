@@ -27,7 +27,7 @@
 | P3-1 | 插件权限模型 | ✅ 已完成 | 2026-12-06 | 权限声明 + 安装确认 + token 隔离；页面冒充写入被拒、插件写入落 `plg_<id>_*`；147 用例全绿 |
 | P3-2 | 传输安全收口 | ✅ 已完成 | 2026-12-06 | 混合内容默认 `NEVER_ALLOW`；m.baidu.com 实测拦下 1 项；network security config 收口自有通道；136 用例全绿 |
 | P3-3 | 无障碍 | ✅ 已完成 | 2026-12-06 | 9 个纯图标按钮有读屏名、自绘开关报告 Switch+checked；护栏抓到 3 处漏标后补齐；148 用例全绿 |
-| P3-4 | i18n 真做 | ⚠️ 有保留项 | 2026-12-06 | 基础设施 + 浏览器外壳/菜单/错误页/提示条已资源化（93 键 × 中英）；1098 → 1003 处，余下按面板批次搬；护栏钉死只降不升；159 用例全绿 |
+| P3-4 | i18n 真做 | ⚠️ 有保留项 | 2026-12-06 | 基础设施 + 外壳/菜单/错误页/设置面板/崩溃日志已资源化（169 键 × 中英）；1098 → 913 处，余下按面板批次搬；护栏钉死只降不升；159 用例全绿 |
 | P3-5 | WebDAV 同步（可选） | ⬜ 未开始 | — | — |
 | P3-6 | TUN 全局代理（可选，高风险） | ⬜ 未开始 | — | — |
 
@@ -673,14 +673,16 @@ update/   多源检查更新
 | `i18n/I18n` | 新增。全 Canvas 自绘没有 XML 可以挂 `@string`，所以做统一取词口 `I18n.s(id)` / `I18n.s(id, args)`：持有一份「已按当前语言包装过」的 `Resources`，换语言整体换掉，调用点不用传 Context（自绘视图大量处在静态表、工具方法里，往下传 Context 会污染一片签名） |
 | `data/Prefs` | 增 `lang` 键（空串 = 跟随系统）与 `setLang` |
 | `MicaApp` | 启动时 `I18n.init(this)` 先定语言 —— 任何界面取词之前 |
-| `res/values/strings.xml` | 从 1 条扩到 **93 条**（默认语言 = 简体中文：不认识的语言也落中文，而不是英文空壳） |
-| `res/values-en/strings.xml` | 新增，同 93 条全译 |
+| `res/values/strings.xml` | 从 1 条扩到 **169 条**（默认语言 = 简体中文：不认识的语言也落中文，而不是英文空壳） |
+| `res/values-en/strings.xml` | 新增，同 169 条全译 |
 | `ui/ChromeController` | 地址栏提示、九个无障碍名、加密/明文/拦截提示、状态随动文案（停止加载 / 已收藏 / 标签页共 N 个）全部走资源 |
 | `ui/sheets/MenuSheet` | 整个面板 17 个格子 + 桌面版 UA 两条提示 |
 | `ui/ErrorView` | 11 组错误标题/说明 + 重新加载 / 回到首页 / 错误码 |
 | `ui/HomeView` / `ui/Sheet` | 首页标语、提示、搜索占位、面板关闭按钮 |
 | `MainActivity` | 复制链接 / 收藏 / 阅读模式 / 查找 / 插件安装 / 分享 / 代理状态条 等 20 条提示 |
-| `ui/sheets/SettingsSheet` | 标题 + 新增「语言」齿行（跟随系统 / 简体中文 / English，切换后 `recreate()`，标签快照在 `onPause` 落盘所以不丢标签） |
+| `ui/sheets/SettingsSheet` | 标题 + 新增「语言」齿行（跟随系统 / 简体中文 / English，切换后 `recreate()`，标签快照在 `onPause` 落盘所以不丢标签）；第二批把它剩下的全部条目（六个分区、八行开关、隐私确认框、关于区、夜间/广告/崩溃三条副标题）也搬完了 |
+| `ui/sheets/CrashSheet` / `TabsOverlay` / `PromptSheet` | 崩溃日志面板整屏、标签页总览（全部关闭 / 关闭这个标签页 / 起始页）、输入框的确定取消 |
+| `ui/Widgets.row` | 副标题从「单行省略」改成「最多两行」。英文比中文长 1.5–2 倍，单行会把句尾切掉（实测 `Adds developer tools to the menu and starts…`），改两行后完整显示 |
 | `I18nStringsTest` | 新增 5 例：中英键名一一对应、占位符顺序一致、英文里不许残留中文、不许有没人引用的死键、不许重复键 |
 | `I18nBurndownTest` | 新增 2 例：已资源化文件钉精确值（多一处就红），全项目总量上限只许往下调 —— 消债表本身就是进度条 |
 | `I18nTest` | 新增 4 例：语言标签 ↔ Locale（空串/未知标签必须返回「不覆盖」，不能猜一个相近语言） |
@@ -693,26 +695,34 @@ update/   多源检查更新
 | 2 | 设置面板语言行 | 显示 Language + 三齿「System default / 简体中文 / English」，当前项高亮；同屏其余仍是中文（批次未完，见保留项） |
 | 3 | 点「简体中文」 | `mica_prefs.xml` 写入 `lang=zh`，Activity 重建；标签数仍为 2（快照恢复成功）、页面重新加载；无障碍名全部变回中文（连接未加密 / 标签页，共 2 个 / 功能菜单…） |
 | 4 | 英文模式错误页 | `http://nxdomain-mica-invalid.invalid/x` → Site not found / The domain could not be resolved. Check the address for typos, or try another DNS or proxy. / Reload / Back to home / ERR_NAME_NOT_RESOLVED · -2，换行与按钮排版正常（英文比中文长，没被挤坏） |
-| 5 | 护栏自证 | 全量用例首跑就红：`中文硬编码 1003 处，超过上限 969`，并列出余量最多的文件 —— 说明扫描口径真的在数，不是空转 |
+| 5 | 设置面板整屏英文 | Appearance / Theme（System default · Light · Dark）/ Language（English 高亮）/ Page font size / Search / Browsing（Enable JavaScript、Desktop site、Page night mode → System default · Not active、Ad blocking → On · 83 rules、Do not load images、Hide bars on scroll）/ Network / Privacy and data（Clear browsing history → 1 record(s)）/ Advanced（Plugins → 4 installed、Developer mode）/ About（Mica Browser、Version 1.1.0 · Powered by Android WebView、Frosted UI · Encrypted DNS · …、Check for updates、Check for updates automatically、Open source licenses、Crash log） |
+| 6 | 副标题换行 | 改前 `Adds developer tools to the menu and starts…` / `Falls back to a mirror if the direct…` 被截断；`Widgets.row` 改两行后完整显示，行高自适应 |
+| 7 | 崩溃日志面板 | Crash log / Only uncaught Java exceptions are recorded. Logs stay on this device and are never uploaded. / No crashes recorded / The app is running fine. If it ever crashes, reopen this page to see the stack trace. |
+| 8 | 护栏自证 | 全量用例首跑就红：`中文硬编码 1003 处，超过上限 969`，并列出余量最多的文件 —— 说明扫描口径真的在数，不是空转 |
 | 6 | 单测 | 新增 11 例；全量 **159 用例全绿** |
 
 **计数（同一口径，剥注释）**
 
-| 范围 | 迁移前 | 迁移后 |
-| --- | --- | --- |
-| 全项目 | 1098 处 / 71 文件 | **1003 处 / 68 文件** |
-| `ui/sheets/MenuSheet` | 19 | 0 |
-| `ui/ErrorView` | 26 | 0 |
-| `ui/ChromeController` | 22 | 0 |
-| `ui/Sheet` | 1 | 0 |
-| `ui/HomeView` | 10 | 7（只剩百度/知乎/哔哩哔哩等品牌名，翻了反而认不出） |
-| `MainActivity` | 30 | 3（只剩 `Logs.*` 诊断文案） |
+| 范围 | 迁移前 | 第一批后 | 第二批后 |
+| --- | --- | --- | --- |
+| 全项目 | 1098 处 / 71 文件 | 1003 处 / 68 文件 | **913 处 / 65 文件** |
+| `ui/sheets/MenuSheet` | 19 | 0 | 0 |
+| `ui/ErrorView` | 26 | 0 | 0 |
+| `ui/ChromeController` | 22 | 0 | 0 |
+| `ui/Sheet` | 1 | 0 | 0 |
+| `ui/HomeView` | 10 | 7（品牌名） | 7（品牌名） |
+| `MainActivity` | 30 | 3（`Logs.*`） | 3（`Logs.*`） |
+| `ui/sheets/SettingsSheet` | 74 | 74 | 2（语言自称 + 一条日志） |
+| `ui/sheets/CrashSheet` | 11 | 11 | 0 |
+| `ui/sheets/TabsOverlay` | 5 | 5 | 0 |
+| `ui/sheets/PromptSheet` | 3 | 3 | 0 |
 
 **保留项**
 
-- 还剩 **1003 处**，集中在 13 个面板与代理/DNS/插件模块（`DevSheet` 119 / `ProxySheet` 96 / `SettingsSheet` 73 / `UpdateSheet` 44 …）。后续按面板一批一批搬，每批完成把 `DONE` 表加一行、把 `TOTAL_BUDGET` 往下压。
+- 还剩 **913 处**，集中在 13 个面板与代理/DNS/插件模块（`DevSheet` 119 / `ProxySheet` 96 / `UpdateSheet` 44 / `CertSheet` 40 / `LiteSheet` 40 / `PluginsSheet` 35 …）。后续按面板一批一批搬，每批完成把 `DONE` 表加一行、把 `TOTAL_BUDGET` 往下压。
+- 工具栏与面板的字号/行高是按中文定的：英文副标题现在会给两行，但**主标题仍是单行省略**（`Widgets.row` 的 title 没动），个别长条目标题在窄屏上还会被截；`icons + 齿` 的齿行宽度也按中文算的。
 - 日志与错误码故意不翻：`Logs.*`、`DnsState.addLog(...)`、mihomo 内核日志全留中文英文混排——这是给开发者排障看的，翻了反而搜不到。
 - 语言切换用 `recreate()`（自绘界面没有局部刷新文案的办法），代价是网页重新加载、滚动位置与未提交的表单状态丢失。可接受，但没有做「保持滚动位置」。
-- 只做了 `values/`（中文）+ `values-en/`（英文）两层。没有 ICU 复数规则（中文无复数，英文靠 `%1$d` 裸拼，`1 items` 这类小瑕疵未处理）、没有 RTL 镜像布局、没有 per-app language（Android 13+ 的 `LocaleManager` 没接，设置里只有跟随系统/中文/英文三档）。
+- 只做了 `values/`（中文）+ `values-en/`（英文）两层。没有 ICU 复数规则：中文没有单复数，英文只能靠 `record(s)`、`%1$d installed` 这类写法糊过去，没有 `<plurals>`；RTL 镜像布局也没做；per-app language（Android 13+ 的 `LocaleManager`）没接，设置里只有跟随系统/中文/英文三档。
 - WebView 内部 UI（长按菜单、文件选择器、权限弹窗）跟系统语言走，不跟应用内语言 —— 属系统组件，需 `attachBaseContext` 包一层 Context 才能改，收益不抵风险。
 - 字体：英文文案普遍比中文长 1.5–2 倍，自绘按钮多为固定宽度，长文案目前靠单行省略兜着（错误页已实测不破版），但侧边面板类标题在 320dp 小屏上未逐一验。

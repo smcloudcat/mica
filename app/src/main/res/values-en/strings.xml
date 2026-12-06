@@ -88,7 +88,6 @@
     <!-- ============================================================ settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_language">Language</string>
-    <string name="lang_follow">System default</string>
 
     <!-- ============================================================ toasts -->
     <string name="toast_link_copied">Link copied</string>
@@ -115,5 +114,92 @@
     <string name="proxy_status">Proxy · %1$s</string>
     <string name="route_global">Global</string>
     <string name="route_rules">Rules</string>
+
+    <!-- ============================================================ settings -->
+    <string name="settings_theme">Theme</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_font_size">Page font size</string>
+    <string name="settings_section_look">Appearance</string>
+    <string name="settings_section_search">Search</string>
+    <string name="settings_section_browse">Browsing</string>
+    <string name="settings_section_network">Network</string>
+    <string name="settings_section_privacy">Privacy and data</string>
+    <string name="settings_section_advanced">Advanced</string>
+    <string name="settings_section_about">About</string>
+
+    <string name="settings_js">Enable JavaScript</string>
+    <string name="settings_js_sub">Some pages will not render properly when off</string>
+    <string name="settings_desktop">Desktop site</string>
+    <string name="settings_desktop_sub">Load pages with a desktop user agent</string>
+    <string name="settings_night">Page night mode</string>
+    <string name="settings_adblock">Ad blocking</string>
+    <string name="settings_no_image">Do not load images</string>
+    <string name="settings_no_image_sub">Saves data, text only</string>
+    <string name="settings_hide_bars">Hide bars on scroll</string>
+    <string name="settings_hide_bars_sub">Tuck the address bar away while scrolling down</string>
+
+    <string name="settings_dns">DNS switch</string>
+    <string name="settings_dns_running">Running · %1$s</string>
+    <string name="settings_proxy">Proxy / Clash subscription</string>
+    <string name="settings_proxy_on">Enabled · %1$s</string>
+
+    <string name="settings_clear_history">Clear browsing history</string>
+    <string name="settings_history_count">%1$d record(s)</string>
+    <string name="settings_clear_history_title">Clear history</string>
+    <string name="settings_clear_history_msg">All browsing records on this device will be deleted. This cannot be undone.</string>
+    <string name="settings_clear">Clear</string>
+    <string name="settings_history_cleared">Browsing history cleared</string>
+    <string name="settings_clear_cookies">Clear cookies and cache</string>
+    <string name="settings_clear_cookies_title">Clear data</string>
+    <string name="settings_clear_cookies_msg">Cookies, cache and local storage of all sites will be cleared.</string>
+    <string name="settings_cleared">Cleared</string>
+
+    <string name="settings_plugins">Plugins</string>
+    <string name="settings_plugins_count">%1$d installed</string>
+    <string name="settings_dev">Developer mode</string>
+    <string name="settings_dev_sub">Adds developer tools to the menu and starts recording page requests</string>
+    <string name="settings_dev_on">Developer mode on — find it in the menu</string>
+    <string name="settings_dev_off">Developer mode off</string>
+
+    <string name="settings_about_name">Mica Browser</string>
+    <string name="settings_about_version">Version %1$s · Powered by Android WebView</string>
+    <string name="settings_about_tagline">Frosted UI · Encrypted DNS · Clash subscriptions · Tabs · Ad blocking</string>
+    <string name="settings_update">Check for updates</string>
+    <string name="settings_update_sub">Current v%1$s · Falls back to a mirror if the direct link fails</string>
+    <string name="settings_update_auto">Check for updates automatically</string>
+    <string name="settings_update_auto_sub">Silently checks once every 24 hours and notifies when a new version appears</string>
+    <string name="settings_update_auto_on">Automatic update check on</string>
+    <string name="settings_update_auto_off">Automatic update check off</string>
+    <string name="settings_license">Open source licenses</string>
+    <string name="settings_crash">Crash log</string>
+    <string name="settings_crash_empty">Nothing recorded</string>
+    <string name="settings_crash_latest">Last one %1$s</string>
+
+    <string name="common_follow_system">System default</string>
+    <string name="common_disabled">Off</string>
+    <string name="night_always">Always on</string>
+    <string name="night_summary_off">Off</string>
+    <string name="night_summary_active">%1$s · Active</string>
+    <string name="night_summary_inactive">%1$s · Not active</string>
+    <string name="night_schedule_label">Scheduled %1$s</string>
+    <string name="adblock_summary_on">On · %1$d rules</string>
+    <string name="adblock_summary_off">Off · %1$d rules available</string>
+
+    <!-- ============================================================ tabs / prompt / crash -->
+    <string name="common_ok">OK</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="tabs_close_all">Close all</string>
+    <string name="tabs_close_one">Close this tab</string>
+    <string name="tabs_start_page">Mica Start page</string>
+    <string name="crash_section_latest">Last crash</string>
+    <string name="crash_note_single">Only uncaught Java exceptions are recorded. Logs stay on this device and are never uploaded.</string>
+    <string name="crash_note_many">%1$d logs on this device, only the latest 5 are kept. Logs are never uploaded.</string>
+    <string name="crash_empty_title">No crashes recorded</string>
+    <string name="crash_empty_sub">The app is running fine. If it ever crashes, reopen this page to see the stack trace.</string>
+    <string name="crash_copy_all">Copy all</string>
+    <string name="crash_copied">Crash log copied</string>
+    <string name="crash_clear">Clear log</string>
+    <string name="crash_cleared">Crash log cleared</string>
 
 </resources>

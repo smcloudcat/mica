@@ -9,6 +9,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.app.CrashLog;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
@@ -31,7 +33,7 @@ public final class CrashSheet {
         this.a = a;
         this.t = t;
         sheet = new Sheet(a, t);
-        sheet.title("崩溃日志");
+        sheet.title(I18n.s(R.string.settings_crash));
         sheet.maxHeightRatio(0.9f);
         content = sheet.body();
         content.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -53,15 +55,15 @@ public final class CrashSheet {
             content.addView(emptyCard());
             return;
         }
-        content.addView(section("最近一次崩溃"));
+        content.addView(section(I18n.s(R.string.crash_section_latest)));
         content.addView(logCard(text));
         content.addView(actions(text));
     }
 
     private View note(int count) {
         TextView tv = Ui.text(a, count <= 0
-                ? "只记录 Java 层未捕获异常，日志留在本机，不会自动上传。"
-                : "本机共 " + count + " 份日志，只保留最近 5 份；日志不会自动上传。",
+                ? I18n.s(R.string.crash_note_single)
+                : I18n.s(R.string.crash_note_many, count),
                 12f, t.textTertiary);
         tv.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 12), Ui.dpi(a, 20), Ui.dpi(a, 4));
         tv.setLineSpacing(Ui.dp(a, 2), 1f);
@@ -78,8 +80,8 @@ public final class CrashSheet {
         LinearLayout card = card();
         LinearLayout col = Ui.column(a);
         col.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 18), Ui.dpi(a, 18), Ui.dpi(a, 18));
-        col.addView(Ui.boldText(a, "没有崩溃记录", 14f, t.textPrimary));
-        TextView sub = Ui.text(a, "应用运行正常。如果遇到闪退，重新打开这里就能看到堆栈。",
+        col.addView(Ui.boldText(a, I18n.s(R.string.crash_empty_title), 14f, t.textPrimary));
+        TextView sub = Ui.text(a, I18n.s(R.string.crash_empty_sub),
                 12f, t.textSecondary);
         sub.setPadding(0, Ui.dpi(a, 6), 0, 0);
         sub.setLineSpacing(Ui.dp(a, 2), 1f);
@@ -111,19 +113,19 @@ public final class CrashSheet {
         LinearLayout ops = Ui.row(a);
         ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 12), Ui.dpi(a, 16), 0);
 
-        ops.addView(pill("复制全部", 0xFFFFFFFF, t.accent, v -> {
+        ops.addView(pill(I18n.s(R.string.crash_copy_all), 0xFFFFFFFF, t.accent, v -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                     a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", text));
-            a.toast("崩溃日志已复制");
+            a.toast(I18n.s(R.string.crash_copied));
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         g.leftMargin = Ui.dpi(a, 8);
-        ops.addView(pill("清空日志", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        ops.addView(pill(I18n.s(R.string.crash_clear), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             CrashLog.clear(a);
-            a.toast("已清空崩溃日志");
+            a.toast(I18n.s(R.string.crash_cleared));
             build();
         }), g);
         return ops;

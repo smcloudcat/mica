@@ -41,15 +41,20 @@ public class I18nBurndownTest {
         DONE.put("ui/HomeView.java", 7);
         // MainActivity 只剩 Logs.* 里的诊断文案（给开发者看，不进资源）
         DONE.put("MainActivity.java", 3);
+        DONE.put("ui/sheets/TabsOverlay.java", 0);
+        DONE.put("ui/sheets/PromptSheet.java", 0);
+        DONE.put("ui/sheets/CrashSheet.java", 0);
+        // 设置面板：只剩「简体中文」这个语言自称与一条日志
+        DONE.put("ui/sheets/SettingsSheet.java", 2);
     }
 
     /**
      * 全项目上限。
      *
      * <p>P3-4 第一批（浏览器外壳：顶栏 / 底部导航 / 菜单 / 错误页 / 首页 / 提示条）
-     * 之前是 1098，之后 1003。下一批（各功能面板）把这个数往下压。</p>
+     * 第一批前 1098、第一批后 1003，第二批（设置面板 + 标签页/输入框/崩溃日志）后 913。下一批（各功能面板）把这个数往下压。</p>
      */
-    private static final int TOTAL_BUDGET = 1003;
+    private static final int TOTAL_BUDGET = 913;
 
     @Test
     public void 已资源化的文件不许长出新的中文硬编码() throws IOException {

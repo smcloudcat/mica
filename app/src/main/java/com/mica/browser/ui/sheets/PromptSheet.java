@@ -12,6 +12,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.ui.IconView;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
@@ -27,7 +29,7 @@ public final class PromptSheet {
     private PromptSheet() {}
 
     public static void show(MainActivity a, Theme t, String title, String hint, String initial, Callback cb) {
-        show(a, t, title, hint, initial, "确定", InputType.TYPE_CLASS_TEXT, cb);
+        show(a, t, title, hint, initial, I18n.s(R.string.common_ok), InputType.TYPE_CLASS_TEXT, cb);
     }
 
     public static void show(MainActivity a, Theme t, String title, String hint, String initial,
@@ -66,7 +68,7 @@ public final class PromptSheet {
         LinearLayout btns = Ui.row(a);
         btns.setPadding(Ui.dpi(a, 20), 0, Ui.dpi(a, 20), Ui.dpi(a, 18));
         btns.setGravity(Gravity.END);
-        TextView cancel = button(a, t, "取消", false);
+        TextView cancel = button(a, t, I18n.s(R.string.common_cancel), false);
         cancel.setOnClickListener(v -> {
             hideKeyboard(a, et);
             s.dismiss();
@@ -124,7 +126,7 @@ public final class PromptSheet {
         LinearLayout btns = Ui.row(a);
         btns.setGravity(Gravity.END);
         btns.setPadding(Ui.dpi(a, 20), 0, Ui.dpi(a, 20), Ui.dpi(a, 18));
-        TextView cancel = button(a, t, "取消", false);
+        TextView cancel = button(a, t, I18n.s(R.string.common_cancel), false);
         cancel.setOnClickListener(v -> s.dismiss());
         TextView ok = button(a, t, actionText, true);
         ok.setOnClickListener(v -> {

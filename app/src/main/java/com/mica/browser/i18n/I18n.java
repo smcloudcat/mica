@@ -100,7 +100,7 @@ public final class I18n {
     public static String languageName(String tag) {
         if (EN.equals(tag)) return "English";
         if (ZH.equals(tag)) return "简体中文";
-        return s(com.mica.browser.R.string.lang_follow);
+        return s(com.mica.browser.R.string.common_follow_system);
     }
 
     /** 按偏好造一份资源；空串 = 跟随系统，直接用 Application 自己的。 */

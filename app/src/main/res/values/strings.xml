@@ -97,7 +97,6 @@
     <!-- ============================================================ 设置 -->
     <string name="settings_title">设置</string>
     <string name="settings_language">语言</string>
-    <string name="lang_follow">跟随系统</string>
 
     <!-- ============================================================ 提示 -->
     <string name="toast_link_copied">链接已复制</string>
@@ -124,5 +123,93 @@
     <string name="proxy_status">代理 · %1$s</string>
     <string name="route_global">全局</string>
     <string name="route_rules">规则分流</string>
+
+    <!-- ============================================================ 设置面板 -->
+    <string name="settings_theme">主题</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_font_size">网页字号</string>
+    <string name="settings_section_look">外观</string>
+    <string name="settings_section_search">搜索</string>
+    <string name="settings_section_browse">浏览</string>
+    <string name="settings_section_network">网络</string>
+    <string name="settings_section_privacy">隐私与数据</string>
+    <string name="settings_section_advanced">高级</string>
+    <string name="settings_section_about">关于</string>
+
+    <string name="settings_js">启用 JavaScript</string>
+    <string name="settings_js_sub">关闭后部分网页无法正常显示</string>
+    <string name="settings_desktop">桌面版网站</string>
+    <string name="settings_desktop_sub">以桌面浏览器 UA 加载页面</string>
+    <string name="settings_night">网页夜间</string>
+    <string name="settings_adblock">广告拦截</string>
+    <string name="settings_no_image">不加载图片</string>
+    <string name="settings_no_image_sub">节省流量，仅显示文字</string>
+    <string name="settings_hide_bars">滑动隐藏工具栏</string>
+    <string name="settings_hide_bars_sub">向下滚动时自动收起地址栏</string>
+
+    <string name="settings_dns">DNS 切换</string>
+    <string name="settings_dns_running">运行中 · %1$s</string>
+    <string name="settings_proxy">代理 / Clash 订阅</string>
+    <string name="settings_proxy_on">已启用 · %1$s</string>
+
+    <string name="settings_clear_history">清除浏览历史</string>
+    <string name="settings_history_count">%1$d 条记录</string>
+    <string name="settings_clear_history_title">清除历史</string>
+    <string name="settings_clear_history_msg">将删除本机全部浏览记录，不可恢复。</string>
+    <string name="settings_clear">清除</string>
+    <string name="settings_history_cleared">历史记录已清除</string>
+    <string name="settings_clear_cookies">清除 Cookie 与缓存</string>
+    <string name="settings_clear_cookies_title">清除数据</string>
+    <string name="settings_clear_cookies_msg">将清除所有网站的 Cookie、缓存与本地存储。</string>
+    <string name="settings_cleared">已清除</string>
+
+    <string name="settings_plugins">插件</string>
+    <string name="settings_plugins_count">%1$d 个已安装</string>
+    <string name="settings_dev">开发者模式</string>
+    <string name="settings_dev_sub">菜单里出现开发者工具，并开始记录页面请求</string>
+    <string name="settings_dev_on">开发者模式已开启，菜单里可进入</string>
+    <string name="settings_dev_off">开发者模式已关闭</string>
+
+    <string name="settings_about_name">Mica 浏览器</string>
+    <string name="settings_about_version">版本 %1$s · 基于 Android WebView</string>
+    <string name="settings_about_tagline">磨砂玻璃界面 · DNS 加密解析 · Clash 订阅导入 · 多标签 · 广告拦截</string>
+    <string name="settings_update">检查更新</string>
+    <string name="settings_update_sub">当前 v%1$s · 直连失败会自动尝试镜像</string>
+    <string name="settings_update_auto">自动检查更新</string>
+    <string name="settings_update_auto_sub">启动后每 24 小时静默查一次，发现新版发通知</string>
+    <string name="settings_update_auto_on">已开启自动检查更新</string>
+    <string name="settings_update_auto_off">已关闭自动检查更新</string>
+    <string name="settings_license">开源许可</string>
+    <string name="settings_crash">崩溃日志</string>
+    <string name="settings_crash_empty">暂无记录</string>
+    <string name="settings_crash_latest">最近一次 %1$s</string>
+
+    <!-- 各入口副标题里复用的状态词 -->
+    <string name="common_follow_system">跟随系统</string>
+    <string name="common_disabled">未启用</string>
+    <string name="night_always">总是开启</string>
+    <string name="night_summary_off">已关闭</string>
+    <string name="night_summary_active">%1$s · 生效中</string>
+    <string name="night_summary_inactive">%1$s · 未生效</string>
+    <string name="night_schedule_label">定时 %1$s</string>
+    <string name="adblock_summary_on">已开启 · %1$d 条规则</string>
+    <string name="adblock_summary_off">已关闭 · %1$d 条规则可用</string>
+
+    <!-- ============================================================ 标签页 / 输入框 / 崩溃日志 -->
+    <string name="common_ok">确定</string>
+    <string name="common_cancel">取消</string>
+    <string name="tabs_close_all">全部关闭</string>
+    <string name="tabs_close_one">关闭这个标签页</string>
+    <string name="tabs_start_page">Mica 起始页</string>
+    <string name="crash_section_latest">最近一次崩溃</string>
+    <string name="crash_note_single">只记录 Java 层未捕获异常，日志留在本机，不会自动上传。</string>
+    <string name="crash_note_many">本机共 %1$d 份日志，只保留最近 5 份；日志不会自动上传。</string>
+    <string name="crash_empty_title">没有崩溃记录</string>
+    <string name="crash_empty_sub">应用运行正常。如果遇到闪退，重新打开这里就能看到堆栈。</string>
+    <string name="crash_copy_all">复制全部</string>
+    <string name="crash_copied">崩溃日志已复制</string>
+    <string name="crash_clear">清空日志</string>
+    <string name="crash_cleared">已清空崩溃日志</string>
 
 </resources>
