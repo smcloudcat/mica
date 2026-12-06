@@ -281,7 +281,7 @@ update/   多源检查更新
 
 **收尾（2026-12-06）**
 
-- 新增 `web/PageCallbacks`（300 行）：`BrowserHost` 的 16 个回调全部搬出 Activity，只通过 `PageCallbacks.Host` 往回要 11 个视图动作（`theme/current/chrome/tabManager/overlayHost/toast/openUrl/openUrlInNewTab/openExternal/setHomeVisible/showErrorPage/hideErrorPage`）。
+- 新增 `web/PageCallbacks`（300 行）：`BrowserHost` 的 16 个回调全部搬出 Activity，只通过 `PageCallbacks.Host` 往回要 12 个视图动作（`theme/current/chrome/tabManager/overlayHost/toast/openUrl/openUrlInNewTab/openExternal/setHomeVisible/showErrorPage/hideErrorPage`）。
 - 两处带 Activity 状态的活一并收进该类：**文件选择器**（`fileCallback` 挂起 + `onActivityResult` 回收，Activity 只剩一行转交）、**全屏视频覆盖层**（懒建的 `FrameLayout`，第一次全屏才创建，不用时连视图都不存在）。
 - 顺手删掉 `BrowserHost.onNewWindow`（`BrowserFactory` 从未调用过的死接口）、`MainActivity` 里 35 个失效 import、`fullscreenHost` 字段。
 - 长按菜单的类型映射抽成纯函数 `web/LongPressMenu`，补 `LongPressMenuTest` 6 例（文案与动作一一对应、动作标识不重复、非链接/图片返回 null）。
