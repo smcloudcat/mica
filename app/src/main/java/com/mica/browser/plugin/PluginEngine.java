@@ -1,5 +1,6 @@
 package com.mica.browser.plugin;
 
+import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.util.Log;
 import android.webkit.WebView;
@@ -47,7 +48,8 @@ public final class PluginEngine {
             for (Plugin p : PluginStore.list(c)) {
                 if (p.enabled && p.manifest.matches(url)) n++;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.d("plugin", "统计匹配插件数失败", e);
         }
         return n;
     }

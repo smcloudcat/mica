@@ -2,7 +2,9 @@ package com.mica.browser;
 
 import android.app.Application;
 
+import com.mica.browser.app.App;
 import com.mica.browser.app.CrashLog;
+import com.mica.browser.app.Logs;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.update.UpdateScheduler;
 import com.mica.browser.web.AdBlocker;
@@ -13,8 +15,12 @@ public class MicaApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        App.init(this);
         Prefs.init(this);
         CrashLog.install(this);
+        // 留一条启动痕迹：排查用户问题时能确认版本、构建类型与日志级别
+        Logs.d("boot", "Mica 启动 · 详细日志=" + Logs.verbose()
+                + " · SDK=" + android.os.Build.VERSION.SDK_INT);
         // 广告规则在后台线程解析，不占启动时间
         AdBlocker.init(this);
         // 自动检查更新（24h 内只查一次，失败静默）

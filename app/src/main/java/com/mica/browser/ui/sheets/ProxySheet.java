@@ -1,5 +1,7 @@
 package com.mica.browser.ui.sheets;
 
+import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -64,7 +66,8 @@ public final class ProxySheet {
                     String s = line.trim();
                     if (!s.isEmpty() && !s.startsWith("#")) n++;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("proxy", "统计订阅节点数失败", e);
             }
             cnRuleCount = Math.max(1, n + 1);   // +1：DOMAIN-SUFFIX,cn
         }
@@ -374,7 +377,7 @@ public final class ProxySheet {
         }
         a.toast("正在切换分流模式…");
         // 控制接口要走网络，必须离开主线程
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             final boolean ok = CoreApi.setMode(mode);
             a.post(() -> {
                 a.toast(ok
@@ -383,7 +386,7 @@ public final class ProxySheet {
                 a.updateHomeStatus();
                 refresh(a, t, s);
             });
-        }, "mica-mode").start();
+        });
     }
 
     private static void importSub(MainActivity a, Theme t, Sheet old) {
@@ -507,7 +510,7 @@ public final class ProxySheet {
     private static void switchAsync(MainActivity a, Theme t, Sheet s, final String name, final ProxyEntry fallback) {
         if (name == null || name.isEmpty()) return;
         a.toast("正在切换…");
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             final boolean ok = MihomoCore.switchNode(name);
             a.post(() -> {
                 if (ok) {
@@ -520,7 +523,7 @@ public final class ProxySheet {
                     a.toast("切换失败，请重新选择节点");
                 }
             });
-        }, "mica-switch").start();
+        });
     }
 
     private static void refresh(MainActivity a, Theme t, Sheet old) {
@@ -566,7 +569,7 @@ public final class ProxySheet {
                 return;
             }
             // 内核刚起来时默认可能停在具体节点上，这里显式切到自动分组（网络调用放到子线程）
-            new Thread(() -> {
+            AppExecutors.run(() -> {
                 MihomoCore.switchNode(MihomoCore.GROUP_AUTO);
                 ProxyEntry display = autoEntry();
                 a.post(() -> ProxyManager.applyLocalActive(a, MihomoCore.port(), display, seed.id(), (ok2, msg2) -> {
@@ -575,7 +578,7 @@ public final class ProxySheet {
                     a.applyWebSettings();
                     a.postDelayed(a::openProxy, 320);
                 }));
-            }, "mica-auto").start();
+            });
         });
     }
 

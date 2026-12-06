@@ -1,5 +1,6 @@
 package com.mica.browser.web;
 
+import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.webkit.WebView;
 
@@ -122,7 +123,8 @@ public final class ReadMode {
                 + "return '1';})();";
         try {
             w.evaluateJavascript(js, null);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("read", "同步阅读模式字号/配色失败，页面显示可能未更新", e);
         }
     }
 

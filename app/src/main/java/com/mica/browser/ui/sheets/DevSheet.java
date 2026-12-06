@@ -1,5 +1,7 @@
 package com.mica.browser.ui.sheets;
 
+import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.view.Gravity;
@@ -204,7 +206,8 @@ public final class DevSheet {
             if (text.length() >= 2 && text.startsWith("\"") && text.endsWith("\"")) {
                 try {
                     text = new org.json.JSONArray("[" + text + "]").getString(0);
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    Logs.d("dev", "反转义 JS 返回值失败", e);
                 }
             }
             DevLog.addRaw("result", "‹ " + oneLine(text), null);
@@ -414,7 +417,8 @@ public final class DevSheet {
                 android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
                 cm.removeAllCookies(null);
                 cm.flush();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.w("dev", "清除 Cookie 失败", e);
             }
             a.toast("已清除全部 Cookie");
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -462,15 +466,31 @@ public final class DevSheet {
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         dbgRow2.addView(gapPill(pill("制造一次崩溃", 0xFFFFFFFF, t.accent, v -> {
             a.toast("3 秒后在后台线程崩溃，用于验证崩溃日志");
-            new Thread(() -> {
+            // 故意崩溃的自测：独立线程，避免污染 IO 池的未捕获异常处理
+            AppExecutors.daemon("crash-test", () -> {
                 try {
                     Thread.sleep(3000);
-                } catch (InterruptedException ignored) {
+                } catch (InterruptedException e) {
+                    // 忽略：自测线程被中断说明有意取消，直接返回即可
+                    Thread.currentThread().interrupt();
+                    return;
                 }
                 throw new RuntimeException("Mica 自测崩溃：验证崩溃日志落盘");
-            }, "mica-crash-test").start();
+            });
         })));
         content.addView(dbgRow2);
+
+        // release 版默认只记 WARN 以上；出问题要复现时临时打开详细日志
+        boolean verbose = Prefs.verboseLog(a);
+        LinearLayout dbgRow3 = btnRow();
+        dbgRow3.addView(pill(verbose ? "详细日志：开" : "详细日志：关",
+                verbose ? 0xFFFFFFFF : (t.dark ? 0x1AFFFFFF : 0x0F000000),
+                verbose ? t.accent : t.textPrimary, v -> {
+                    Prefs.setVerboseLog(a, !verbose);
+                    a.toast(!verbose ? "已开启详细日志（logcat tag: Mica/*）" : "已关闭详细日志");
+                    build();
+                }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        content.addView(dbgRow3);
 
         if (source != null) sourceCard();
     }
@@ -542,7 +562,8 @@ public final class DevSheet {
         if (result.length() >= 2 && result.startsWith("\"") && result.endsWith("\"")) {
             try {
                 return new org.json.JSONArray("[" + result + "]").getString(0);
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("dev", "decode 反转义失败", e);
             }
         }
         return result;
@@ -602,7 +623,8 @@ public final class DevSheet {
                         androidx.webkit.WebViewCompat.getCurrentWebViewPackage(w0.getContext());
                 if (pi != null) pkg = pi.packageName + " " + pi.versionName;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.d("dev", "读取 WebView 内核版本失败", e);
         }
         android.util.DisplayMetrics dm = a.getResources().getDisplayMetrics();
         env.setText("屏幕     " + dm.widthPixels + " × " + dm.heightPixels
@@ -640,12 +662,14 @@ public final class DevSheet {
             if (text.length() >= 2 && text.startsWith("\"") && text.endsWith("\"")) {
                 try {
                     text = new org.json.JSONArray("[" + text + "]").getString(0);
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    Logs.d("dev", "反转义 JS 返回值失败", e);
                 }
             }
             try {
                 info = new JSONObject(text);
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("dev", "解析页面信息 JSON 失败", e);
                 info = new JSONObject();
             }
             if (TAB_ENV.equals(tab)) build();

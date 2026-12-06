@@ -1,5 +1,7 @@
 package com.mica.browser.devtools;
 
+import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -44,7 +46,7 @@ public final class NetProbe {
         if (rec.probing) return;
         rec.probing = true;
         final Context app = ctx == null ? null : ctx.getApplicationContext();
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             try {
                 probe(app, rec);
             } catch (Throwable e) {
@@ -55,7 +57,7 @@ public final class NetProbe {
                 rec.probed = true;
             }
             MAIN.post(() -> cb.onDone(rec));
-        }, "mica-netprobe").start();
+        });
     }
 
     private static void probe(Context ctx, NetRecord rec) throws Exception {
@@ -95,7 +97,8 @@ public final class NetProbe {
                     if (cookie != null && !cookie.isEmpty()) {
                         conn.setRequestProperty("Cookie", cookie);
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    Logs.d("netprobe", "读取 Cookie 失败", e);
                 }
             }
 
@@ -126,7 +129,8 @@ public final class NetProbe {
                 if (slash > 0) {
                     try {
                         len = Long.parseLong(range.substring(slash + 1).trim());
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        Logs.d("netprobe", "解析 Content-Range 长度失败", e);
                     }
                 }
             }
@@ -150,7 +154,8 @@ public final class NetProbe {
             } finally {
                 try {
                     in.close();
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    Logs.d("netprobe", "关闭探测输入流失败", e);
                 }
             }
             byte[] body = bos.toByteArray();
@@ -171,7 +176,8 @@ public final class NetProbe {
         } finally {
             try {
                 conn.disconnect();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("netprobe", "断开探测连接失败", e);
             }
         }
     }

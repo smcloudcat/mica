@@ -1,5 +1,6 @@
 package com.mica.browser.ui.sheets;
 
+import com.mica.browser.app.Logs;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -322,7 +323,9 @@ public final class SettingsSheet {
             if (a.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                     == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
             a.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x91);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 忽略：API 33 以下没有该权限常量，请求必然失败
+            Logs.d("perm", "请求通知权限失败", e);
         }
     }
 

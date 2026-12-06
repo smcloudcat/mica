@@ -1,5 +1,6 @@
 package com.mica.browser.web;
 
+import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.webkit.WebView;
@@ -94,7 +95,8 @@ public final class NightMode {
                 WebSettingsCompat.setForceDark(w.getSettings(),
                         nativeOk ? WebSettingsCompat.FORCE_DARK_ON : WebSettingsCompat.FORCE_DARK_OFF);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("night", "设置 WebView 原生深色失败，退回 CSS 反色", e);
         }
 
         // 2) 反色兜底（算法暗化已生效时不再叠加，否则会被反两次）
@@ -117,11 +119,13 @@ public final class NightMode {
                 w.evaluateJavascript(CSS_JS, null);
                 return;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("night", "document-start 注入夜间样式失败，改为加载后注入", e);
         }
         try {
             w.evaluateJavascript(CSS_JS, null);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("night", "立即注入夜间样式失败，本页可能未变暗", e);
         }
     }
 
@@ -130,7 +134,8 @@ public final class NightMode {
         if (h != null) {
             try {
                 h.remove();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("night", "移除 document-start 句柄失败", e);
             }
         }
         try {
@@ -139,7 +144,8 @@ public final class NightMode {
                     "(function(){var e=document.getElementById('__mica_night_css');" +
                             "if(e)e.parentNode.removeChild(e);" +
                             "window.__mica_night=0;})();", null);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("night", "移除夜间样式失败，关闭后页面可能仍是暗的", e);
         }
     }
 

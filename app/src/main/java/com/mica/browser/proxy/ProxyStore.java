@@ -1,5 +1,6 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.util.Log;
 
@@ -98,7 +99,8 @@ public final class ProxyStore {
             root.put("subs", sa);
             root.put("entries", ea);
             root.put("selected", selectedId == null ? "" : selectedId);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.e("proxy", "保存节点配置失败，用户新增的订阅可能丢失", e);
         }
         save(c, root);
     }
@@ -111,7 +113,8 @@ public final class ProxyStore {
         JSONObject o = load(c);
         try {
             o.put("selected", id == null ? "" : id);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.w("proxy", "写入当前节点失败", e);
         }
         save(c, o);
     }

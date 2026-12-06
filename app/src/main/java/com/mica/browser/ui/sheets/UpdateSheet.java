@@ -1,5 +1,6 @@
 package com.mica.browser.ui.sheets;
 
+import com.mica.browser.app.Logs;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -236,7 +237,8 @@ public final class UpdateSheet {
         try {
             ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("mica", text));
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("ui", "复制到剪贴板失败", e);
         }
     }
 }

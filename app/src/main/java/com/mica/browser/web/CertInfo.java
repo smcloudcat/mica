@@ -1,5 +1,6 @@
 package com.mica.browser.web;
 
+import com.mica.browser.app.Logs;
 import android.net.Uri;
 
 import java.net.InetSocketAddress;
@@ -93,8 +94,9 @@ public final class CertInfo {
                 SSLParameters p = socket.getSSLParameters();
                 p.setServerNames(Collections.singletonList(new SNIHostName(host)));
                 socket.setSSLParameters(p);
-            } catch (Throwable ignored) {
-                // SNI 只接受域名，IP 直连时跳过
+            } catch (Throwable e) {
+                // 忽略：SNI 只接受域名，IP 直连时跳过
+                Logs.d("cert", "设置 SNI 失败（IP 直连属正常）", e);
             }
             socket.startHandshake();
             SSLSession session = socket.getSession();
@@ -112,7 +114,9 @@ public final class CertInfo {
         } finally {
             try {
                 if (socket != null) socket.close();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 忽略：部分站点不支持 SNI 扩展，退回默认握手
+                Logs.d("cert", "设置 SNI 失败", e);
             }
         }
         return r;
@@ -127,11 +131,13 @@ public final class CertInfo {
             n.notBefore = f.format(c.getNotBefore());
             n.notAfter = f.format(c.getNotAfter());
             n.expired = c.getNotAfter().getTime() < System.currentTimeMillis();
-        } catch (Throwable ignored) {
-        }
+            } catch (Throwable e) {
+                Logs.d("cert", "关闭探测 socket 失败", e);
+            }
         try {
             n.serial = c.getSerialNumber().toString(16).toUpperCase(Locale.ROOT);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.d("cert", "格式化证书有效期失败", e);
         }
         n.sigAlg = c.getSigAlgName() == null ? "" : c.getSigAlgName();
         n.keyAlg = keyLabel(c);

@@ -37,8 +37,9 @@ public final class CrashLog {
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             try {
                 write(app, thread, error);
-            } catch (Throwable ignored) {
-                // 崩溃处理里再抛异常就会丢掉原始堆栈，这里必须兜住
+            } catch (Throwable e) {
+                // 崩溃处理里再抛异常就会丢掉原始堆栈，这里必须兜住；也不能走 Logs（会碰 Looper）
+                android.util.Log.e("MicaCrash", "写入崩溃日志失败", e);
             }
             // 交回系统默认处理（弹系统崩溃对话框 / 结束进程）
             if (prev != null) prev.uncaughtException(thread, error);
@@ -79,8 +80,10 @@ public final class CrashLog {
 
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
             out.write(sb.toString().getBytes("UTF-8"));
-        } catch (Exception ignored) {
-        }
+            } catch (Throwable e) {
+                // 这里不能再抛：崩溃处理器自身失败会导致进程二次崩溃
+                android.util.Log.e("MicaCrash", "写入崩溃日志失败", e);
+            }
         prune(c);
     }
 

@@ -1,5 +1,6 @@
 package com.mica.browser.dns;
 
+import com.mica.browser.app.Logs;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -118,7 +119,9 @@ public class DohClient {
                     if (s != null && !out.contains(s)) out.add(s);
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 可降级：拿不到系统 DNS 结果就用传入的候选 IP
+            Logs.w("doh", "解析 DoH 域名的候选 IP 失败", e);
         }
         return out;
     }
@@ -273,11 +276,13 @@ public class DohClient {
     public synchronized void closeQuietly() {
         try {
             if (sslSocket != null) sslSocket.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.d("doh", "关闭 sslSocket 失败", e);
         }
         try {
             if (rawSocket != null) rawSocket.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.d("doh", "关闭 rawSocket 失败", e);
         }
         sslSocket = null;
         rawSocket = null;

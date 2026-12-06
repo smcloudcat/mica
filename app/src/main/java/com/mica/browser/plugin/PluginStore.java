@@ -1,5 +1,6 @@
 package com.mica.browser.plugin;
 
+import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.util.Log;
@@ -150,7 +151,8 @@ public final class PluginStore {
         } finally {
             try {
                 in.close();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("plugin", "关闭插件包输入流失败", e);
             }
             deleteDir(tmp);
         }
@@ -214,7 +216,8 @@ public final class PluginStore {
                         PluginManifest m = PluginManifest.parse(readText(mf));
                         m.id = "builtin-" + id;
                         writeText(mf, m.toJson());
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        Logs.w("plugin", "重写内置插件清单失败", e);
                     }
                 }
             }

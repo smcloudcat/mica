@@ -6,6 +6,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import com.mica.browser.app.AppExecutors;
+import com.mica.browser.app.Logs;
 import com.mica.browser.data.Prefs;
 
 import java.io.File;
@@ -189,11 +191,11 @@ public final class MihomoCore {
         appCtx = ctx.getApplicationContext();
         lastEntry = selected;
         lastPeers = peers;
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             String err = boot();
             final String e = err;
             MAIN.post(() -> cb.onDone(e.isEmpty(), e.isEmpty() ? ("内核已就绪 · 端口 " + port) : e));
-        }, "mihomo-start").start();
+        });
     }
 
     /** 真正拉起内核并等到端口就绪，返回错误描述（空串=成功）。 */
@@ -245,7 +247,7 @@ public final class MihomoCore {
         appendLog("内核异常退出，第 " + attempt + " 次自动重启（" + delay + "ms 后）\n");
         Watcher w = watcher;
         if (w != null) MAIN.post(() -> w.onRestarting(attempt, delay));
-        MAIN.postDelayed(() -> new Thread(() -> {
+        MAIN.postDelayed(() -> AppExecutors.run(() -> {
             String err = boot();
             if (err.isEmpty()) {
                 appendLog("内核已自动恢复 · 端口 " + port + "\n");
@@ -257,7 +259,7 @@ public final class MihomoCore {
             } else {
                 giveUp(err);
             }
-        }, "mihomo-restart").start(), delay);
+        }), delay);
     }
 
     private static void giveUp(String reason) {
@@ -291,15 +293,16 @@ public final class MihomoCore {
             try {
                 final Process fp = p;
                 fp.destroy();
-                Thread t = new Thread(() -> {
+                // 独立线程等待退出后强杀：不能进 IO 池，池满时会延迟强杀导致内核僵尸残留
+                AppExecutors.daemon("mihomo-stop", () -> {
                     try {
                         if (!fp.waitFor(1200, TimeUnit.MILLISECONDS)) fp.destroyForcibly();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        // 忽略：进程可能已自己退出，waitFor 抛异常说明目标已不存在
                     }
-                }, "mihomo-stop");
-                t.setDaemon(true);
-                t.start();
-            } catch (Throwable ignored) {
+                });
+            } catch (Throwable e) {
+                Logs.w("mihomo", "结束内核进程失败", e);
             }
         }
         Thread r = reader;
@@ -649,7 +652,9 @@ public final class MihomoCore {
                 ss.setReuseAddress(false);
                 ss.bind(new InetSocketAddress("127.0.0.1", p));
                 return p;
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 忽略：端口被占用说明要换下一个，属探测流程本身
+                Logs.d("mihomo", "端口 " + p + " 不可用", e);
             }
         }
         return BASE_PORT;
@@ -668,21 +673,22 @@ public final class MihomoCore {
         final Process proc = pb.start();
         process = proc;
         // 看门狗：进程非预期退出时自动重启；外部主动 stop() 时 generation 变化，不再介入
-        Thread dog = new Thread(() -> {
+        // 生命周期等于内核进程本身（阻塞在 waitFor），必须独占线程而不是占池位
+        AppExecutors.daemon("mihomo-watchdog", () -> {
             int code = -1;
             try {
                 code = proc.waitFor();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 忽略：waitFor 被中断时拿不到退出码，下面按「非预期退出」处理
+                Logs.w("mihomo", "等待内核退出被中断", e);
             }
             if (g != generation || userStopped || !running) return;
             running = false;
             appendLog("内核进程退出（code=" + code + "）\n");
             restartAsync(1);
-        }, "mihomo-watchdog");
-        dog.setDaemon(true);
-        dog.start();
+        });
         final InputStream in = proc.getInputStream();
-        reader = new Thread(() -> {
+        reader = AppExecutors.daemon("mihomo-log", () -> {
             byte[] buf = new byte[4096];
             try {
                 int n;
@@ -694,11 +700,10 @@ public final class MihomoCore {
                     }
                     Log.i(TAG, s.trim());
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 内核被 stop() 时管道关闭，read 必然抛 —— 属正常收尾，不记
             }
-        }, "mihomo-log");
-        reader.setDaemon(true);
-        reader.start();
+        });
     }
 
     private static boolean waitPort(int p, int timeoutMs) {
@@ -709,7 +714,9 @@ public final class MihomoCore {
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress("127.0.0.1", p), 300);
                 return true;
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 忽略：端口还没起来，waitPort 会继续轮询
+                Logs.d("mihomo", "探测端口 " + p + " 未就绪", e);
             }
             try {
                 Thread.sleep(160);

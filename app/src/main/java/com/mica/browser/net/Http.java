@@ -1,5 +1,6 @@
 package com.mica.browser.net;
 
+import com.mica.browser.app.Logs;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -33,13 +34,15 @@ public final class Http {
             } finally {
                 try {
                     in.close();
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    Logs.d("http", "关闭输入流失败", e);
                 }
             }
         } finally {
             try {
                 conn.disconnect();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("http", "断开连接失败", e);
             }
         }
     }
@@ -88,7 +91,8 @@ public final class Http {
             } finally {
                 try {
                     in.close();
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    Logs.d("http", "关闭输入流失败", e);
                 }
             }
             if (total > 0 && done != total) {
@@ -105,7 +109,8 @@ public final class Http {
         } finally {
             try {
                 conn.disconnect();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("http", "断开连接失败", e);
             }
         }
     }

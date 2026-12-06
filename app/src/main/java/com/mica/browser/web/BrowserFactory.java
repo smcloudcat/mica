@@ -1,5 +1,6 @@
 package com.mica.browser.web;
 
+import com.mica.browser.app.Logs;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -162,7 +163,8 @@ public final class BrowserFactory {
                 if (Prefs.devMode(a)) {
                     try {
                         DevLog.addNet(request);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        Logs.d("devlog", "记录网络请求失败", e);
                     }
                 }
                 if (Prefs.adblock(a) && request.isForMainFrame() == false) {

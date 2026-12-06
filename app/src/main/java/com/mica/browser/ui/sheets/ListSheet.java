@@ -1,5 +1,6 @@
 package com.mica.browser.ui.sheets;
 
+import com.mica.browser.app.Logs;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.database.Cursor;
@@ -216,7 +217,8 @@ public final class ListSheet {
                 count++;
             }
             if (c != null) c.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.d("ui", "关闭列表游标失败", e);
         }
 
         if (count == 0) {

@@ -6,6 +6,8 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
+import com.mica.browser.app.Logs;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -104,7 +106,8 @@ public class Db extends SQLiteOpenHelper {
             if (db != null) {
                 try {
                     db.endTransaction();
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    // 忽略：事务已在 finally 里回滚，endTransaction 失败不改变数据结果
                 }
             }
         }
@@ -149,7 +152,8 @@ public class Db extends SQLiteOpenHelper {
                 db.execSQL("UPDATE history SET ts=?, title=COALESCE(NULLIF(?,''),title), visits=visits+1 WHERE url=?",
                         new Object[]{System.currentTimeMillis(), title == null ? "" : title, url});
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.w("db", "记录访问历史失败：" + url, e);
         }
     }
 
@@ -168,7 +172,8 @@ public class Db extends SQLiteOpenHelper {
             }
             while (c.moveToNext()) out.add(read(c));
             c.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.w("db", "查询历史失败", e);
         }
         return out;
     }
@@ -176,14 +181,16 @@ public class Db extends SQLiteOpenHelper {
     public void deleteHistory(String url) {
         try {
             getWritableDatabase().delete("history", "url=?", new String[]{url});
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.w("db", "删除历史失败：" + url, e);
         }
     }
 
     public void clearHistory() {
         try {
             getWritableDatabase().delete("history", null, null);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.w("db", "清空历史失败", e);
         }
     }
 
@@ -195,14 +202,16 @@ public class Db extends SQLiteOpenHelper {
             v.put("title", title == null ? "" : title);
             v.put("ts", System.currentTimeMillis());
             getWritableDatabase().insertWithOnConflict("bookmarks", null, v, SQLiteDatabase.CONFLICT_REPLACE);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.e("db", "添加书签失败（用户看到收藏成功但未落库）：" + url, e);
         }
     }
 
     public void removeBookmark(String url) {
         try {
             getWritableDatabase().delete("bookmarks", "url=?", new String[]{url});
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.w("db", "取消书签失败：" + url, e);
         }
     }
 
@@ -228,7 +237,8 @@ public class Db extends SQLiteOpenHelper {
             }
             while (c.moveToNext()) out.add(read(c));
             c.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.w("db", "查询书签失败", e);
         }
         return out;
     }

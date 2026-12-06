@@ -113,7 +113,6 @@ public final class Prefs {
 
     public static boolean gestureHide(Context c) { return getBool(c, "hide_bars", true); }
     public static void setGestureHide(Context c, boolean v) { setBool(c, "hide_bars", v); }
-
     /** 阅读模式正文字号百分比（80-200，100 对应 18px）。 */
     public static int readFont(Context c) { return getInt(c, "read_font", 110); }
     public static void setReadFont(Context c, int v) { setInt(c, "read_font", v); }
@@ -137,4 +136,8 @@ public final class Prefs {
     /** 分流模式：rule（国内直连）/ global（全局代理）。 */
     public static String routeMode(Context c) { return getStr(c, "proxy_route", "rule"); }
     public static void setRouteMode(Context c, String v) { setStr(c, "proxy_route", v); }
+
+    /** 详细日志：debug 构建恒开，release 下由开发者面板手动打开（排查用，会多写 logcat）。 */
+    public static boolean verboseLog(Context c) { return getBool(c, "verbose_log", false); }
+    public static void setVerboseLog(Context c, boolean v) { setBool(c, "verbose_log", v); }
 }

@@ -1,5 +1,7 @@
 package com.mica.browser.update;
 
+import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
@@ -93,7 +95,7 @@ public final class UpdateChecker {
     public static void check(Context context, Callback cb) {
         final Context app = context.getApplicationContext();
         final String current = currentVersion(app);
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             Result best = null;
             StringBuilder tried = new StringBuilder();
             for (String src : SOURCES) {
@@ -119,7 +121,7 @@ public final class UpdateChecker {
             }
             final Result out = best;
             MAIN.post(() -> cb.onResult(out));
-        }, "mica-update").start();
+        });
     }
 
     // ---------------------------------------------------------------- 单个源
@@ -195,7 +197,8 @@ public final class UpdateChecker {
         } finally {
             try {
                 conn.disconnect();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("update", "断开查询连接失败", e);
             }
         }
     }
@@ -216,7 +219,8 @@ public final class UpdateChecker {
         } finally {
             try {
                 in.close();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.d("update", "关闭查询输入流失败", e);
             }
         }
     }

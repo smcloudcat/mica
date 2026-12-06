@@ -35,7 +35,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.mica.browser.app.AppExecutors;
 import com.mica.browser.app.IntentRouter;
+import com.mica.browser.app.Logs;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.browser.Navigator;
 import com.mica.browser.browser.TabManager;
@@ -555,7 +557,8 @@ public class MainActivity extends Activity
                     if (name != null) return name;
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.d("intent", "读取分享来源应用名失败", e);
         }
         String path = uri.getLastPathSegment();
         return path == null ? "script.user.js" : path;
@@ -564,7 +567,7 @@ public class MainActivity extends Activity
     private void installPlugin(final Uri uri) {
         toast("正在安装插件…");
         final String displayName = displayNameOf(uri);
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             PluginStore.Result r = null;
             try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in != null) {
@@ -580,6 +583,7 @@ public class MainActivity extends Activity
                     }
                 }
             } catch (Throwable t) {
+                Logs.w("plugin", "读取插件包失败：" + displayName, t);
                 r = null;
             }
             final PluginStore.Result res = r;
@@ -594,7 +598,7 @@ public class MainActivity extends Activity
                     openPlugins();
                 }
             });
-        }, "mica-plugin-install").start();
+        });
     }
 
     public void openBookmarks() {
@@ -970,7 +974,9 @@ public class MainActivity extends Activity
                     == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
             Prefs.setBool(this, "notif_asked", true);
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x92);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 忽略：API 33 以下没有该权限常量，请求必然失败
+            Logs.d("perm", "请求通知权限失败", e);
         }
     }
 

@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
+import com.mica.browser.app.AppExecutors;
 import com.mica.browser.data.Prefs;
 
 import java.util.ArrayList;
@@ -49,11 +50,8 @@ public final class ProxyBrain {
     private static final int PROBE_TIMEOUT = 2600;
     private static final int FAIL_LIMIT = 2;
 
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(6, r -> {
-        Thread t = new Thread(r, "mica-speed");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService POOL =
+            Executors.newFixedThreadPool(6, AppExecutors.factory("speed"));
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     /** 最近一次测速结果：key = ProxyEntry.id()。 */
@@ -114,7 +112,9 @@ public final class ProxyBrain {
             }
             try {
                 latch.await(25, TimeUnit.SECONDS);
-            } catch (InterruptedException ignored) {
+            } catch (InterruptedException e) {
+                // 忽略：测速被取消（切换节点/退出）时提前结束，结果按已完成的算
+                Thread.currentThread().interrupt();
             }
             ProxyEntry best = fastestOf(targets);
             final int okCount = ok.get();
@@ -270,7 +270,9 @@ public final class ProxyBrain {
         }
         try {
             latch.await(20, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
+        } catch (InterruptedException e) {
+            // 忽略：同上，批量测速被取消
+            Thread.currentThread().interrupt();
         }
         ProxyEntry best = fastestOf(targets);
         if (best == null) {

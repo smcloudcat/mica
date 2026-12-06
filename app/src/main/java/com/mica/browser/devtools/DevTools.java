@@ -4,6 +4,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebView;
 
+import com.mica.browser.app.Logs;
+
 import org.json.JSONObject;
 
 /**
@@ -112,7 +114,8 @@ public final class DevTools {
                 w.evaluateJavascript(HOOK, null);
                 return;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("devtools", "注册 document-start 脚本失败，改为加载后注入", e);
         }
         w.evaluateJavascript(HOOK, null);
     }
@@ -253,7 +256,8 @@ public final class DevTools {
         noCacheWeb = w;
         try {
             w.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("devtools", "设置无缓存模式失败", e);
         }
         w.reload();
     }
@@ -263,7 +267,8 @@ public final class DevTools {
         noCacheWeb = null;
         try {
             w.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_DEFAULT);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("devtools", "恢复默认缓存模式失败", e);
         }
     }
 
@@ -281,7 +286,8 @@ public final class DevTools {
             cm.removeAllCookies(null);
             cm.flush();
             android.webkit.WebStorage.getInstance().deleteAllData();
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.e("devtools", "清除 Cookie / WebStorage 失败", e);
         }
     }
 
@@ -290,7 +296,8 @@ public final class DevTools {
         if (w == null) return;
         try {
             w.clearCache(true);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("devtools", "清除 HTTP 缓存失败", e);
         }
     }
 
@@ -325,7 +332,8 @@ public final class DevTools {
         if (text.length() >= 2 && text.startsWith("\"") && text.endsWith("\"")) {
             try {
                 text = new org.json.JSONArray("[" + text + "]").getString(0);
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 忽略：仅用于反转义 evaluateJavascript 的 JSON 包装，失败时保留原文
             }
         }
         return text;

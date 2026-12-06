@@ -1,5 +1,6 @@
 package com.mica.browser.web;
 
+import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.webkit.WebView;
 
@@ -255,11 +256,13 @@ public final class AdBlocker {
                         w, HIDE_JS, java.util.Collections.singleton("*"));
                 return;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("adblock", "document-start 注入隐藏规则失败，改为加载后注入", e);
         }
         try {
             w.evaluateJavascript(HIDE_JS, null);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("adblock", "注入元素隐藏规则失败，本页可能残留广告", e);
         }
     }
 

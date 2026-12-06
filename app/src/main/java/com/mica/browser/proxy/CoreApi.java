@@ -1,5 +1,6 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.app.Logs;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -140,7 +141,8 @@ public final class CoreApi {
             if (sp > 0 && head.length() >= sp + 4) {
                 try {
                     code = Integer.parseInt(head.substring(sp + 1, sp + 4).trim());
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    Logs.d("coreapi", "解析控制接口状态码失败", e);
                 }
             }
             int split = indexOf(raw, "\r\n\r\n".getBytes("UTF-8"));

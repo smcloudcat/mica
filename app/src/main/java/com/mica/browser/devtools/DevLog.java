@@ -1,5 +1,6 @@
 package com.mica.browser.devtools;
 
+import com.mica.browser.app.Logs;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebResourceRequest;
@@ -73,7 +74,9 @@ public final class DevLog {
         String url = null;
         try {
             url = w == null ? null : w.getUrl();
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 忽略：WebView 可能已销毁，拿不到 URL 就记空
+            Logs.d("devlog", "读取页面 URL 失败", e);
         }
         addRaw(level == null ? "log" : level, text, url);
     }
@@ -100,7 +103,9 @@ public final class DevLog {
                     r.requestHeaders.put(e.getKey(), e.getValue());
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 忽略：请求头拿不到时该记录仍可展示 URL 与状态码
+            Logs.d("devlog", "读取请求头失败", e);
         }
         synchronized (nets) {
             nets.add(r);
@@ -157,7 +162,8 @@ public final class DevLog {
                 String p = o.optString("n", "");
                 if (!p.isEmpty()) target.protocol = p;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("devlog", "回填 PerformanceResourceTiming 失败", e);
         }
         notifyChange();
     }

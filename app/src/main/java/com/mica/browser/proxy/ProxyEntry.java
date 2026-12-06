@@ -1,5 +1,6 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.app.Logs;
 import org.json.JSONObject;
 
 import java.util.LinkedHashMap;
@@ -76,7 +77,9 @@ public class ProxyEntry {
             o.put("tls", tls);
             o.put("sni", sni);
             o.put("subName", subName);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            // 忽略：字段都是基本类型，put 不会真的失败；失败也还有空对象兜底
+            Logs.d("proxy", "序列化节点失败", e);
         }
         return o;
     }

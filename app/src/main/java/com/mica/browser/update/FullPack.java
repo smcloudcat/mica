@@ -1,5 +1,7 @@
 package com.mica.browser.update;
 
+import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -97,7 +99,8 @@ public final class FullPack {
             MAIN.post(() -> cb.onDone(true, "已使用上次下载的安装包", cached));
             return;
         }
-        new Thread(() -> {
+        // 大文件下载走 bulk：几十秒起步，进 IO 池会让期间所有网页资源加载排队
+        AppExecutors.runBulk(() -> {
             String err = "";
             final long[] lastTick = {0L};
             try {
@@ -135,7 +138,7 @@ public final class FullPack {
                 final File out = ok ? dst : null;
                 MAIN.post(() -> cb.onDone(ok, m, out));
             }
-        }, "mica-full-pack").start();
+        });
     }
 
     // ---------------------------------------------------------------- 安装
@@ -161,7 +164,8 @@ public final class FullPack {
         } catch (Throwable e) {
             try {
                 a.startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS));
-            } catch (Throwable ignored) {
+            } catch (Throwable e2) {
+                Logs.w("fullpack", "打开安装来源安全设置页失败，改用提示文案", e2);
                 Toast.makeText(a, "请到系统设置里允许本应用安装应用", Toast.LENGTH_LONG).show();
             }
         }

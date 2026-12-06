@@ -1,5 +1,7 @@
 package com.mica.browser.ui.sheets;
 
+import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
@@ -115,14 +117,14 @@ public final class CertSheet {
 
     private void load() {
         final String target = url;
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             CertInfo.Result r = CertInfo.fetch(target);
             a.runOnUiThread(() -> {
                 cached = r;
                 cachedUrl = target;
                 if (sheet.isShown()) build();
             });
-        }, "mica-cert").start();
+        });
     }
 
     // ---------------------------------------------------------------- 组件
@@ -134,7 +136,8 @@ public final class CertSheet {
         try {
             android.net.Uri u = android.net.Uri.parse(url);
             if (u.getHost() != null) host = u.getHost();
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.d("cert", "解析 URL 主机名失败", e);
         }
         TextView name = Ui.boldText(a, host, 13.5f, t.textPrimary);
         col.addView(name);

@@ -1,5 +1,7 @@
 package com.mica.browser.dns;
 
+import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -97,7 +99,7 @@ public class DnsVpnService extends VpnService {
 
         final String doh = doh0;
         // 初始化可能涉及网络，放到后台线程，避免阻塞主线程
-        new Thread(() -> {
+        AppExecutors.run(() -> {
             if ("doh".equals(mode) && doh != null && !doh.isEmpty()) {
                 try {
                     // 传入上游 IP 作为候选，避免依赖域名解析（VPN 起来后解析会递归）
@@ -112,7 +114,7 @@ public class DnsVpnService extends VpnService {
                 }
             }
             startProxy();
-        }, "mica-dns-init").start();
+        });
         return START_STICKY;
     }
 
@@ -147,7 +149,8 @@ public class DnsVpnService extends VpnService {
             // 某些 ROM 上 foregroundServiceType 校验严格，退回普通前台通知，避免崩溃
             try {
                 startForeground(NOTIFICATION_ID, n);
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Logs.w("dns", "带 FGS 类型的前台通知失败，已退回普通通知", e);
             }
         }
     }
@@ -193,7 +196,8 @@ public class DnsVpnService extends VpnService {
         }
         running = true;
         pool = Executors.newFixedThreadPool(6);
-        worker = new Thread(this::loop, "mica-dns-loop");
+        // 收包循环不会自己结束（stop() 才让 running=false），必须独占线程而不是进池
+        worker = AppExecutors.daemonThread("dns-loop", this::loop);
         worker.start();
         DnsState.addLog("DNS 代理已启动 · " + ("doh".equals(mode) ? "DoH" : "UDP " + upstreamIp));
     }
@@ -218,7 +222,10 @@ public class DnsVpnService extends VpnService {
                 if (!running) break;
                 try {
                     Thread.sleep(30);
-                } catch (InterruptedException ignored) {
+                } catch (InterruptedException e) {
+                    // 忽略：关闭过程中被唤醒，循环头部会检查 running 退出
+                    Thread.currentThread().interrupt();
+                    break;
                 }
             }
         }
@@ -258,7 +265,8 @@ public class DnsVpnService extends VpnService {
             synchronized (this) {
                 if (tunOut != null) tunOut.write(reply);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.w("dns", "回写 DNS 响应失败，本次查询无结果", e);
         }
     }
 
@@ -302,24 +310,30 @@ public class DnsVpnService extends VpnService {
         DnsState.running = false;
         try {
             if (worker != null) worker.interrupt();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            // 忽略：中断信号本身失败不影响后续 close 收尾
+            Logs.d("dns", "interrupt worker 失败", e);
         }
         if (pool != null) pool.shutdownNow();
         try {
             if (tunIn != null) tunIn.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.d("dns", "关闭 tunIn 失败", e);
         }
         try {
             if (tunOut != null) tunOut.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.d("dns", "关闭 tunOut 失败", e);
         }
         try {
             if (tun != null) tun.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.d("dns", "关闭 tun 失败", e);
         }
         try {
             if (udpSocket != null) udpSocket.close();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Logs.d("dns", "关闭 udpSocket 失败", e);
         }
         if (dohClient != null) dohClient.closeQuietly();
         tun = null;

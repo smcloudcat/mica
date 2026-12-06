@@ -1,5 +1,6 @@
 package com.mica.browser.update;
 
+import com.mica.browser.app.Logs;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -125,7 +126,8 @@ public final class UpdateScheduler {
             NotificationManager nm =
                     (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(NOTIFY_ID);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Logs.d("update", "取消更新通知失败", e);
         }
     }
 
