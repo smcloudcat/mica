@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo;
 import android.os.Build;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.text.SimpleDateFormat;
@@ -140,6 +141,35 @@ public final class CrashLog {
             }
         } catch (Exception e) {
             return "";
+        }
+    }
+
+    /** Immutable summary from one directory scan; timestamps are milliseconds since epoch. */
+    public static final class Snapshot {
+        public final int count;
+        public final long latestTime;
+
+        private Snapshot(int count, long latestTime) {
+            this.count = count;
+            this.latestTime = latestTime;
+        }
+    }
+
+    /**
+     * Reads count and newest modification time together, without sorting or reading contents.
+     * A successful empty scan has count/latestTime 0; access failures throw IOException.
+     * Like list(), uses the cache fallback when the private log directory cannot be created.
+     */
+    public static Snapshot snapshot(Context c) throws IOException {
+        try {
+            File directory = dir(c);
+            if (!directory.isDirectory()) {
+                throw new IOException("Cannot open crash log directory: " + directory);
+            }
+            CrashLogScan result = CrashLogScan.scan(directory);
+            return new Snapshot(result.count, result.latestTime);
+        } catch (SecurityException e) {
+            throw new IOException("Cannot access crash log directory", e);
         }
     }
 

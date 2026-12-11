@@ -169,6 +169,10 @@
 
     <string name="settings_plugins">插件</string>
     <string name="settings_plugins_count">%1$d 个已安装</string>
+    <string name="settings_plugins_loading">正在读取插件数量…</string>
+    <string name="settings_plugins_error">插件数量读取失败，重新打开设置可重试</string>
+    <string name="settings_crash_loading">正在读取崩溃摘要…</string>
+    <string name="settings_crash_error">崩溃摘要读取失败，重新打开设置可重试</string>
     <string name="settings_dev">开发者模式</string>
     <string name="settings_dev_sub">菜单里出现开发者工具，并开始记录页面请求</string>
     <string name="settings_dev_on">开发者模式已开启，菜单里可进入</string>

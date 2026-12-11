@@ -53,6 +53,54 @@ public final class PluginStore {
         return out;
     }
 
+    /** Read-only summary; does not recover installs or read enabled preferences. */
+    public static synchronized int countChecked(Context c) throws java.io.IOException {
+        try {
+            File files = c.getFilesDir();
+            if (files == null)
+                throw new java.io.IOException("Plugin files directory unavailable");
+            java.nio.file.attribute.BasicFileAttributes parent = java.nio.file.Files.readAttributes(
+                    files.toPath(), java.nio.file.attribute.BasicFileAttributes.class);
+            if (!parent.isDirectory()) throw new java.io.IOException("Plugin files root is not a directory");
+            File directory = new File(files, ROOT);
+            if (java.nio.file.Files.notExists(directory.toPath())) return 0;
+            if (!java.nio.file.Files.readAttributes(directory.toPath(),
+                    java.nio.file.attribute.BasicFileAttributes.class).isDirectory())
+                throw new java.io.IOException("Plugin root is not a directory");
+            File[] entries = directory.listFiles();
+            if (entries == null) throw new java.io.IOException("Cannot enumerate plugin root");
+            int count = 0;
+            for (File entry : entries) {
+                if (!java.nio.file.Files.readAttributes(entry.toPath(),
+                        java.nio.file.attribute.BasicFileAttributes.class).isDirectory()) continue;
+                File manifest = new File(entry, "manifest.json");
+                if (java.nio.file.Files.notExists(manifest.toPath())) continue;
+                String json;
+                try {
+                    json = readManifest(manifest);
+                } catch (java.io.IOException failure) {
+                    throw failure;
+                } catch (SecurityException denied) {
+                    throw denied;
+                } catch (Exception failure) {
+                    throw new java.io.IOException("Cannot read plugin manifest", failure);
+                }
+                try {
+                    PluginManifest.parse(json);
+                    count++;
+                } catch (org.json.JSONException invalid) {
+                    // Only malformed JSON is a damaged package; actual read failures abort.
+                    Log.w(TAG, "Skipping malformed plugin " + entry.getName(), invalid);
+                } catch (Exception failure) {
+                    throw new java.io.IOException("Cannot parse plugin manifest", failure);
+                }
+            }
+            return count;
+        } catch (SecurityException denied) {
+            throw new java.io.IOException("Cannot access plugin directory", denied);
+        }
+    }
+
     public static synchronized Plugin load(Context c, File dir) {
         File mf = new File(dir, "manifest.json");
         if (!mf.exists()) return null;

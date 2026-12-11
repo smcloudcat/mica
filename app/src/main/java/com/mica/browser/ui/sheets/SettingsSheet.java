@@ -270,7 +270,6 @@ public final class SettingsSheet {
                     historySummary.setText(I18n.s(R.string.settings_history_error));
                     a.toast(I18n.s(R.string.settings_history_error));
                 }, error -> Logs.w("settings", "History result delivery rejected", error));
-        s.onDismiss(historyOwner::close);
         s.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {}
             @Override public void onViewDetachedFromWindow(View view) { historyOwner.close(); }
@@ -295,11 +294,27 @@ public final class SettingsSheet {
         LinearLayout card7 = Widgets.card(a, t);
         card7.setLayoutParams(copyOf(clp));
         body.addView(card7);
-        card7.addView(Widgets.row(a, t, Icons.PUZZLE, I18n.s(R.string.settings_plugins),
-                I18n.s(R.string.settings_plugins_count, PluginStore.list(a).size()), chevron(a, t), v -> {
+        SettingsSummaryBinding<Integer> pluginSummary = new SettingsSummaryBinding<>(a, t,
+                Icons.PUZZLE, I18n.s(R.string.settings_plugins),
+                I18n.s(R.string.settings_plugins_loading), I18n.s(R.string.settings_plugins_error),
+                chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(a::openPlugins, 130);
-                }));
+                }, s.overlayView(), () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
+                        && s.overlayView().isAttachedToWindow(), AppExecutors.single(),
+                job -> {
+                    if (!historyMain.post(job)) {
+                        throw new java.util.concurrent.RejectedExecutionException("Main looper stopped");
+                    }
+                }, filter -> {
+                    try {
+                        return PluginStore.countChecked(app);
+                    } catch (java.io.IOException error) {
+                        throw new java.io.UncheckedIOException(error);
+                    }
+                },
+                count -> I18n.s(R.string.settings_plugins_count, count));
+        card7.addView(pluginSummary.row);
         card7.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
         card7.addView(switchRow(a, t, Icons.CODE, I18n.s(R.string.settings_dev),
                 I18n.s(R.string.settings_dev_sub), Prefs.devMode(a), v -> {
@@ -371,14 +386,39 @@ public final class SettingsSheet {
                             "https://github.com/smcloudcat/mica/blob/main/LICENSE"), 130);
                 }));
         card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
-        card6.addView(Widgets.row(a, t, Icons.TERMINAL, I18n.s(R.string.settings_crash), crashSummary(a),
+        SettingsSummaryBinding<com.mica.browser.app.CrashLog.Snapshot> crashSummary =
+                new SettingsSummaryBinding<>(a, t, Icons.TERMINAL, I18n.s(R.string.settings_crash),
+                I18n.s(R.string.settings_crash_loading), I18n.s(R.string.settings_crash_error),
                 chevron(a, t), v -> {
                     s.dismiss();
                     a.postDelayed(a::openCrash, 130);
-                }));
+                }, s.overlayView(), () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
+                        && s.overlayView().isAttachedToWindow(), AppExecutors.single(),
+                job -> {
+                    if (!historyMain.post(job)) {
+                        throw new java.util.concurrent.RejectedExecutionException("Main looper stopped");
+                    }
+                }, filter -> {
+                    try {
+                        return com.mica.browser.app.CrashLog.snapshot(app);
+                    } catch (java.io.IOException error) {
+                        throw new java.io.UncheckedIOException(error);
+                    }
+                }, snapshot -> snapshot.count == 0 ? I18n.s(R.string.settings_crash_empty)
+                        : I18n.s(R.string.settings_crash_latest,
+                        new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                                .format(new java.util.Date(snapshot.latestTime))));
+        card6.addView(crashSummary.row);
+        s.onDismissing(() -> {
+            historyOwner.close();
+            pluginSummary.close();
+            crashSummary.close();
+        });
 
         s.show();
         historyOwner.refresh();
+        pluginSummary.refresh();
+        crashSummary.refresh();
     }
 
     /** Inline confirmation keeps operation and UI scoped to one Sheet. */
@@ -481,20 +521,6 @@ public final class SettingsSheet {
         iv.setRotation(90f); // 朝下的箭头转 90° 变成“进入”指示
         iv.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 18), Ui.dpi(a, 18)));
         return iv;
-    }
-
-    /** 崩溃日志入口的副标题：有记录就显示最近一次的时间。 */
-    private static String crashSummary(MainActivity a) {
-        try {
-            if (com.mica.browser.app.CrashLog.count(a) == 0)
-                return I18n.s(R.string.settings_crash_empty);
-            long ts = com.mica.browser.app.CrashLog.latestTime(a);
-            return I18n.s(R.string.settings_crash_latest,
-                    new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
-                            .format(new java.util.Date(ts)));
-        } catch (Exception e) {
-            return I18n.s(R.string.settings_crash_empty);
-        }
     }
 
     private static View switchRow(MainActivity a, Theme t, int icon, String title, String sub,

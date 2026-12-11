@@ -161,6 +161,10 @@
 
     <string name="settings_plugins">Plugins</string>
     <string name="settings_plugins_count">%1$d installed</string>
+    <string name="settings_plugins_loading">Loading plugin count…</string>
+    <string name="settings_plugins_error">Could not read plugin count. Reopen Settings to retry.</string>
+    <string name="settings_crash_loading">Loading crash summary…</string>
+    <string name="settings_crash_error">Could not read crash summary. Reopen Settings to retry.</string>
     <string name="settings_dev">Developer mode</string>
     <string name="settings_dev_sub">Adds developer tools to the menu and starts recording page requests</string>
     <string name="settings_dev_on">Developer mode on — find it in the menu</string>

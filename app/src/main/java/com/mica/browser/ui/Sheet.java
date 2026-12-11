@@ -34,6 +34,7 @@ public class Sheet {
     private boolean blur = true;
     private boolean shown;
     private Runnable onDismiss;
+    private final java.util.ArrayList<Runnable> onDismissing = new java.util.ArrayList<>();
     private View initialFocus;
     private SheetAccessibility.Lease accessibilityLease;
     private int visibilityGeneration;
@@ -229,6 +230,18 @@ public class Sheet {
         return this;
     }
 
+    /** Additive one-shot ownership release, before dismissal animation starts. */
+    public Sheet onDismissing(Runnable callback) {
+        onDismissing.add(callback);
+        return this;
+    }
+
+    private void notifyDismissing() {
+        java.util.ArrayList<Runnable> callbacks = new java.util.ArrayList<>(onDismissing);
+        onDismissing.clear();
+        for (Runnable callback : callbacks) callback.run();
+    }
+
     public boolean isShown() {
         return shown;
     }
@@ -285,6 +298,8 @@ public class Sheet {
         shown = false;
         removalPending = true;
         final int generation = visibilityGeneration;
+        notifyDismissing();
+        if (shown || generation != visibilityGeneration) return; // A release callback may reopen.
         panel.animate().cancel();
         panel.animate().translationY(panel.getHeight() + Ui.dpi(activity, 40))
                 .setDuration(120).start();
@@ -299,6 +314,7 @@ public class Sheet {
     private void removeNow(int generation) {
         if (!removalPending || shown || generation != visibilityGeneration) return;
         removalPending = false;
+        notifyDismissing();
         panel.animate().cancel();
         scrim.animate().cancel();
         ViewGroup parent = (ViewGroup) overlay.getParent();
