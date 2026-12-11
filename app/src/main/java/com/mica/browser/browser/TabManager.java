@@ -236,6 +236,7 @@ public final class TabManager {
         lifecycle.remove(tab.web);
         if (tab.web.getParent() != null) ((ViewGroup) tab.web.getParent()).removeView(tab.web);
         DevTools.release(tab.web);
+        com.mica.browser.plugin.PluginBridge.revoke(tab.web);
         tab.web.stopLoading();
         tab.web.loadUrl("about:blank");
         tab.web.destroy();

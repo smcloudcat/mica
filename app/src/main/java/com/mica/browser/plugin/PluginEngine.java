@@ -61,6 +61,9 @@ public final class PluginEngine {
             List<Plugin> all = PluginStore.list(c);
             if (all.isEmpty()) return;
             PluginBridge bridge = PluginBridge.of(w);
+            long document = bridge == null ? -1 : bridge.document(url);
+            // A late finish for a different URL must not mint capabilities for this document.
+            if (document < 0) return;
             StringBuilder css = new StringBuilder();
             StringBuilder js = new StringBuilder();
             for (Plugin p : all) {
@@ -77,7 +80,8 @@ public final class PluginEngine {
                     code = code.replace("'倍速 '", speed).replace("'Speed '", speed);
                 }
                 if (!code.isEmpty()) {
-                    String token = bridge == null ? "" : bridge.tokenFor(p.id());
+                    String token = bridge.tokenFor(p.id(), document);
+                    if (token.isEmpty()) return;
                     code = apiShim(p.manifest, token) + shim + code;
                     // 同一个文档里只跑一次，避免重复挂载
                     js.append("(function(){if(window.__mica_plg_").append(safeVar(p.id()))
@@ -99,11 +103,15 @@ public final class PluginEngine {
             }
             body.append(js);
 
+            if (bridge.document(url) != document) return;
+            // evaluateJavascript is asynchronous: do not deliberately run in another URL.
+            // This is only a best-effort guard, not proof of same-URL document/frame identity.
+            String guard = "if(String(location.href)!==" + JSONObject.quote(url) + ")return;";
             String script = atStart
                     // 文档刚开始时 documentElement 可能还没建好，轮询等一下（最多 2s）
-                    ? "(function(){var n=0;function g(){try{if(document.documentElement){"
+                    ? "(function(){var n=0;function g(){try{" + guard + "if(document.documentElement){"
                     + body + "return;}}catch(e){}if(++n<200)setTimeout(g,10);}g();})();"
-                    : "(function(){try{" + body + "}catch(e){}})();";
+                    : "(function(){try{" + guard + body + "}catch(e){}})();";
             w.evaluateJavascript(script, null);
         } catch (Throwable t) {
             Log.w(TAG, "注入失败：" + t);

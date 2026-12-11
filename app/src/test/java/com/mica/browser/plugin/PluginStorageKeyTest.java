@@ -62,13 +62,19 @@ public class PluginStorageKeyTest {
     @Test public void bridgeTokensUseCryptographicallySecureRandomness() throws Exception {
         Path base = Path.of("src/main/java/com/mica/browser/plugin");
         if (!Files.exists(base)) base = Path.of("app/src/main/java/com/mica/browser/plugin");
-        String source = new String(Files.readAllBytes(base.resolve("PluginBridge.java")), StandardCharsets.UTF_8);
-        assertTrue(source.contains("private final java.security.SecureRandom random = new java.security.SecureRandom()"));
-        assertTrue(source.contains("random.nextInt(0x10000)"));
+        String bridge = new String(Files.readAllBytes(base.resolve("PluginBridge.java")), StandardCharsets.UTF_8);
+        String source = new String(Files.readAllBytes(base.resolve("PluginDocumentTokens.java")), StandardCharsets.UTF_8);
+        assertTrue(bridge.contains("private final PluginDocumentTokens tokens = new PluginDocumentTokens()"));
+        assertTrue(bridge.contains("return tokens.issue(pluginId"));
+        assertTrue(source.contains("private final SecureRandom random = new SecureRandom()"));
+        assertTrue(source.contains("byte[] bytes = new byte[32]"));
+        assertTrue(source.contains("random.nextBytes(bytes)"));
         assertFalse(source.contains("new java.util.Random("));
         assertFalse(source.contains("new Random("));
         assertFalse(source.contains("Math.random("));
         assertFalse(source.contains("random.setSeed("));
+        assertFalse(bridge.contains("new Random("));
+        assertFalse(bridge.contains("Math.random("));
     }
 
     @Test public void bridgeUsesVersionedKeyForBothReadAndWriteWithoutFallback() throws Exception {
@@ -76,10 +82,16 @@ public class PluginStorageKeyTest {
         if (!Files.exists(base)) base = Path.of("app/src/main/java/com/mica/browser/plugin");
         String source = new String(Files.readAllBytes(base.resolve("PluginBridge.java")), StandardCharsets.UTF_8);
         assertTrue(source.contains("Prefs.setStr(activity, PluginStorageKey.encode(pid, key), value == null ? \"\" : value)"));
-        assertTrue(source.contains("return Prefs.getStr(activity, PluginStorageKey.encode(pid, key), \"\")"));
+        assertTrue(source.contains("? Prefs.getStr(activity, PluginStorageKey.encode(pid, key), \"\") : \"\""));
         assertFalse(source.contains("KEY_PREFIX"));
         assertFalse(source.contains("\"plg_\""));
-        assertTrue(source.contains("if (pid == null || key == null) return;"));
-        assertTrue(source.contains("if (pid == null || key == null) return \"\";"));
+        assertTrue(source.contains("if (key == null) return;"));
+        assertTrue(source.contains("if (key == null) return \"\";"));
+        assertTrue(source.contains("tokens.use(token, null, pid ->"));
+        assertTrue(source.contains("tokens.use(token, \"\", pid -> requireStore(pid, \"load\")"));
+        assertTrue(source.contains("if (requireStore(pid, \"store\"))"));
+        String tokens = new String(Files.readAllBytes(base.resolve("PluginDocumentTokens.java")), StandardCharsets.UTF_8);
+        assertTrue(tokens.contains("String pluginId = token == null ? null : tokens.get(token)"));
+        assertTrue(tokens.contains("return pluginId == null ? denied : operation.run(pluginId)"));
     }
 }

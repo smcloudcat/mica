@@ -13,7 +13,6 @@ import com.mica.browser.devtools.DevTools;
 
 import org.json.JSONObject;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -25,7 +24,7 @@ import java.util.WeakHashMap;
  *
  * <h3>权限</h3>
  * <p>{@code store / load} 必须带插件专属 token：token 由 {@link #tokenFor} 在主线程签发，
- * 只写进插件自己的闭包里，页面脚本既拿不到也猜不出。据此做到两件事 ——
+ * 只写进插件自己的闭包里；这是 bearer capability，不是 frame 身份认证。
  * 页面桥不暴露顶层 URL/标题：addJavascriptInterface 无法区分调用 frame。
  * 插件门面直接从自己的 document 读取元数据，日志归属绑定的 WebView。</p>
  */
@@ -38,9 +37,7 @@ public final class PluginBridge {
     private static final Map<WebView, PluginBridge> REGISTRY = new WeakHashMap<>();
 
     private final Activity activity;
-    /** token → 插件 id。 */
-    private final Map<String, String> tokens = new HashMap<>();
-    private final java.security.SecureRandom random = new java.security.SecureRandom();
+    private final PluginDocumentTokens tokens = new PluginDocumentTokens();
     private java.lang.ref.WeakReference<WebView> owner = new java.lang.ref.WeakReference<>(null);
     private volatile String pageUrl = "";
 
@@ -51,9 +48,14 @@ public final class PluginBridge {
     /** 把自己登记到自己所属的 WebView 上。 */
     public void attach(WebView w) {
         if (w == null) return;
+        WebView previous = owner.get();
+        tokens.revoke();
+        pageUrl = "";
         owner = new java.lang.ref.WeakReference<>(w);
         synchronized (REGISTRY) {
-            REGISTRY.put(w, this);
+            if (previous != null && REGISTRY.get(previous) == this) REGISTRY.remove(previous);
+            PluginBridge replaced = REGISTRY.put(w, this);
+            if (replaced != null && replaced != this) replaced.tokens.revoke();
         }
     }
 
@@ -64,36 +66,35 @@ public final class PluginBridge {
         }
     }
 
-    /**
-     * 给某个插件签发访问存储的 token。
-     *
-     * <p>同一标签页里同一插件复用同一个 token，避免每次翻页都堆一串映射。</p>
-     */
+    /** 同一导航内复用，下一次主文档 onPageStarted 时撤销（包括同 URL reload）。 */
     public String tokenFor(String pluginId) {
-        if (pluginId == null || pluginId.isEmpty()) return "";
-        synchronized (tokens) {
-            for (Map.Entry<String, String> e : tokens.entrySet()) {
-                if (e.getValue().equals(pluginId)) return e.getKey();
-            }
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 6; i++) sb.append(Integer.toHexString(random.nextInt(0x10000)));
-            String t = sb.toString();
-            tokens.put(t, pluginId);
-            return t;
-        }
+        return tokens.issue(pluginId);
     }
 
-    private String pluginOf(String token) {
-        if (token == null || token.isEmpty()) return null;
-        synchronized (tokens) {
-            return tokens.get(token);
-        }
+    long document(String url) {
+        return tokens.document(url);
     }
 
-    /** Main-thread navigation cache, private to this WebView (never exposed as metadata). */
+    String tokenFor(String pluginId, long document) {
+        return tokens.issue(pluginId, document);
+    }
+
+    /** Main-thread main-document navigation boundary; never called for subframe/history updates. */
     public static void navigated(WebView web, String url) {
         PluginBridge bridge = of(web);
-        if (bridge != null) bridge.pageUrl = url == null ? "" : url;
+        if (bridge != null) {
+            bridge.tokens.begin(url);
+            bridge.pageUrl = url == null ? "" : url;
+        }
+    }
+
+    /** Renderer loss must not leave usable capabilities on a retained bridge reference. */
+    public static void revoke(WebView web) {
+        PluginBridge bridge = of(web);
+        if (bridge != null) {
+            bridge.tokens.revoke();
+            bridge.pageUrl = "";
+        }
     }
 
     private MainActivity act() {
@@ -142,16 +143,20 @@ public final class PluginBridge {
      */
     @JavascriptInterface
     public void storeFor(String token, String key, String value) {
-        String pid = requireStore(token, "store");
-        if (pid == null || key == null) return;
-        Prefs.setStr(activity, PluginStorageKey.encode(pid, key), value == null ? "" : value);
+        if (key == null) return;
+        tokens.use(token, null, pid -> {
+            if (requireStore(pid, "store")) {
+                Prefs.setStr(activity, PluginStorageKey.encode(pid, key), value == null ? "" : value);
+            }
+            return null;
+        });
     }
 
     @JavascriptInterface
     public String loadFor(String token, String key) {
-        String pid = requireStore(token, "load");
-        if (pid == null || key == null) return "";
-        return Prefs.getStr(activity, PluginStorageKey.encode(pid, key), "");
+        if (key == null) return "";
+        return tokens.use(token, "", pid -> requireStore(pid, "load")
+                ? Prefs.getStr(activity, PluginStorageKey.encode(pid, key), "") : "");
     }
 
     /**
@@ -173,25 +178,19 @@ public final class PluginBridge {
     }
 
     /**
-     * 校验 token → 插件 → 是否有 store 权限。
+     * 校验已解析的插件是否仍启用且有 store 权限（由 tokens.use 持有导航锁）。
      *
-     * <p>失败时只写一条日志：页面脚本无权知道「这个 token 存在但权限不够」，
-     * 静默失败比抛错更不容易被当成探测手段。</p>
+     * <p>无效 token 在进入此方法前静默拒绝；权限失败只记录日志，不向页面抛错。</p>
      */
-    private String requireStore(String token, String op) {
-        String pid = pluginOf(token);
-        if (pid == null) {
-            Log.w(TAG, "拒绝 " + op + "：token 无效（可能来自页面脚本而非插件）");
-            return null;
-        }
+    private boolean requireStore(String pid, String op) {
         try {
             Plugin p = PluginStore.find(activity, pid);
-            if (p != null && p.manifest.has(PluginPermissions.STORE)) return pid;
+            if (p != null && p.enabled && p.manifest.has(PluginPermissions.STORE)) return true;
             Logs.w("plugin", "插件 " + pid + " 调用了未声明的权限 store（" + op + "）");
         } catch (Throwable t) {
             Logs.e("plugin", "校验插件权限失败 " + pid, t);
         }
-        return null;
+        return false;
     }
 
     /** 开发者模式的元素选取结果。 */

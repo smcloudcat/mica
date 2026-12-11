@@ -200,6 +200,7 @@ public final class BrowserFactory {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                PluginBridge.revoke(view);
                 host.onRenderGone(tab);
                 return true;
             }
