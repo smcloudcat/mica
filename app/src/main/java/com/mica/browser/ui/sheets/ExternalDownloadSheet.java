@@ -91,7 +91,8 @@ public final class ExternalDownloadSheet {
                 String.valueOf(ExternalDownloader.port(a)), 0);
         EditText token = field(a, t, body, R.string.extdl_token,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-                ExternalDownloader.token(a), R.string.extdl_token_hint);
+                "", R.string.extdl_token_hint);
+        token.setSaveEnabled(false);
         EditText skip = field(a, t, body, R.string.extdl_skip_exts,
                 InputType.TYPE_CLASS_TEXT,
                 ExternalDownloader.skipExts(a), R.string.extdl_skip_exts_hint);
@@ -102,6 +103,10 @@ public final class ExternalDownloadSheet {
         body.addView(status);
 
         List<View> controls = new ArrayList<>();
+        controls.add(toggle);
+        controls.add(toggleRow);
+        controls.add(cookies);
+        controls.add(cookieRow);
         controls.add(port);
         controls.add(token);
         controls.add(skip);
@@ -148,17 +153,67 @@ public final class ExternalDownloadSheet {
                 status.setText(I18n.s(R.string.extdl_invalid_port));
                 return;
             }
-            ExternalDownloader.setEnabled(a, toggle.isChecked());
-            ExternalDownloader.setShareCookies(a, cookies.isChecked());
-            ExternalDownloader.setPort(a, p);
-            ExternalDownloader.setToken(a, token.getText().toString());
-            ExternalDownloader.setSkipExts(a, skip.getText().toString());
-            port.setText(String.valueOf(ExternalDownloader.port(a)));
-            status.setText(I18n.s(R.string.extdl_saved));
-            a.toast(I18n.s(R.string.extdl_saved));
+            UpdateTask task = owner.begin();
+            if (task == null) return;
+            final String tokenValue = token.getText().toString();
+            final String skipValue = skip.getText().toString();
+            final boolean enabled = toggle.isChecked();
+            final boolean shareCookies = cookies.isChecked();
+            for (View c : controls) c.setEnabled(false);
+            AppExecutors.io().execute(() -> {
+                boolean saved = false;
+                try {
+                    task.check();
+                    ExternalDownloader.setToken(a.getApplicationContext(), tokenValue);
+                    ExternalDownloader.setEnabled(a.getApplicationContext(), enabled);
+                    ExternalDownloader.setShareCookies(a.getApplicationContext(), shareCookies);
+                    ExternalDownloader.setPort(a.getApplicationContext(), p);
+                    ExternalDownloader.setSkipExts(a.getApplicationContext(), skipValue);
+                    saved = true;
+                } catch (Exception failure) {
+                    // Never log exceptions that could include credentials or an endpoint URL.
+                } finally {
+                    task.finish();
+                }
+                final boolean success = saved;
+                AppExecutors.main(() -> {
+                    if (!owner.complete(task) || !sheet.isShown()
+                            || a.isDestroyed() || a.isFinishing()) return;
+                    for (View c : controls) c.setEnabled(true);
+                    status.setText(I18n.s(success ? R.string.extdl_saved : R.string.extdl_token_save_failed));
+                    if (success) a.toast(I18n.s(R.string.extdl_saved));
+                });
+            });
         });
 
         sheet.show();
+        // Keep save disabled until credentials are loaded: a failed load must not become
+        // an empty-token overwrite. Closing the sheet invalidates this owner's callback.
+        for (View c : controls) c.setEnabled(false);
+        UpdateTask loading = owner.begin();
+        if (loading != null) AppExecutors.io().execute(() -> {
+            String loaded = null;
+            try {
+                loading.check();
+                loaded = ExternalDownloader.token(a.getApplicationContext());
+            } catch (Exception failure) {
+                // Deliberately omit secret-bearing exception details.
+            } finally {
+                loading.finish();
+            }
+            final String value = loaded;
+            AppExecutors.main(() -> {
+                if (!owner.complete(loading) || !sheet.isShown()
+                        || a.isDestroyed() || a.isFinishing()) return;
+                if (value == null) {
+                    status.setText(I18n.s(R.string.extdl_token_load_failed));
+                    // Reopen to retry; never let an unreadable token be overwritten.
+                    return;
+                }
+                token.setText(value);
+                for (View c : controls) c.setEnabled(true);
+            });
+        });
     }
 
     private static int parsePort(String raw) {

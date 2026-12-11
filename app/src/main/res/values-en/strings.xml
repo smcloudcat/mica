@@ -865,4 +865,6 @@
     <string name="plugin_input_rejected">Plugin input could not be read or exceeded the size limit. Nothing was installed.</string>
     <string name="update_network_deadline">Update operation timed out. Please retry.</string>
     <string name="update_security_policy_boundary">\nSecurity: release metadata (including mirror digests) is not an independently signed manifest. APK package, strictly newer versionCode and current installed signer are checked before installation; new key rotation and same-version Lite/Full replacement are refused.</string>
+    <string name="extdl_token_load_failed">Could not securely read the downloader token. Close this panel and retry to avoid overwriting existing credentials.</string>
+    <string name="extdl_token_save_failed">Could not securely save the downloader token. Other settings were not applied. Please retry.</string>
 </resources>

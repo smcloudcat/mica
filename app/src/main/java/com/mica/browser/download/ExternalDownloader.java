@@ -52,7 +52,6 @@ public final class ExternalDownloader {
 
     private static final String KEY_ENABLED = "extdl_enabled";
     private static final String KEY_PORT = "extdl_port";
-    private static final String KEY_TOKEN = "extdl_token";
     private static final String KEY_SKIP_EXTS = "extdl_skip_exts";
     private static final String KEY_SHARE_COOKIES = "extdl_share_cookies";
     static final boolean DEFAULT_SHARE_COOKIES = false;
@@ -97,12 +96,13 @@ public final class ExternalDownloader {
         Prefs.setInt(c, KEY_PORT, v >= 1 && v <= 65535 ? v : DEFAULT_PORT);
     }
 
-    public static String token(Context c) {
-        return Prefs.getStr(c, KEY_TOKEN, "");
+    /** Blocking credential access; callers must use the IO executor. */
+    public static String token(Context c) throws Exception {
+        return ExternalTokenStore.load(c);
     }
 
-    public static void setToken(Context c, String v) {
-        Prefs.setStr(c, KEY_TOKEN, v == null ? "" : v.trim());
+    public static void setToken(Context c, String v) throws Exception {
+        ExternalTokenStore.save(c, v);
     }
 
     /** 不接管的扩展名，逗号分隔（可带前导点），例如 {@code "jpg,png,pdf"}。 */
