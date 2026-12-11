@@ -83,7 +83,8 @@ public final class TabManager {
         }
         currentIndex = index;
         BrowserTab tab = tabs.get(index);
-        if (tab.web == null) {
+        boolean webCreated = tab.web == null;
+        if (webCreated) {
             tab.web = BrowserFactory.create(activity, tab, browserHost);
         }
         if (tab.web.getParent() == null) {
@@ -91,28 +92,38 @@ public final class TabManager {
         }
         DevTools.setCurrent(tab.web);
         DevTools.setMeta(tab.web, tab.url, tab.title);
+        if (TabState.needsInitialNavigation(webCreated, tab.isHome, tab.url)) {
+            tab.web.loadUrl(tab.url);
+        }
         host.onTabSelected(tab);
     }
 
     public void close(int index) {
         if (index < 0 || index >= tabs.size()) return;
-        BrowserTab tab = tabs.remove(index);
-        destroy(tab);
+        removeTab(index);
+        save();
+    }
+
+    /** Keep the selected tab's identity until the old list indices have been resolved. */
+    private void removeTab(int index) {
+        BrowserTab previous = current();
+        int nextIndex = TabState.selectedIndexAfterRemoval(currentIndex, index, tabs.size());
+        BrowserTab removed = tabs.remove(index);
+        destroy(removed);
         if (tabs.isEmpty()) {
             currentIndex = -1;
             newTab(false);
-            save();
             return;
         }
-        if (currentIndex >= tabs.size()) currentIndex = tabs.size() - 1;
-        if (currentIndex == index) {
-            select(Math.min(index, tabs.size() - 1));
-        } else if (currentIndex > index) {
-            currentIndex--;
+        if (removed == previous) {
+            // The old current no longer exists: do not detach a surviving background tab
+            // by looking up its shifted index from select().
+            currentIndex = -1;
+            select(nextIndex);
+        } else {
+            currentIndex = nextIndex;
             host.onTabCountChanged();
         }
-        host.onTabCountChanged();
-        save();
     }
 
     public void closeAll() {
@@ -141,15 +152,7 @@ public final class TabManager {
         int idx = tabs.indexOf(tab);
         if (idx < 0) return;
         host.toast(I18n.s(R.string.p34_module_renderer_crashed));
-        destroy(tab);
-        tabs.remove(idx);
-        if (tabs.isEmpty()) {
-            currentIndex = -1;
-            newTab(false);
-        } else {
-            currentIndex = Math.min(currentIndex, tabs.size() - 1);
-            select(currentIndex);
-        }
+        removeTab(idx);
     }
 
     /** 给 window.open / target=_blank 造一个后台标签，返回它；调用方随后 select。 */
@@ -198,10 +201,6 @@ public final class TabManager {
         int idx = Prefs.getInt(activity, "tab_cur", 0);
         if (idx < 0 || idx >= tabs.size()) idx = 0;
         select(idx);
-        BrowserTab t = current();
-        if (t != null && !t.isHome && t.url != null && !t.url.isEmpty() && t.web != null) {
-            t.web.loadUrl(t.url);
-        }
         return true;
     }
 
