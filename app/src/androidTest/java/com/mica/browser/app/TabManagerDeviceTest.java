@@ -1,0 +1,397 @@
+package com.mica.browser.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import android.database.DatabaseErrorHandler;
+import android.database.sqlite.SQLiteDatabase;
+import android.test.InstrumentationTestCase;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import com.mica.browser.browser.BrowserTab;
+import com.mica.browser.browser.TabManager;
+import com.mica.browser.data.Db;
+import com.mica.browser.data.Prefs;
+import com.mica.browser.devtools.DevTools;
+import com.mica.browser.web.BrowserHost;
+
+import java.io.File;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Real WebViews, synthetic Activity/Host, and a private database/prefs/files namespace.
+ * Run serially: Db/Prefs are process singletons, temporarily swapped and always restored.
+ * No MainActivity, public network, VPN, user history, plugins, or user database is used.
+ */
+@SuppressWarnings("deprecation")
+public final class TabManagerDeviceTest extends InstrumentationTestCase {
+    private Fixture fixture;
+
+    private static Field field(Class<?> owner, String name) throws Exception {
+        Field result = owner.getDeclaredField(name);
+        result.setAccessible(true);
+        return result;
+    }
+
+    private static final class IsolatedContext extends ContextWrapper {
+        final String prefix = "tab_device_" + System.nanoTime() + "_";
+        final File files;
+        final File database;
+        IsolatedContext(Context base) {
+            super(base);
+            files = new File(base.getCacheDir(), prefix + "files");
+            if (!files.mkdirs()) throw new AssertionError("Cannot create isolated files directory");
+            database = base.getDatabasePath(prefix + "session.db");
+        }
+        @Override public Context getApplicationContext() { return this; }
+        @Override public File getFilesDir() { return files; }
+        @Override public File getCacheDir() { return files; }
+        @Override public File getNoBackupFilesDir() { return files; }
+        @Override public File getDatabasePath(String name) { return database; }
+        @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+            return super.getSharedPreferences(prefix + name, mode);
+        }
+        @Override public SQLiteDatabase openOrCreateDatabase(String name, int mode,
+                SQLiteDatabase.CursorFactory factory) {
+            return super.openOrCreateDatabase(database.getName(), mode, factory);
+        }
+        @Override public SQLiteDatabase openOrCreateDatabase(String name, int mode,
+                SQLiteDatabase.CursorFactory factory, DatabaseErrorHandler handler) {
+            return super.openOrCreateDatabase(database.getName(), mode, factory, handler);
+        }
+    }
+
+    private static final class TestActivity extends Activity {
+        TestActivity(Context base) { attachBaseContext(base); }
+        // An unattached Activity has no Window from which to obtain a layout inflater.
+        @Override public Object getSystemService(String name) {
+            return getBaseContext().getSystemService(name);
+        }
+    }
+
+    private final class Fixture implements TabManager.Host {
+        final IsolatedContext context;
+        final FrameLayout root;
+        final Db database;
+        final Object oldDb;
+        final Object oldPrefs;
+        final Map<Field, Object> devState = new LinkedHashMap<>();
+        final List<WebView> created = new ArrayList<>();
+        final boolean acceptedCookies;
+        final TabManager manager;
+        final Map<Long, Integer> starts = new LinkedHashMap<>();
+        final Map<Long, CountDownLatch> finishes = new LinkedHashMap<>();
+        int selections;
+        int countChanges;
+        int toasts;
+
+        Fixture() throws Exception {
+            context = new IsolatedContext(getInstrumentation().getTargetContext());
+            root = new FrameLayout(context);
+            oldDb = field(Db.class, "instance").get(null);
+            oldPrefs = field(Prefs.class, "sp").get(null);
+            for (String name : new String[]{"current", "curUrl", "curTitle", "pickedJson",
+                    "lastReport", "lastReportTag", "pickListener", "reportListener"}) {
+                Field f = field(DevTools.class, name);
+                devState.put(f, f.get(null));
+            }
+            acceptedCookies = CookieManager.getInstance().acceptCookie();
+            Constructor<Db> constructor = Db.class.getDeclaredConstructor(Context.class);
+            constructor.setAccessible(true);
+            database = constructor.newInstance(context);
+            try {
+            field(Db.class, "instance").set(null, database);
+            SharedPreferences prefs = context.getSharedPreferences("fixture", Context.MODE_PRIVATE);
+            prefs.edit().putBoolean("adblock", false).putBoolean("dev_mode", false)
+                    .putInt("night_mode", Prefs.NIGHT_OFF).commit();
+            field(Prefs.class, "sp").set(null, prefs);
+            BrowserHost browserHost = (BrowserHost) Proxy.newProxyInstance(
+                    BrowserHost.class.getClassLoader(), new Class<?>[]{BrowserHost.class},
+                    (proxy, method, args) -> {
+                        if ("onPageStarted".equals(method.getName())) {
+                            BrowserTab tab = (BrowserTab) args[0];
+                            starts.put(tab.id, starts.containsKey(tab.id) ? starts.get(tab.id) + 1 : 1);
+                        } else if ("onPageFinished".equals(method.getName())) {
+                            CountDownLatch latch = finishes.get(((BrowserTab) args[0]).id);
+                            if (latch != null) latch.countDown();
+                        } else if ("onRenderGone".equals(method.getName())) {
+                            managerRenderGone((BrowserTab) args[0]);
+                        }
+                        return null;
+                    });
+            manager = new TabManager(new TestActivity(context), browserHost, this);
+            } catch (Exception | AssertionError error) {
+                database.close();
+                field(Db.class, "instance").set(null, oldDb);
+                field(Prefs.class, "sp").set(null, oldPrefs);
+                CookieManager.getInstance().setAcceptCookie(acceptedCookies);
+                for (Map.Entry<Field, Object> state : devState.entrySet()) {
+                    state.getKey().set(null, state.getValue());
+                }
+                throw error;
+            }
+        }
+
+        private void managerRenderGone(BrowserTab tab) { manager.onRenderGone(tab); }
+        @Override public ViewGroup contentHost() { return root; }
+        @Override public void toast(String message) { toasts++; }
+        @Override public void onTabSelected(BrowserTab tab) {
+            selections++;
+            if (!created.contains(tab.web)) created.add(tab.web);
+        }
+        @Override public void onTabCountChanged() { countChanges++; }
+
+        void threeHomeTabs() {
+            for (int i = 0; i < 3; i++) manager.newTab(false);
+            assertMounted(manager.current());
+        }
+
+        void assertMounted(BrowserTab expected) {
+            assertSame(expected, manager.current());
+            assertEquals(1, root.getChildCount());
+            assertSame(expected.web, root.getChildAt(0));
+            assertSame(root, expected.web.getParent());
+            assertSame(expected.web, DevTools.currentWeb());
+            for (BrowserTab tab : manager.all()) {
+                if (tab != expected && tab.web != null) assertNull(tab.web.getParent());
+            }
+        }
+
+        void dispose() throws Exception {
+            try {
+                // Do not call closeAll(): it deliberately creates another WebView and saves.
+                for (BrowserTab tab : new ArrayList<>(manager.all())) {
+                    WebView web = tab.web;
+                    if (web == null) continue; // Closed tabs were already destroyed by TabManager.
+                    web.setWebViewClient(new WebViewClient());
+                    web.setWebChromeClient(new WebChromeClient());
+                    web.removeJavascriptInterface("Mica");
+                    if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
+                    DevTools.release(web);
+                    web.stopLoading();
+                    web.destroy();
+                    tab.web = null;
+                }
+                @SuppressWarnings("unchecked")
+                Map<WebView, ?> scripts = (Map<WebView, ?>) field(DevTools.class, "START_SCRIPTS").get(null);
+                for (WebView web : created) scripts.remove(web);
+                manager.all().clear();
+                database.close();
+                context.getBaseContext().deleteDatabase(context.database.getName());
+                context.getSharedPreferences("fixture", Context.MODE_PRIVATE).edit().clear().commit();
+                context.getBaseContext().deleteSharedPreferences(context.prefix + "fixture");
+                deleteTree(context.files);
+            } finally {
+                // Restore process state even if a WebView/provider or fixture cleanup fails.
+                field(Db.class, "instance").set(null, oldDb);
+                field(Prefs.class, "sp").set(null, oldPrefs);
+                CookieManager.getInstance().setAcceptCookie(acceptedCookies);
+                for (Map.Entry<Field, Object> state : devState.entrySet()) {
+                    state.getKey().set(null, state.getValue());
+                }
+            }
+        }
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteTree(child);
+        if (file.exists() && !file.delete()) throw new AssertionError("Cannot remove fixture file " + file);
+    }
+
+    @Override protected void setUp() throws Exception {
+        super.setUp();
+        final Exception[] failure = new Exception[1];
+        getInstrumentation().runOnMainSync(() -> {
+            try { fixture = new Fixture(); } catch (Exception error) { failure[0] = error; }
+        });
+        if (failure[0] != null) throw failure[0];
+    }
+
+    @Override protected void tearDown() throws Exception {
+        final Exception[] failure = new Exception[1];
+        try {
+            getInstrumentation().runOnMainSync(() -> {
+                try { if (fixture != null) fixture.dispose(); } catch (Exception error) { failure[0] = error; }
+            });
+            if (failure[0] != null) throw failure[0];
+        } finally { super.tearDown(); }
+    }
+
+    public void testCloseFirstBackgroundKeepsLastTabIdentityAndAttachment() throws Throwable {
+        runTestOnUiThread(() -> assertBackgroundRemoval(0));
+    }
+
+    public void testCloseMiddleBackgroundKeepsLastTabIdentityAndAttachment() throws Throwable {
+        runTestOnUiThread(() -> assertBackgroundRemoval(1));
+    }
+
+    private void assertBackgroundRemoval(int removedIndex) {
+        Fixture f = fixture;
+        f.threeHomeTabs();
+        BrowserTab current = f.manager.current();
+        WebView currentWeb = current.web;
+        BrowserTab removed = f.manager.at(removedIndex);
+        int selections = f.selections;
+        f.manager.close(removedIndex);
+        assertEquals(2, f.manager.all().size());
+        assertEquals(1, f.manager.currentIndex());
+        assertSame(currentWeb, current.web);
+        assertNull(removed.web);
+        assertEquals(selections, f.selections);
+        assertEquals(1, f.countChanges);
+        f.assertMounted(current);
+    }
+
+    public void testCloseLastBackgroundKeepsFirstTabIdentityAndAttachment() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            f.manager.select(0);
+            BrowserTab current = f.manager.current();
+            BrowserTab removed = f.manager.at(2);
+            int selections = f.selections;
+            f.manager.close(2);
+            assertNull(removed.web);
+            assertEquals(0, f.manager.currentIndex());
+            assertEquals(selections, f.selections);
+            assertEquals(1, f.countChanges);
+            f.assertMounted(current);
+        });
+    }
+
+    public void testCloseCurrentLastMountsPreviousExistingWebView() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            BrowserTab previous = f.manager.at(1);
+            WebView existing = previous.web;
+            BrowserTab removed = f.manager.current();
+            f.manager.close(2);
+            assertNull(removed.web);
+            assertSame(existing, previous.web);
+            assertEquals(1, f.manager.currentIndex());
+            f.assertMounted(previous);
+        });
+    }
+
+    public void testCloseCurrentFirstAndMiddleMountSuccessor() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            f.manager.select(1);
+            BrowserTab last = f.manager.at(2);
+            f.manager.close(1);
+            f.assertMounted(last);
+            f.manager.select(0);
+            f.manager.close(0);
+            assertEquals(1, f.manager.all().size());
+            f.assertMounted(last);
+        });
+    }
+
+    public void testCloseOnlyTabCreatesAndMountsFreshHome() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.manager.newTab(false);
+            BrowserTab removed = f.manager.current();
+            f.manager.close(0);
+            assertNull(removed.web);
+            assertEquals(1, f.manager.all().size());
+            assertNotSame(removed, f.manager.current());
+            assertFalse(f.manager.current().incognito);
+            assertTrue(f.manager.current().isHome);
+            f.assertMounted(f.manager.current());
+        });
+    }
+
+    public void testRenderGoneBackgroundCurrentAndOnlyTabStayMounted() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            BrowserTab current = f.manager.current();
+            BrowserTab first = f.manager.at(0);
+            assertTrue(first.web.getWebViewClient().onRenderProcessGone(first.web, null));
+            assertNull(first.web);
+            f.assertMounted(current);
+            BrowserTab replacement = f.manager.at(0);
+            f.manager.onRenderGone(current);
+            assertNull(current.web);
+            f.assertMounted(replacement);
+            f.manager.onRenderGone(replacement);
+            assertNull(replacement.web);
+            assertEquals(1, f.manager.all().size());
+            f.assertMounted(f.manager.current());
+            assertEquals(3, f.toasts);
+            f.manager.onRenderGone(current); // Duplicate callback for an already removed renderer.
+            assertEquals(3, f.toasts);
+            f.assertMounted(f.manager.current());
+        });
+    }
+
+    private static String localPage(String title) {
+        return "data:text/html;charset=utf-8,<html><head><title>" + title
+                + "</title></head><body>" + title + "</body></html>";
+    }
+
+    public void testRestoreThreeUrlsCreatesOnlySelectedWebAndNavigatesOncePerFirstSelect() throws Throwable {
+        final BrowserTab[] tabs = new BrowserTab[3];
+        final WebView[] webs = new WebView[3];
+        final CountDownLatch[] finished = {
+                new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.database.saveTabs(Arrays.asList(new Db.TabRow(localPage("one"), "one"),
+                    new Db.TabRow(localPage("two"), "two"),
+                    new Db.TabRow(localPage("three"), "three")), 1);
+            // The committed DB index wins over a stale legacy preference.
+            Prefs.setInt(f.context, "tab_cur", 0);
+            assertTrue(f.manager.restore());
+            assertEquals(3, f.manager.all().size());
+            assertEquals(1, f.manager.currentIndex());
+            for (int i = 0; i < 3; i++) {
+                tabs[i] = f.manager.at(i);
+                f.finishes.put(tabs[i].id, finished[i]);
+            }
+            assertNull(tabs[0].web);
+            assertNotNull(tabs[1].web);
+            assertNull(tabs[2].web);
+            webs[1] = tabs[1].web;
+            f.assertMounted(tabs[1]);
+        });
+        assertTrue("Restored selected data URL did not finish", finished[1].await(10, TimeUnit.SECONDS));
+        for (int index : new int[]{0, 2}) {
+            final int selected = index;
+            runTestOnUiThread(() -> {
+                fixture.manager.select(selected);
+                webs[selected] = tabs[selected].web;
+                fixture.assertMounted(tabs[selected]);
+            });
+            assertTrue("Lazy data URL did not finish: " + index, finished[index].await(10, TimeUnit.SECONDS));
+        }
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            for (int index : new int[]{1, 0, 2, 1}) {
+                f.manager.select(index);
+                assertSame(webs[index], tabs[index].web);
+                f.assertMounted(tabs[index]);
+            }
+            for (BrowserTab tab : tabs) assertEquals(Integer.valueOf(1), f.starts.get(tab.id));
+        });
+    }
+}
