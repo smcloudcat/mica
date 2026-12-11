@@ -13,6 +13,7 @@ import com.mica.browser.app.AppExecutors;
 import com.mica.browser.i18n.I18n;
 import com.mica.browser.sync.SyncCredentials;
 import com.mica.browser.sync.SyncData;
+import com.mica.browser.sync.SyncTask;
 import com.mica.browser.sync.WebDavClient;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
@@ -28,10 +29,21 @@ public final class SyncSheet {
     private SyncSheet() {}
 
     public static void show(MainActivity a, Theme t) {
-        Sheet sheet = new Sheet(a, t);
+        Owner owner = new Owner();
+        Sheet sheet = new Sheet(a, t) {
+            @Override public void dismiss() {
+                owner.close();
+                super.dismiss();
+            }
+        };
         sheet.title(I18n.s(R.string.sync_title));
         sheet.maxHeightRatio(0.92f);
         LinearLayout body = sheet.body();
+        sheet.onDismiss(owner::close);
+        sheet.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) { owner.close(); }
+        });
         body.setPadding(Ui.dpi(a, 20), 0, Ui.dpi(a, 20), Ui.dpi(a, 24));
         body.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         TextView description = Ui.text(a, I18n.s(R.string.sync_description), 13f, t.textSecondary);
@@ -65,12 +77,13 @@ public final class SyncSheet {
                     String url = endpoint.getText().toString().trim();
                     String username = user.getText().toString();
                     String secret = password.getText().toString();
-                    run(a, status, controls, () -> {
+                    run(a, sheet, owner, status, controls, task -> {
                         WebDavClient client = new WebDavClient(url, username, secret);
                         SyncCredentials.save(a, url, username, secret);
                         byte[] data = SyncData.exportData(a);
-                        WebDavClient.Remote previous = client.get();
-                        client.put(data, previous);
+                        task.check();
+                        WebDavClient.Remote previous = client.get(task);
+                        client.put(data, previous, task);
                     }, R.string.sync_uploaded, null);
                 }));
         download.setOnClickListener(v -> PromptSheet.confirm(a, t, I18n.s(R.string.sync_download),
@@ -78,18 +91,19 @@ public final class SyncSheet {
                     String url = endpoint.getText().toString().trim();
                     String username = user.getText().toString();
                     String secret = password.getText().toString();
-                    run(a, status, controls, () -> {
+                    run(a, sheet, owner, status, controls, task -> {
                         WebDavClient client = new WebDavClient(url, username, secret);
                         SyncCredentials.save(a, url, username, secret);
-                        WebDavClient.Remote remote = client.get();
+                        WebDavClient.Remote remote = client.get(task);
                         if (remote.body == null) throw new IllegalStateException("No remote snapshot");
+                        task.check();
                         SyncData.importData(a, remote.body);
                     }, R.string.sync_downloaded, () -> {
                         sheet.dismiss();
                         a.recreate();
                     });
                 }));
-        forget.setOnClickListener(v -> run(a, status, controls, () -> SyncCredentials.clear(a),
+        forget.setOnClickListener(v -> run(a, sheet, owner, status, controls, task -> SyncCredentials.clear(a),
                 R.string.sync_forgotten, () -> {
                     endpoint.setText(""); user.setText(""); password.setText("");
                 }));
@@ -98,53 +112,70 @@ public final class SyncSheet {
             String url = endpoint.getText().toString().trim();
             String username = user.getText().toString();
             String secret = password.getText().toString();
-            run(a, status, controls, () -> SyncCredentials.save(a, url, username, secret),
+            run(a, sheet, owner, status, controls, task -> SyncCredentials.save(a, url, username, secret),
                     R.string.sync_saved, null);
         });
         sheet.show();
         for (View control : controls) control.setEnabled(false);
         AppExecutors.runSerial(() -> {
+            if (owner.tasks.isClosed()) return;
             String[] values;
             try { values = SyncCredentials.load(a); }
             catch (Exception e) {
                 AppExecutors.main(() -> {
-                    if (a.isDestroyed()) return;
+                    if (!owner.active(a, sheet)) return;
                     status.setText(I18n.s(R.string.sync_failed));
                     for (View control : controls) control.setEnabled(true);
                 });
                 return;
             }
             AppExecutors.main(() -> {
-                if (a.isDestroyed()) return;
+                if (!owner.active(a, sheet)) return;
                 endpoint.setText(values[0]); user.setText(values[1]); password.setText(values[2]);
                 for (View control : controls) control.setEnabled(true);
             });
         });
     }
 
-    private interface Work { void execute() throws Exception; }
+    private static final class Owner {
+        private final SyncTask.Owner tasks = new SyncTask.Owner();
+        void close() { tasks.close(); }
+        boolean attach(SyncTask candidate) { return tasks.attach(candidate); }
+        boolean active(MainActivity activity, Sheet sheet) {
+            return !tasks.isClosed() && sheet.isShown() && !activity.isDestroyed() && !activity.isFinishing();
+        }
+    }
 
-    private static void run(MainActivity a, TextView status, List<View> controls,
+    private interface Work { void execute(SyncTask task) throws Exception; }
+
+    private static void run(MainActivity a, Sheet sheet, Owner owner, TextView status, List<View> controls,
                             Work work, int success, Runnable onSuccess) {
+        if (!owner.active(a, sheet)) return;
         if (!BUSY.compareAndSet(false, true)) {
             status.setText(I18n.s(R.string.sync_busy));
             return;
         }
+        SyncTask task = new SyncTask();
+        if (!owner.attach(task)) { BUSY.set(false); task.finish(); return; }
         status.setText(I18n.s(R.string.sync_busy));
         for (View control : controls) control.setEnabled(false);
         AppExecutors.runSerial(() -> {
             int message;
-            try { work.execute(); message = success; }
+            try { task.check(); work.execute(task); task.check(); message = success; }
             catch (WebDavClient.ConflictException e) { message = R.string.sync_conflict; }
             catch (SyncData.PartialImportException e) { message = R.string.sync_partial_import; }
             catch (Exception e) { message = R.string.sync_failed; }
-            finally { BUSY.set(false); }
+            finally { task.finish(); BUSY.set(false); }
             int result = message;
             AppExecutors.main(() -> {
-                if (a.isDestroyed() || a.isFinishing()) return;
+                if (!owner.active(a, sheet) || !owner.tasks.complete(task) || task.isCancelled()) return;
                 for (View control : controls) control.setEnabled(true);
-                status.setText(I18n.s(result));
-                if (result == success && onSuccess != null) onSuccess.run();
+                if (result == success) {
+                    task.deliverResult(() -> {
+                        status.setText(I18n.s(result));
+                        if (onSuccess != null) onSuccess.run();
+                    }, () -> status.setText(I18n.s(R.string.sync_failed)));
+                } else status.setText(I18n.s(result));
             });
         });
     }

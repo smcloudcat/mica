@@ -82,30 +82,46 @@ public final class WebDavClient {
         return false;
     }
 
-    private HttpURLConnection open(String method) throws IOException {
+    private HttpURLConnection open(String method, SyncTask task) throws IOException {
+        task.check();
         HttpURLConnection connection = factory.open(endpoint);
-        connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(TIMEOUT_MS);
-        connection.setReadTimeout(TIMEOUT_MS);
-        connection.setUseCaches(false);
-        connection.setRequestMethod(method);
-        connection.setRequestProperty("Authorization", authorization);
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        return connection;
+        task.attach(connection);
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(task.timeout(TIMEOUT_MS));
+            connection.setReadTimeout(task.timeout(TIMEOUT_MS));
+            connection.setUseCaches(false);
+            connection.setRequestMethod(method);
+            connection.setRequestProperty("Authorization", authorization);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            return connection;
+        } catch (IOException | RuntimeException failure) {
+            task.detach(connection);
+            connection.disconnect();
+            throw failure;
+        }
     }
 
     public Remote get() throws Exception {
+        SyncTask task = new SyncTask();
+        try { return get(task); } finally { task.finish(); }
+    }
+
+    public Remote get(SyncTask task) throws Exception {
         HttpURLConnection connection = null;
         try {
-            connection = open("GET");
+            connection = open("GET", task);
             int status = connection.getResponseCode();
+            task.check();
             if (status == 404) return new Remote(null, null);
             checkStatus(status);
             // Partial/no-content responses must not be interpreted as a complete sync document.
             if (status != 200) throw new IOException("Unexpected sync download response.");
             if (connection.getContentLengthLong() > MAX_BYTES) throw new IOException("Sync file exceeds size limit.");
             try (InputStream input = connection.getInputStream()) {
-                return new Remote(readBounded(input), connection.getHeaderField("ETag"));
+                byte[] body = readBounded(input, task, connection);
+                task.check();
+                return new Remote(body, connection.getHeaderField("ETag"));
             }
         } catch (ConflictException e) {
             throw e;
@@ -113,16 +129,39 @@ public final class WebDavClient {
             // Do not expose platform exception messages: they may contain the private endpoint.
             throw new IOException("Sync download failed; check connection, credentials and file size.");
         } finally {
-            if (connection != null) connection.disconnect();
+            if (connection != null) {
+                task.detach(connection);
+                connection.disconnect();
+            }
         }
     }
 
     static byte[] readBounded(InputStream input) throws IOException {
+        return readBounded(input, null, null);
+    }
+
+    private static byte[] readBounded(InputStream input, SyncTask task,
+                                      HttpURLConnection connection) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
-        int count;
-        while ((count = input.read(buffer)) != -1) {
-            if (count > MAX_BYTES - output.size()) throw new IOException("Sync file exceeds size limit.");
+        while (true) {
+            if (task != null) {
+                task.check();
+                connection.setReadTimeout(task.timeout(TIMEOUT_MS));
+            }
+            int remaining = MAX_BYTES - output.size();
+            int count = input.read(buffer, 0, Math.min(buffer.length, remaining + 1));
+            if (task != null) task.check();
+            if (count == -1) break;
+            if (count == 0) {
+                int single = input.read();
+                if (task != null) task.check();
+                if (single == -1) break;
+                if (remaining == 0) throw new IOException("Sync file exceeds size limit.");
+                output.write(single);
+                continue;
+            }
+            if (count > remaining) throw new IOException("Sync file exceeds size limit.");
             output.write(buffer, 0, count);
         }
         return output.toByteArray();
@@ -147,23 +186,41 @@ public final class WebDavClient {
     }
 
     public void put(byte[] data, Remote previous) throws Exception {
+        SyncTask task = new SyncTask();
+        try { put(data, previous, task); } finally { task.finish(); }
+    }
+
+    public void put(byte[] data, Remote previous, SyncTask task) throws Exception {
+        task.check();
         if (data == null || data.length > MAX_BYTES) throw new IOException("Invalid sync upload size.");
         String[] condition = condition(previous);
         HttpURLConnection connection = null;
         try {
-            connection = open("PUT");
+            connection = open("PUT", task);
             connection.setRequestProperty(condition[0], condition[1]);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(data.length);
-            try (OutputStream output = connection.getOutputStream()) { output.write(data); }
-            checkStatus(connection.getResponseCode());
+            try (OutputStream output = connection.getOutputStream()) {
+                for (int offset = 0; offset < data.length; offset += 8192) {
+                    task.check();
+                    output.write(data, offset, Math.min(8192, data.length - offset));
+                }
+            }
+            task.check();
+            connection.setReadTimeout(task.timeout(TIMEOUT_MS));
+            int status = connection.getResponseCode();
+            task.check();
+            checkStatus(status);
         } catch (ConflictException e) {
             throw e;
         } catch (Exception failure) {
             throw new IOException("Sync upload failed; check connection and credentials.");
         } finally {
-            if (connection != null) connection.disconnect();
+            if (connection != null) {
+                task.detach(connection);
+                connection.disconnect();
+            }
         }
     }
 

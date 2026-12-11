@@ -116,11 +116,9 @@ public class MainActivity extends Activity
         for (long delay : new long[]{600L, 1800L, 4000L}) {
             localeH.postDelayed(this::syncLocaleTexts, delay);
         }
-        // 优先恢复上次的标签；没有记录才开新标签页
-        boolean restored = restoreTabs();
-        if (!restored) newTab(false);
+        // Database restore runs off-main; user interaction can supersede this startup request.
+        restoreTabs();
         maybeAskNotify();
-        intentRouter.handle(getIntent(), restored);
         proxy.bindCoreWatcher();
         proxy.bindBrain();
         proxy.restore();
@@ -280,9 +278,13 @@ public class MainActivity extends Activity
         tabManager.reopenAsIncognito();
     }
 
-    /** 从数据库恢复上次的标签；false 表示需要新建一个。 */
-    private boolean restoreTabs() {
-        return tabManager.restore();
+    /** Restore without opening SQLite on the UI thread; cancelled startup work cannot navigate. */
+    private void restoreTabs() {
+        tabManager.restoreAsync(restored -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!restored && tabManager.current() == null) newTab(false);
+            intentRouter.handle(getIntent(), restored);
+        });
     }
 
     /** 提交不可变标签快照；后台尽力持久化，不承诺进程立即被杀时最后一帧必落盘。 */
@@ -341,6 +343,8 @@ public class MainActivity extends Activity
     }
 
     public void loadUrl(String url) {
+        tabManager.invalidatePendingRestore();
+        if (current() == null) newTab(false);
         navigator.load(url);
     }
 
@@ -366,6 +370,8 @@ public class MainActivity extends Activity
 
     /** 内部回首页入口，供错误页 / 返回键复用。 */
     private void showHome() {
+        tabManager.invalidatePendingRestore();
+        if (current() == null) newTab(false);
         navigator.showHome();
     }
 
@@ -982,6 +988,7 @@ public class MainActivity extends Activity
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent != null && intent.getData() != null) tabManager.invalidatePendingRestore();
         intentRouter.handle(intent, false);
     }
 
@@ -1012,6 +1019,12 @@ public class MainActivity extends Activity
         I18n.init(this);
         if (home != null) home.refreshTexts();
         if (chrome != null) chrome.updateAddressDisplay();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (tabManager != null) tabManager.onTrimMemory(level);
     }
 
     @Override

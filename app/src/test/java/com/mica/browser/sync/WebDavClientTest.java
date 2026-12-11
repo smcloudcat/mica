@@ -20,7 +20,7 @@ public class WebDavClientTest {
         long contentLength = -1;
         boolean disconnected;
         ByteArrayOutputStream uploaded = new ByteArrayOutputStream();
-        Fake() throws Exception { super(new URL("https://example.test/private.json")); }
+        Fake() throws IOException { super(new URL("https://example.test/private.json")); }
         @Override public void disconnect() { disconnected = true; }
         @Override public boolean usingProxy() { return false; }
         @Override public void connect() {}
@@ -107,6 +107,67 @@ public class WebDavClientTest {
             assertThrows(WebDavClient.ConflictException.class,
                     () -> client(fake).put(new byte[0], new WebDavClient.Remote(null, null)));
         }
+    }
+
+    @Test public void readsAtMostLimitPlusOneProbeByte() throws Exception {
+        final int[] consumed = {0};
+        InputStream endless = new InputStream() {
+            @Override public int read() { consumed[0]++; return 0; }
+            @Override public int read(byte[] bytes, int offset, int length) {
+                consumed[0] += length;
+                return length;
+            }
+        };
+        assertThrows(IOException.class, () -> WebDavClient.readBounded(endless));
+        assertEquals(WebDavClient.MAX_BYTES + 1, consumed[0]);
+    }
+
+    @Test public void cancelledTaskNeverOpensConnection() throws Exception {
+        java.util.concurrent.ScheduledExecutorService timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        try {
+            SyncTask task = new SyncTask(30000, timer, System::nanoTime);
+            task.cancel();
+            final int[] opens = {0};
+            WebDavClient client = new WebDavClient("https://example.test/private.json", "u", "p", url -> {
+                opens[0]++;
+                return new Fake();
+            });
+            assertThrows(IOException.class, () -> client.get(task));
+            assertEquals(0, opens[0]);
+        } finally { timer.shutdownNow(); }
+    }
+
+    @Test public void cancellationDuringReadRejectsBodyAndDisconnects() throws Exception {
+        java.util.concurrent.ScheduledExecutorService timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        try {
+            SyncTask task = new SyncTask(30000, timer, System::nanoTime);
+            Fake fake = new Fake() {
+                @Override public InputStream getInputStream() {
+                    return new ByteArrayInputStream(new byte[]{1}) {
+                        @Override public synchronized int read(byte[] bytes, int offset, int length) {
+                            task.cancel();
+                            return super.read(bytes, offset, length);
+                        }
+                    };
+                }
+            };
+            assertThrows(IOException.class, () -> client(fake).get(task));
+            assertTrue(fake.disconnected);
+        } finally { timer.shutdownNow(); }
+    }
+
+    @Test public void putCannotRestartBudgetAfterGet() throws Exception {
+        java.util.concurrent.ScheduledExecutorService timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong();
+        try {
+            SyncTask task = new SyncTask(30000, timer, clock::get);
+            Fake fake = new Fake();
+            WebDavClient client = client(fake);
+            WebDavClient.Remote previous = client.get(task);
+            clock.set(30_000_000_000L);
+            assertThrows(IOException.class, () -> client.put(new byte[0], previous, task));
+            assertEquals("GET", fake.getRequestMethod());
+        } finally { timer.shutdownNow(); }
     }
 
     @Test public void boundsKnownUnknownAndUploadSizes() throws Exception {

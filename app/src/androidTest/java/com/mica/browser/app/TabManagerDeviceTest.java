@@ -240,6 +240,7 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
         final Exception[] failure = new Exception[1];
         try {
             if (fixture != null) {
+                getInstrumentation().runOnMainSync(() -> fixture.manager.invalidatePendingRestore());
                 assertTrue("Drain isolated saves before closing DB or restoring singletons",
                         fixture.repository.awaitIdleForTests(10, TimeUnit.SECONDS));
                 fixture.repository.shutdownForTests();
@@ -249,6 +250,86 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
             });
             if (failure[0] != null) throw failure[0];
         } finally { super.tearDown(); }
+    }
+
+    private CountDownLatch blockSessionWorker() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ((java.util.concurrent.ExecutorService) field(TabSessionRepository.class, "writer")
+                .get(fixture.repository)).execute(() -> {
+            entered.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Worker release timed out");
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(error);
+            }
+        });
+        assertTrue("Worker did not enter barrier", entered.await(10, TimeUnit.SECONDS));
+        return release;
+    }
+
+    public void testAsyncRestoreNewTabCancelsOldSessionAndNeverCallsCompletion() throws Throwable {
+        fixture.database.saveTabs(Arrays.asList(new Db.TabRow("https://isolated.invalid/old", "old")), 0);
+        CountDownLatch release = blockSessionWorker();
+        final BrowserTab[] userTab = new BrowserTab[1];
+        final boolean[] callback = {false};
+        try {
+            runTestOnUiThread(() -> {
+                fixture.manager.restoreAsync(value -> callback[0] = true);
+                fixture.manager.newTab(false);
+                userTab[0] = fixture.manager.current();
+                userTab[0].isHome = false;
+                userTab[0].url = "https://isolated.invalid/user-navigation";
+            });
+        } finally { release.countDown(); }
+        assertTrue(fixture.repository.awaitIdleForTests(10, TimeUnit.SECONDS));
+        runTestOnUiThread(() -> {
+            assertFalse(callback[0]);
+            assertEquals(1, fixture.manager.all().size());
+            assertSame(userTab[0], fixture.manager.current());
+            assertEquals("https://isolated.invalid/user-navigation", fixture.manager.current().url);
+        });
+    }
+
+    public void testAsyncRestorePauseWithEmptyTabsPreservesStoredRowsAndSelection() throws Throwable {
+        fixture.database.saveTabs(Arrays.asList(new Db.TabRow("", "first"), new Db.TabRow("", "selected")), 1);
+        CountDownLatch release = blockSessionWorker();
+        CountDownLatch complete = new CountDownLatch(1);
+        try {
+            runTestOnUiThread(() -> {
+                fixture.manager.restoreAsync(value -> complete.countDown());
+                fixture.manager.onHostPause();
+                fixture.manager.save();
+            });
+            Db.TabSession stored = fixture.database.loadTabSession(0);
+            assertEquals(2, stored.rows.size());
+            assertEquals(1, stored.selectedIndex);
+        } finally { release.countDown(); }
+        assertTrue(complete.await(10, TimeUnit.SECONDS));
+        assertTrue(fixture.repository.awaitIdleForTests(10, TimeUnit.SECONDS));
+        assertEquals(2, fixture.database.loadTabSession(0).rows.size());
+        runTestOnUiThread(() -> assertEquals(1, fixture.manager.currentIndex()));
+    }
+
+    public void testAsyncRestoreDisposeDropsCallbackAndWriterBarrierIncludesRestore() throws Throwable {
+        fixture.database.saveTabs(Arrays.asList(new Db.TabRow("", "saved")), 0);
+        CountDownLatch release = blockSessionWorker();
+        final boolean[] callback = {false};
+        try {
+            runTestOnUiThread(() -> {
+                fixture.manager.restoreAsync(value -> callback[0] = true);
+                fixture.manager.dispose();
+            });
+            assertFalse("Writer barrier must include blocked restore tasks",
+                    fixture.repository.awaitIdleForTests(1, TimeUnit.MILLISECONDS));
+        } finally { release.countDown(); }
+        assertTrue(fixture.repository.awaitIdleForTests(10, TimeUnit.SECONDS));
+        runTestOnUiThread(() -> {
+            assertFalse(callback[0]);
+            assertTrue(fixture.manager.all().isEmpty());
+            assertEquals(0, fixture.root.getChildCount());
+        });
     }
 
     public void testAsyncSaveDrainsIntoOnlyTheIsolatedDatabase() throws Throwable {
@@ -479,6 +560,97 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
         });
     }
 
+    public void testTrimPressureReclaimsOnlyUntouchedBackgroundHomesAndSelectRecreates() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            BrowserTab first = f.manager.at(0);
+            BrowserTab second = f.manager.at(1);
+            BrowserTab selected = f.manager.current();
+            WebView firstWeb = first.web;
+            WebView selectedWeb = selected.web;
+            int selections = f.selections;
+            assertEquals(0, f.manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+            assertEquals(0, f.manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE));
+            assertSame(firstWeb, first.web);
+            assertEquals(2, f.manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW));
+            assertNull(first.web);
+            assertNull(second.web);
+            assertSame(selectedWeb, selected.web);
+            assertEquals(3, f.manager.all().size());
+            assertEquals(2, f.manager.currentIndex());
+            assertEquals(selections, f.selections);
+            assertEquals(0, f.countChanges);
+            f.assertMounted(selected);
+            assertEquals(0, f.manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE));
+            f.manager.onHostPause();
+            f.manager.onHostResume(); // Removed lifecycle entries must not receive callbacks.
+            f.manager.select(0);
+            assertNotNull(first.web);
+            assertNotSame(firstWeb, first.web);
+            assertTrue(first.isHome);
+            f.assertMounted(first);
+        });
+    }
+
+    public void testTrimProtectsPrivateDocumentsPopupsAndUnknownHomeState() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.manager.newTab(true);
+            BrowserTab privateHome = f.manager.current();
+            WebView privateWeb = privateHome.web;
+            f.manager.newTab(false);
+            BrowserTab document = f.manager.current();
+            // Method and form state are unknown: even a plausible HTTPS GET URL is protected.
+            document.isHome = false;
+            document.url = "https://isolated.invalid/form-or-post";
+            WebView documentWeb = document.web;
+            f.manager.newTab(false);
+            BrowserTab unknownHome = f.manager.current();
+            unknownHome.url = null;
+            WebView unknownWeb = unknownHome.web;
+            BrowserTab popup = f.manager.createWindowTab(document);
+            WebView popupWeb = popup.web;
+            f.created.add(popupWeb);
+            f.manager.newTab(false);
+            assertEquals(0, f.manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE));
+            assertSame(privateWeb, privateHome.web);
+            assertSame(documentWeb, document.web);
+            assertSame(unknownWeb, unknownHome.web);
+            assertSame(popupWeb, popup.web);
+            f.assertMounted(f.manager.current());
+        });
+    }
+
+    public void testTrimPreservesRealFormDocumentAndPriorHistoryWhenHomeFlagIsTrue() throws Throwable {
+        final BrowserTab[] page = new BrowserTab[1];
+        final WebView[] existing = new WebView[1];
+        final CountDownLatch finished = new CountDownLatch(1);
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.manager.newTab(false);
+            page[0] = f.manager.current();
+            existing[0] = page[0].web;
+            f.finishes.put(page[0].id, finished);
+            page[0].isHome = false;
+            page[0].web.loadUrl("data:text/html,<form><input value='unsaved'></form>");
+        });
+        assertTrue("Local form did not finish", finished.await(10, TimeUnit.SECONDS));
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            // Native-home flags must not authorize losing the WebView document/history.
+            page[0].isHome = true;
+            page[0].url = "";
+            f.manager.newTab(false);
+            assertEquals(0, f.manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE));
+            assertSame(existing[0], page[0].web);
+            assertTrue(page[0].web.copyBackForwardList().getSize() > 0);
+            f.manager.select(0);
+            assertSame(existing[0], page[0].web);
+            f.assertMounted(page[0]);
+        });
+    }
+
     public void testDisposePausesDestroysAndClearsWithoutCreatingReplacement() throws Throwable {
         runTestOnUiThread(() -> {
             Fixture f = fixture;
@@ -517,20 +689,32 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
         final WebView[] webs = new WebView[3];
         final CountDownLatch[] finished = {
                 new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
+        final CountDownLatch restored = new CountDownLatch(1);
+        final boolean[] restoreResult = {false};
+        // Fixture DB writes are also kept off the main thread.
+        fixture.database.saveTabs(Arrays.asList(new Db.TabRow(localPage("one"), "one"),
+                new Db.TabRow(localPage("two"), "two"),
+                new Db.TabRow(localPage("three"), "three")), 1);
         runTestOnUiThread(() -> {
             Fixture f = fixture;
-            f.database.saveTabs(Arrays.asList(new Db.TabRow(localPage("one"), "one"),
-                    new Db.TabRow(localPage("two"), "two"),
-                    new Db.TabRow(localPage("three"), "three")), 1);
             // The committed DB index wins over a stale legacy preference.
             Prefs.setInt(f.context, "tab_cur", 0);
-            assertTrue(f.manager.restore());
+            f.manager.restoreAsync(result -> {
+                restoreResult[0] = result;
+                for (int i = 0; i < 3; i++) {
+                    tabs[i] = f.manager.at(i);
+                    if (tabs[i] != null) f.finishes.put(tabs[i].id, finished[i]);
+                }
+                restored.countDown();
+            });
+            assertTrue("Restore must not synchronously apply SQLite rows", f.manager.all().isEmpty());
+        });
+        assertTrue("Async restore did not complete", restored.await(10, TimeUnit.SECONDS));
+        assertTrue(restoreResult[0]);
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
             assertEquals(3, f.manager.all().size());
             assertEquals(1, f.manager.currentIndex());
-            for (int i = 0; i < 3; i++) {
-                tabs[i] = f.manager.at(i);
-                f.finishes.put(tabs[i].id, finished[i]);
-            }
             assertNull(tabs[0].web);
             assertNotNull(tabs[1].web);
             assertNull(tabs[2].web);

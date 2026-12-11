@@ -1,11 +1,13 @@
 package com.mica.browser.browser;
 
 import android.content.Context;
+import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
 import com.mica.browser.app.AppExecutors;
 import com.mica.browser.data.Db;
+import com.mica.browser.data.Prefs;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +19,8 @@ import java.util.concurrent.TimeUnit;
 public final class TabSessionRepository {
     private static TabSessionRepository instance;
     private final Db database;
+    private final Context application;
+    private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService writer;
     private final TabSnapshotQueue queue;
 
@@ -26,6 +30,7 @@ public final class TabSessionRepository {
     }
 
     private TabSessionRepository(Context application) {
+        this.application = application;
         // Binding a helper does not open SQLite; binding now prevents a queued task from
         // following a subsequently-swapped Db singleton into a different user's/test DB.
         database = Db.get(application);
@@ -43,7 +48,9 @@ public final class TabSessionRepository {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("Do not wait for session storage on the main thread");
         }
-        return queue.awaitIdle(timeout, unit);
+        java.util.concurrent.CountDownLatch drained = new java.util.concurrent.CountDownLatch(1);
+        writer.execute(drained::countDown);
+        return drained.await(timeout, unit);
     }
 
     /** Device fixture must drain before closing its isolated database or restoring singletons. */
@@ -54,21 +61,43 @@ public final class TabSessionRepository {
     /** Best effort only: process death before the worker commits can lose the newest snapshot. */
     public void save(long owner, TabSnapshot snapshot) { queue.save(owner, snapshot); }
 
-    /**
-     * Restore remains synchronous for the current startup contract. A recreated Activity first
-     * sees the newest pending immutable snapshot instead of racing a not-yet-committed write.
-     */
+    public boolean isCurrentOwner(long owner) { return queue.isCurrentOwner(owner); }
+
+    /** Reads SQLite and the legacy preference off-main; applies only to the current owner. */
+    public TabSessionRestore.Request restoreAsync(long owner, TabSessionRestore.Callback callback) {
+        final long observedGeneration = queue.generation();
+        return TabSessionRestore.start(writer, task -> {
+                    if (!main.post(task)) throw new java.util.concurrent.RejectedExecutionException("Main looper stopped");
+                },
+                () -> readCommitted(Prefs.getInt(application, "tab_cur", 0)),
+                () -> queue.submittedAfter(observedGeneration),
+                () -> queue.isCurrentOwner(owner), callback);
+    }
+
+    /** Synchronous worker/test utility; preserves the pending-first compatibility contract. */
     public TabSnapshot restore(int legacySelectedIndex) {
+        requireWorker();
         TabSnapshot pending = queue.pending();
         if (pending != null) return pending;
+        TabSnapshot committed = readCommitted(legacySelectedIndex);
+        pending = queue.pending();
+        return pending != null ? pending : committed;
+    }
+
+    private static void requireWorker() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw new IllegalStateException("Do not read session storage on the main thread");
+        }
+    }
+
+    /** Production restore fallback must never freeze a pending save that could later fail. */
+    private TabSnapshot readCommitted(int legacySelectedIndex) {
+        requireWorker();
         Db.TabSession stored = database.loadTabSession(legacySelectedIndex);
         List<TabSnapshot.Entry> rows = new ArrayList<>();
         for (Db.TabRow row : stored.rows) {
             rows.add(new TabSnapshot.Entry(row.url, row.title, false, false));
         }
-        TabSnapshot restored = TabSnapshot.capture(rows, stored.selectedIndex);
-        // A concurrent producer may have submitted while the database read was in progress.
-        pending = queue.pending();
-        return pending != null ? pending : restored;
+        return TabSnapshot.capture(rows, stored.selectedIndex);
     }
 }

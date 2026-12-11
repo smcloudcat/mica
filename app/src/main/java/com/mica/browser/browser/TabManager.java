@@ -7,13 +7,13 @@ import android.app.Activity;
 import android.view.ViewGroup;
 import android.webkit.WebView;
 
-import com.mica.browser.data.Prefs;
 import com.mica.browser.devtools.DevTools;
 import com.mica.browser.web.BrowserFactory;
 import com.mica.browser.web.BrowserHost;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * 标签页集合：创建、切换、关闭、持久化、渲染进程崩溃兜底。
@@ -25,6 +25,9 @@ public final class TabManager {
 
     private final TabSessionRepository sessions;
     private final long sessionOwner;
+    private TabSessionRestore.Request restoreRequest;
+    private boolean restorePending;
+    private boolean disposed;
 
     public interface Host {
         ViewGroup contentHost();
@@ -76,6 +79,7 @@ public final class TabManager {
     }
 
     public void newTab(boolean incognito) {
+        invalidatePendingRestore();
         if (incognito) host.toast(I18n.s(R.string.incognito_boundary));
         BrowserTab tab = new BrowserTab(System.nanoTime(), incognito);
         tab.web = BrowserFactory.create(activity, tab, browserHost);
@@ -108,6 +112,7 @@ public final class TabManager {
     }
 
     public void close(int index) {
+        invalidatePendingRestore();
         if (index < 0 || index >= tabs.size()) return;
         removeTab(index);
         save();
@@ -136,6 +141,7 @@ public final class TabManager {
     }
 
     public void closeAll() {
+        invalidatePendingRestore();
         for (BrowserTab t : new ArrayList<>(tabs)) destroy(t);
         tabs.clear();
         currentIndex = -1;
@@ -166,6 +172,7 @@ public final class TabManager {
 
     /** 给 window.open / target=_blank 造一个后台标签，返回它；调用方随后 select。 */
     public BrowserTab createWindowTab(BrowserTab from) {
+        invalidatePendingRestore();
         BrowserTab nt = new BrowserTab(System.nanoTime(), from != null && from.incognito);
         nt.web = BrowserFactory.create(activity, nt, browserHost);
         nt.isHome = false;
@@ -184,8 +191,39 @@ public final class TabManager {
         lifecycle.setHostResumed(true);
     }
 
+    /**
+     * Main-thread system memory-pressure hook. Only untouched background native-home
+     * instances are expendable. Ordinary documents (including GET pages), private
+     * tabs, and home tabs with any document/history remain live: URL alone cannot
+     * establish that destroying a WebView preserves forms, POST state or JS state.
+     * Selecting a reclaimed home lazily creates its empty WebView again.
+     *
+     * @return number of WebView instances released, not number of tabs removed
+     */
+    public int onTrimMemory(int level) {
+        if (!TabMemoryReclaimPolicy.shouldReclaim(level)) return 0;
+        BrowserTab selected = current();
+        int released = 0;
+        for (BrowserTab tab : tabs) {
+            if (tab == null || tab.web == null
+                    || !TabMemoryReclaimPolicy.isCandidate(tab == selected, tab.incognito,
+                            tab.isHome, tab.url, tab.error, tab.reading)) continue;
+            WebView web = tab.web;
+            // Also protect unexpectedly attached instances rather than detaching UI.
+            if (web.getParent() != null) continue;
+            android.webkit.WebBackForwardList history = web.copyBackForwardList();
+            if (history == null || !TabMemoryReclaimPolicy.hasEmptyWebState(
+                    web.getUrl(), web.getOriginalUrl(), history.getSize())) continue;
+            destroy(tab);
+            released++;
+        }
+        return released;
+    }
+
     /** Main-thread teardown, unlike closeAll(): never creates a replacement or saves a session. */
     public void dispose() {
+        disposed = true;
+        invalidatePendingRestore();
         lifecycle.setHostResumed(false);
         for (BrowserTab tab : new ArrayList<>(tabs)) destroy(tab);
         tabs.clear();
@@ -206,19 +244,29 @@ public final class TabManager {
 
     // ---------------------------------------------------------------- 持久化
 
-    /**
-     * 从数据库恢复上次的标签（无痕标签不进库，因此不会恢复）。
-     *
-     * @return 是否恢复出了标签（false 表示调用方需要新建一个）
-     */
-    public boolean restore() {
-        TabSnapshot session;
-        try {
-            session = sessions.restore(Prefs.getInt(activity, "tab_cur", 0));
-        } catch (Exception e) {
-            android.util.Log.w("MicaTabs", "读取标签快照失败", e);
-            return false;
-        }
+    /** Main-thread startup; completion is dropped after user mutation, owner change or disposal. */
+    public void restoreAsync(Consumer<Boolean> completion) {
+        invalidatePendingRestore();
+        if (disposed || !tabs.isEmpty()) return;
+        restorePending = true;
+        restoreRequest = sessions.restoreAsync(sessionOwner, (session, error) -> {
+            restorePending = false;
+            restoreRequest = null;
+            if (disposed || !tabs.isEmpty()) return;
+            if (error != null) android.util.Log.w("MicaTabs", "读取标签快照失败", error);
+            boolean restored = error == null && session != null && applyRestoredSession(session);
+            completion.accept(restored);
+        });
+    }
+
+    /** Navigation/UI actions take precedence over a late cold-start result. */
+    public void invalidatePendingRestore() {
+        restorePending = false;
+        if (restoreRequest != null) restoreRequest.cancel();
+        restoreRequest = null;
+    }
+
+    private boolean applyRestoredSession(TabSnapshot session) {
         List<TabSnapshot.Entry> rows = session.rows;
         if (rows.isEmpty()) return false;
         for (TabSnapshot.Entry r : rows) {
@@ -236,6 +284,8 @@ public final class TabManager {
 
     /** UI thread captures values only; the application-scoped worker performs database I/O. */
     public void save() {
+        // Lifecycle pause before restoration must not replace the stored session with no tabs.
+        if (disposed || (restorePending && tabs.isEmpty())) return;
         List<TabSnapshot.Entry> values = new ArrayList<>();
         for (BrowserTab tab : tabs) {
             values.add(tab == null ? null : new TabSnapshot.Entry(

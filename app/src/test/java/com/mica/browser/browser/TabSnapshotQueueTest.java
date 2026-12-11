@@ -82,6 +82,7 @@ public class TabSnapshotQueueTest {
         queue.save(owner, snapshot("rejected"));
         assertEquals(1, failures.size());
         assertNull(queue.pending());
+        assertNull(queue.submittedAfter(0));
         assertTrue(queue.awaitIdle(0, TimeUnit.MILLISECONDS));
         queue.save(owner, snapshot("recovered"));
         accepted.drain();
@@ -101,6 +102,22 @@ public class TabSnapshotQueueTest {
         assertTrue(queue.awaitIdle(0, TimeUnit.MILLISECONDS));
         assertEquals(1, committed.size());
         assertEquals("url9999", committed.get(0).rows.get(0).url);
+    }
+
+    @Test public void restoreOverlayTracksNewerSubmissionEvenAfterDrainWithoutHidingPastFailure() {
+        ManualExecutor executor = new ManualExecutor();
+        TabSnapshotQueue queue = new TabSnapshotQueue(executor, value -> {}, error -> fail());
+        long owner = queue.newOwner();
+        long before = queue.generation();
+        TabSnapshot newer = snapshot("newer-than-read");
+        queue.save(owner, newer);
+        executor.drain();
+        assertNull(queue.pending());
+        assertSame(newer, queue.submittedAfter(before));
+        assertNull("A newly started restore must read committed SQLite", queue.submittedAfter(queue.generation()));
+        assertTrue(queue.isCurrentOwner(owner));
+        queue.newOwner();
+        assertFalse(queue.isCurrentOwner(owner));
     }
 
     @Test public void recreatedActivityRejectsLateOldActivitySave() {
