@@ -32,8 +32,7 @@ import java.util.WeakHashMap;
 public final class PluginBridge {
 
     private static final String TAG = "PluginBridge";
-    /** 插件配置在 SharedPreferences 里的键前缀：plg_&lt;插件id&gt;_&lt;业务键&gt;。 */
-    private static final String KEY_PREFIX = "plg_";
+    // Storage keys are versioned by PluginStorageKey; ambiguous legacy values are not migrated.
 
     /** WebView → 桥，供注入侧签发 token（同一标签页共用一个桥）。 */
     private static final Map<WebView, PluginBridge> REGISTRY = new WeakHashMap<>();
@@ -145,14 +144,14 @@ public final class PluginBridge {
     public void storeFor(String token, String key, String value) {
         String pid = requireStore(token, "store");
         if (pid == null || key == null) return;
-        Prefs.setStr(activity, KEY_PREFIX + pid + "_" + key, value == null ? "" : value);
+        Prefs.setStr(activity, PluginStorageKey.encode(pid, key), value == null ? "" : value);
     }
 
     @JavascriptInterface
     public String loadFor(String token, String key) {
         String pid = requireStore(token, "load");
         if (pid == null || key == null) return "";
-        return Prefs.getStr(activity, KEY_PREFIX + pid + "_" + key, "");
+        return Prefs.getStr(activity, PluginStorageKey.encode(pid, key), "");
     }
 
     /**
