@@ -109,7 +109,6 @@
     <string name="toast_no_file_picker">没有可用的文件选择器</string>
     <string name="toast_plugin_installing">正在安装插件…</string>
     <string name="toast_plugin_read_failed">读取插件包失败</string>
-    <string name="toast_plugin_installed">已安装并启用：%1$s</string>
     <string name="toast_plugin_cancelled">已取消安装</string>
     <string name="toast_bookmark_off">已取消收藏</string>
     <string name="toast_bookmark_on">已收藏</string>
@@ -713,7 +712,6 @@
     <string name="p34_module_empty_download">下载内容为空</string>
     <string name="p34_module_save_apk_failed">无法保存安装包</string>
     <string name="p34_module_installed">已安装：%1$s</string>
-    <string name="p34_module_temp_dir_failed">无法创建临时目录</string>
     <string name="p34_module_manifest_missing">包里没有 manifest.json</string>
     <string name="p34_module_empty_manifest">清单里 js / css 都是空的</string>
     <string name="p34_module_invalid_plugin_id">插件 id 只能包含字母、数字、- 和 _</string>
@@ -721,15 +719,12 @@
     <string name="p34_module_empty_script">脚本内容是空的</string>
     <string name="p34_module_invalid_userscript">不是有效的油猴脚本（缺少元数据块）</string>
     <string name="p34_module_script_id_failed">脚本名无法生成合法 id</string>
-    <string name="p34_module_plugin_dir_failed">无法创建插件目录</string>
-    <string name="p34_module_userscript_name">%1$s（油猴脚本）</string>
     <string name="p34_module_script_install_failed">安装脚本失败：%1$s</string>
     <string name="p34_module_plugin_missing">插件不存在</string>
     <string name="p34_module_builtin_disabled">内置插件不能删除，已为你停用</string>
     <string name="p34_module_delete_failed">删除失败</string>
     <string name="p34_module_full_apk_missing">没有找到完整版安装包</string>
     <string name="p34_module_download_busy">已经有一个下载在进行</string>
-    <string name="p34_module_cached_apk">已使用上次下载的安装包</string>
     <string name="p34_module_cancelled">已取消</string>
     <string name="p34_module_downloaded_size">已下载 %1$s</string>
     <string name="p34_module_allow_install">请到系统设置里允许本应用安装应用</string>
@@ -867,4 +862,10 @@
     <string name="tun_confirm">启动后将替代当前 DNS VPN 或其他 VPN，接管其他应用的 IPv4 / IPv6 TCP 与 UDP 流量并交给现有 mihomo 节点；节点必须支持 UDP。\n\n为防回环，Mica 自身 UID 被排除，WebView 继续显式代理，Mica 原生请求不受 TUN 接管。\n\n隧道故障时会自动关闭并恢复直连，不是 kill-switch，无法保证故障时阻止流量。</string>
     <string name="tun_error_detail">错误：%1$s</string>
     <string name="sx_plugins_example_name">我的插件</string>
+    <string name="update_security_signer_boundary">\n无发布摘要；信任锚点为已安装应用的当前签名，发布信息未经独立认证。</string>
+    <string name="update_security_digest_boundary">\nSHA-256 与发布元数据一致；镜像摘要不等于独立真实性证明。</string>
+    <string name="update_security_downloading">正在下载并校验安装包</string>
+    <string name="update_security_install_confirm">安装包身份校验通过，是否交给系统安装器？</string>
+    <string name="update_security_newer_required">需要更高版本的安装包</string>
+    <string name="update_security_same_version_lite">为防止版本回退，不支持同版本精简版转完整版。请等待更高版本的完整版。</string>
 </resources>

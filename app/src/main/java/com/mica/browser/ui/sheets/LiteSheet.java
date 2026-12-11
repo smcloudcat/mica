@@ -119,6 +119,11 @@ public final class LiteSheet {
             return;
         }
 
+        if (!r.newer) {
+            state.setText(I18n.s(R.string.update_security_newer_required));
+            detail.setText(I18n.s(R.string.update_security_same_version_lite));
+            return;
+        }
         state.setText(I18n.s(R.string.p34_lite_full_version, r.tag, r.fullApkSize > 0 ? " · " + FullPack.mb(r.fullApkSize) : ""));
         detail.setText(I18n.s(R.string.p34_lite_upgrade_hint));
 

@@ -100,7 +100,6 @@
     <string name="toast_no_file_picker">No file picker available</string>
     <string name="toast_plugin_installing">Installing plugin…</string>
     <string name="toast_plugin_read_failed">Failed to read the plugin package</string>
-    <string name="toast_plugin_installed">Installed and enabled: %1$s</string>
     <string name="toast_plugin_cancelled">Installation cancelled</string>
     <string name="toast_bookmark_off">Bookmark removed</string>
     <string name="toast_bookmark_on">Bookmarked</string>
@@ -704,7 +703,6 @@
     <string name="p34_module_empty_download">Downloaded content is empty</string>
     <string name="p34_module_save_apk_failed">Unable to save installation package</string>
     <string name="p34_module_installed">Installed: %1$s</string>
-    <string name="p34_module_temp_dir_failed">Unable to create temporary directory</string>
     <string name="p34_module_manifest_missing">Package has no manifest.json</string>
     <string name="p34_module_empty_manifest">Both js and css are empty in the manifest</string>
     <string name="p34_module_invalid_plugin_id">Plugin ID may contain only letters, numbers, - and _</string>
@@ -712,15 +710,12 @@
     <string name="p34_module_empty_script">Script content is empty</string>
     <string name="p34_module_invalid_userscript">Invalid userscript (metadata block missing)</string>
     <string name="p34_module_script_id_failed">Unable to generate a valid ID from the script name</string>
-    <string name="p34_module_plugin_dir_failed">Unable to create plugin directory</string>
-    <string name="p34_module_userscript_name">%1$s (userscript)</string>
     <string name="p34_module_script_install_failed">Script installation failed: %1$s</string>
     <string name="p34_module_plugin_missing">Plugin does not exist</string>
     <string name="p34_module_builtin_disabled">Built-in plugins cannot be deleted; this plugin has been disabled</string>
     <string name="p34_module_delete_failed">Deletion failed</string>
     <string name="p34_module_full_apk_missing">Full version package not found</string>
     <string name="p34_module_download_busy">A download is already in progress</string>
-    <string name="p34_module_cached_apk">Using the previously downloaded package</string>
     <string name="p34_module_cancelled">Cancelled</string>
     <string name="p34_module_downloaded_size">Downloaded %1$s</string>
     <string name="p34_module_allow_install">Allow this app to install apps in system settings</string>
@@ -858,4 +853,10 @@
     <string name="tun_confirm">Starting replaces the current DNS VPN or other VPN and routes IPv4 / IPv6 TCP and UDP traffic from other apps through the existing mihomo node. The node must support UDP.\n\nTo prevent loops, the Mica UID is excluded. WebView keeps its explicit proxy, and native Mica requests are not captured by TUN.\n\nOn tunnel failure, the tunnel closes and direct connectivity resumes. This is not a kill-switch and cannot prevent traffic on failure.</string>
     <string name="tun_error_detail">Error: %1$s</string>
     <string name="sx_plugins_example_name">My plugin</string>
+    <string name="update_security_signer_boundary">\nNo release digest. The installed current signer is the trust anchor; release metadata is not independently authenticated.</string>
+    <string name="update_security_digest_boundary">\nSHA-256 matches release metadata; a mirror digest is not independent proof of authenticity.</string>
+    <string name="update_security_downloading">Downloading and verifying APK</string>
+    <string name="update_security_install_confirm">APK identity verified. Open the system installer?</string>
+    <string name="update_security_newer_required">A newer APK version is required</string>
+    <string name="update_security_same_version_lite">Downgrade protection prevents switching from Lite to Full at the same version. Wait for a newer Full release.</string>
 </resources>

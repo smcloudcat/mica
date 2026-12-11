@@ -25,9 +25,6 @@ import com.mica.browser.update.UpdateChecker;
 /** 检查更新的结果面板：版本概览、更新说明、下载入口。 */
 public final class UpdateSheet {
 
-    /** APK 下载的镜像前缀（GitHub 直连不通时用）。 */
-    private static final String MIRROR = "https://gh-proxy.com/";
-
     private UpdateSheet() {}
 
     public static void show(MainActivity a, Theme t, UpdateChecker.Result r) {
@@ -137,8 +134,11 @@ public final class UpdateSheet {
         }), gap2);
         body.addView(ops2);
 
+        String boundary = "\n安全边界 / Security: release metadata (including mirror digests) is not an independently signed manifest. "
+                + "APK package, strictly newer versionCode and current installed signer are checked before installation; "
+                + "new key rotation and same-version Lite/Full replacement are refused.";
         TextView hint = Ui.text(a, I18n.s(r.lite
-                ? R.string.p34_update_lite_hint : R.string.p34_update_install_hint), 11.5f, t.textTertiary);
+                ? R.string.p34_update_lite_hint : R.string.p34_update_install_hint) + boundary, 11.5f, t.textTertiary);
         hint.setLineSpacing(Ui.dp(a, 3), 1f);
         hint.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 12), Ui.dpi(a, 18), 0);
         body.addView(hint);
@@ -151,9 +151,24 @@ public final class UpdateSheet {
             a.toast(I18n.s(R.string.p34_update_no_apk));
             return;
         }
-        String url = mirror ? MIRROR + r.apkUrl : r.apkUrl;
         s.dismiss();
-        a.postDelayed(() -> a.loadUrlInNewTab(url), 130);
+        a.toast(I18n.s(R.string.update_security_downloading));
+        com.mica.browser.update.FullPack.download(a, r, false, mirror,
+                new com.mica.browser.update.FullPack.Callback() {
+            @Override public void onProgress(long done, long total) {}
+            @Override public void onDone(boolean ok, String message, java.io.File apk) {
+                if (a.isFinishing() || a.isDestroyed()) return;
+                if (!ok) { a.toast(message); return; }
+                new android.app.AlertDialog.Builder(a)
+                        .setMessage(message + "\n" + I18n.s(R.string.update_security_install_confirm))
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                            if (com.mica.browser.update.FullPack.canInstall(a))
+                                com.mica.browser.update.FullPack.install(a, apk);
+                            else com.mica.browser.update.FullPack.openInstallPermission(a);
+                        }).show();
+            }
+        });
     }
 
     // ---------------------------------------------------------------- 小工具

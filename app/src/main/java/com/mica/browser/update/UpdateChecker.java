@@ -64,10 +64,13 @@ public final class UpdateChecker {
         public String apkName;
         public String apkUrl;
         public long apkSize;
+        /** Optional GitHub asset digest; mirror metadata is not an independent authenticity proof. */
+        public String apkSha256;
         /** 完整版资产（精简版用来升级到含内核的包）。 */
         public String fullApkName;
         public String fullApkUrl;
         public long fullApkSize;
+        public String fullApkSha256;
         /** 当前安装的是否为精简版（无内置内核）。 */
         public boolean lite;
         public boolean newer;
@@ -130,11 +133,7 @@ public final class UpdateChecker {
     // ---------------------------------------------------------------- 单个源
 
     private static Result fetch(String source, String current, Context ctx) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(source).openConnection();
-        conn.setConnectTimeout(TIMEOUT_MS);
-        conn.setReadTimeout(TIMEOUT_MS);
-        conn.setRequestProperty("Accept", "application/vnd.github+json");
-        conn.setRequestProperty("User-Agent", "Mica/" + current);
+        HttpURLConnection conn = UpdateTransport.open(source, TIMEOUT_MS);
         try {
             int code = conn.getResponseCode();
             String body = read(conn.getInputStream(), 512 * 1024);
@@ -160,7 +159,7 @@ public final class UpdateChecker {
             r.version = r.tag.startsWith("v") ? r.tag.substring(1) : r.tag;
             r.name = o.optString("name", r.tag);
             r.notes = o.optString("body", "");
-            r.pageUrl = o.optString("html_url", RELEASE_PAGE);
+            r.pageUrl = RELEASE_PAGE; // Untrusted release JSON must not supply arbitrary navigation.
             r.publishedAt = o.optString("published_at", "");
             r.newer = compare(r.version, current) > 0;
             r.lite = !com.mica.browser.proxy.MihomoCore.bundled(ctx);
@@ -187,6 +186,8 @@ public final class UpdateChecker {
                 r.fullApkName = names.get(fi);
                 r.fullApkUrl = a.optString("browser_download_url", "");
                 r.fullApkSize = a.optLong("size", 0);
+                UpdatePolicy.requireHttps(r.fullApkUrl);
+                r.fullApkSha256 = UpdatePolicy.sha256(a.isNull("digest") ? "" : a.optString("digest", ""));
             }
             int ci = ReleaseAsset.pick(names, abi, r.lite);
             if (ci >= 0) {
@@ -194,6 +195,8 @@ public final class UpdateChecker {
                 r.apkName = names.get(ci);
                 r.apkUrl = a.optString("browser_download_url", "");
                 r.apkSize = a.optLong("size", 0);
+                UpdatePolicy.requireHttps(r.apkUrl);
+                r.apkSha256 = UpdatePolicy.sha256(a.isNull("digest") ? "" : a.optString("digest", ""));
             }
             r.ok = true;
             return r;

@@ -50,6 +50,8 @@ public final class FullPack {
     private static volatile boolean cancelled;
     private static volatile long progressDone;
     private static volatile long progressTotal;
+    private static volatile String verifiedSha256;
+    private static volatile long verifiedSize;
 
     private FullPack() {}
 
@@ -78,11 +80,17 @@ public final class FullPack {
         return new File(new File(c.getCacheDir(), "full"), "mica-full.apk");
     }
 
-    /**
-     * 下载完整版安装包。已有同尺寸缓存时直接复用，不重复下载。
-     */
+    /** Download full asset through the same verifier used for ordinary updates. */
     public static void download(final Context ctx, final UpdateChecker.Result r, final Callback cb) {
-        if (r == null || r.fullApkUrl == null || r.fullApkUrl.isEmpty()) {
+        download(ctx, r, true, false, cb);
+    }
+
+    public static void download(final Context ctx, final UpdateChecker.Result r,
+            final boolean full, final boolean mirror, final Callback cb) {
+        final String url = r == null ? null : (full ? r.fullApkUrl : r.apkUrl);
+        final long size = r == null ? 0 : (full ? r.fullApkSize : r.apkSize);
+        final String digest = r == null ? null : (full ? r.fullApkSha256 : r.apkSha256);
+        if (url == null || url.isEmpty()) {
             MAIN.post(() -> cb.onDone(false, I18n.s(R.string.p34_module_full_apk_missing), null));
             return;
         }
@@ -93,20 +101,28 @@ public final class FullPack {
         running = true;
         cancelled = false;
         progressDone = 0;
-        progressTotal = r.fullApkSize;
+        verifiedSha256 = null;
+        verifiedSize = 0;
+        progressTotal = size;
         final Context app = ctx.getApplicationContext();
         final File dst = target(app);
-        if (r.fullApkSize > 0 && dst.exists() && dst.length() == r.fullApkSize) {
-            running = false;
-            final File cached = dst;
-            MAIN.post(() -> cb.onDone(true, I18n.s(R.string.p34_module_cached_apk), cached));
-            return;
-        }
         // 大文件下载走 bulk：几十秒起步，进 IO 池会让期间所有网页资源加载排队
         AppExecutors.runBulk(() -> {
             String err = "";
             final long[] lastTick = {0L};
             try {
+                UpdatePolicy.requireHttps(url);
+                if (dst.isFile()) {
+                    try {
+                        ApkVerifier.verify(app, dst, size, digest);
+                        // Capture a content hash even when release metadata has no digest.
+                        verifiedSha256 = ApkVerifier.hash(dst);
+                        verifiedSize = dst.length();
+                        return;
+                    } catch (Exception invalidCache) {
+                        if (!dst.delete()) throw new SecurityException("Cannot remove invalid update cache");
+                    }
+                }
                 Http.Progress p = (done, total) -> {
                     progressDone = done;
                     if (total > 0) progressTotal = total;
@@ -118,7 +134,7 @@ public final class FullPack {
                     return !cancelled;
                 };
                 try {
-                    Http.download(r.fullApkUrl, dst, 8000, p);
+                    UpdateTransport.download(mirror ? MIRROR + url : url, dst, p);
                 } catch (Http.Cancelled e) {
                     err = I18n.s(R.string.p34_module_cancelled);
                     throw e;
@@ -128,8 +144,11 @@ public final class FullPack {
                         throw e;
                     }
                     // 直连失败换镜像再试一次（国内网络下 GitHub 直连经常超时）
-                    Http.download(MIRROR + r.fullApkUrl, dst, 8000, p);
+                    UpdateTransport.download(MIRROR + url, dst, p);
                 }
+                ApkVerifier.verify(app, dst, size, digest);
+                verifiedSha256 = ApkVerifier.hash(dst);
+                verifiedSize = dst.length();
             } catch (Http.Cancelled e) {
                 err = I18n.s(R.string.p34_module_cancelled);
             } catch (Throwable e) {
@@ -137,7 +156,9 @@ public final class FullPack {
             } finally {
                 running = false;
                 final boolean ok = err.isEmpty();
-                final String m = ok ? (I18n.s(R.string.p34_module_downloaded_size, mb(dst.length()))) : err;
+                final String boundary = I18n.s(digest == null
+                        ? R.string.update_security_signer_boundary : R.string.update_security_digest_boundary);
+                final String m = ok ? (I18n.s(R.string.p34_module_downloaded_size, mb(dst.length())) + boundary) : err;
                 final File out = ok ? dst : null;
                 MAIN.post(() -> cb.onDone(ok, m, out));
             }
@@ -176,10 +197,30 @@ public final class FullPack {
 
     /** 拉起系统安装器（覆盖安装，签名与 applicationId 一致）。 */
     public static void install(Activity a, File apk) {
+        if (a.isFinishing() || a.isDestroyed()) return;
         if (apk == null || !apk.exists() || apk.length() <= 0) {
             Toast.makeText(a, I18n.s(R.string.p34_module_apk_missing), Toast.LENGTH_SHORT).show();
             return;
         }
+        final String expectedHash = verifiedSha256;
+        final long expectedSize = verifiedSize;
+        AppExecutors.runBulk(() -> {
+            try {
+                if (!apk.getCanonicalFile().equals(target(a).getCanonicalFile()) || expectedHash == null)
+                    throw new SecurityException("APK was not verified by updater; download it again");
+                ApkVerifier.verify(a, apk, expectedSize, expectedHash);
+                MAIN.post(() -> launchInstaller(a, apk));
+            } catch (Exception e) {
+                MAIN.post(() -> {
+                    if (!a.isFinishing() && !a.isDestroyed())
+                        Toast.makeText(a, msg(e), Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private static void launchInstaller(Activity a, File apk) {
+        if (a.isFinishing() || a.isDestroyed()) return;
         try {
             Uri uri = FileProvider.getUriForFile(a, a.getPackageName() + ".fileprovider", apk);
             Intent i = new Intent(Intent.ACTION_VIEW);
