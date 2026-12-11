@@ -285,7 +285,7 @@ public class MainActivity extends Activity
         return tabManager.restore();
     }
 
-    /** 进程随时可能被回收，退到后台前先把标签快照落盘。 */
+    /** 提交不可变标签快照；后台尽力持久化，不承诺进程立即被杀时最后一帧必落盘。 */
     private void saveTabs() {
         tabManager.save();
     }
@@ -991,7 +991,7 @@ public class MainActivity extends Activity
         super.onResume();
         syncLocaleTexts();
         updateHomeStatus();
-        for (BrowserTab t : tabManager.all()) if (t.web != null) t.web.onResume();
+        tabManager.onHostResume();
         sheets.dismiss();
     }
 
@@ -1016,8 +1016,8 @@ public class MainActivity extends Activity
 
     @Override
     protected void onPause() {
-        for (BrowserTab t : tabManager.all()) if (t.web != null) t.web.onPause();
-        // 进程可能随时被回收，退到后台前先落盘标签快照
+        tabManager.onHostPause();
+        // 提交后台快照；不阻塞主线程，也不承诺立即杀进程时最后一次提交已落盘。
         saveTabs();
         super.onPause();
     }
@@ -1039,11 +1039,7 @@ public class MainActivity extends Activity
         if (proxy != null) proxy.dispose();
         if (tun != null) tun.destroy();
         if (dns != null) dns.destroy();
-        for (BrowserTab t : tabManager.all()) if (t.web != null) {
-            com.mica.browser.devtools.DevTools.release(t.web);
-            t.web.destroy();
-        }
-        tabManager.all().clear();
+        if (tabManager != null) tabManager.dispose();
         super.onDestroy();
     }
 }

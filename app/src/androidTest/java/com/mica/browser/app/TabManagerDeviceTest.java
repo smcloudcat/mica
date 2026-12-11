@@ -16,6 +16,7 @@ import android.widget.FrameLayout;
 
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.browser.TabManager;
+import com.mica.browser.browser.TabSessionRepository;
 import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.devtools.DevTools;
@@ -90,6 +91,8 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
         final Db database;
         final Object oldDb;
         final Object oldPrefs;
+        final Object oldRepository;
+        TabSessionRepository repository;
         final Map<Field, Object> devState = new LinkedHashMap<>();
         final List<WebView> created = new ArrayList<>();
         final boolean acceptedCookies;
@@ -105,6 +108,7 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
             root = new FrameLayout(context);
             oldDb = field(Db.class, "instance").get(null);
             oldPrefs = field(Prefs.class, "sp").get(null);
+            oldRepository = field(TabSessionRepository.class, "instance").get(null);
             for (String name : new String[]{"current", "curUrl", "curTitle", "pickedJson",
                     "lastReport", "lastReportTag", "pickListener", "reportListener"}) {
                 Field f = field(DevTools.class, name);
@@ -116,6 +120,8 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
             database = constructor.newInstance(context);
             try {
             field(Db.class, "instance").set(null, database);
+            field(TabSessionRepository.class, "instance").set(null, null);
+            repository = TabSessionRepository.get(context);
             SharedPreferences prefs = context.getSharedPreferences("fixture", Context.MODE_PRIVATE);
             prefs.edit().putBoolean("adblock", false).putBoolean("dev_mode", false)
                     .putInt("night_mode", Prefs.NIGHT_OFF).commit();
@@ -136,7 +142,9 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
                     });
             manager = new TabManager(new TestActivity(context), browserHost, this);
             } catch (Exception | AssertionError error) {
+                if (repository != null) repository.shutdownForTests();
                 database.close();
+                field(TabSessionRepository.class, "instance").set(null, oldRepository);
                 field(Db.class, "instance").set(null, oldDb);
                 field(Prefs.class, "sp").set(null, oldPrefs);
                 CookieManager.getInstance().setAcceptCookie(acceptedCookies);
@@ -197,7 +205,8 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
                 context.getBaseContext().deleteSharedPreferences(context.prefix + "fixture");
                 deleteTree(context.files);
             } finally {
-                // Restore process state even if a WebView/provider or fixture cleanup fails.
+                // Restore process state only after tearDown's off-main drain has completed.
+                field(TabSessionRepository.class, "instance").set(null, oldRepository);
                 field(Db.class, "instance").set(null, oldDb);
                 field(Prefs.class, "sp").set(null, oldPrefs);
                 CookieManager.getInstance().setAcceptCookie(acceptedCookies);
@@ -216,6 +225,10 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
 
     @Override protected void setUp() throws Exception {
         super.setUp();
+        TabSessionRepository previous = (TabSessionRepository)
+                field(TabSessionRepository.class, "instance").get(null);
+        if (previous != null) assertTrue("Previous session writer must be idle before Db swap",
+                previous.awaitIdleForTests(10, TimeUnit.SECONDS));
         final Exception[] failure = new Exception[1];
         getInstrumentation().runOnMainSync(() -> {
             try { fixture = new Fixture(); } catch (Exception error) { failure[0] = error; }
@@ -226,11 +239,40 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
     @Override protected void tearDown() throws Exception {
         final Exception[] failure = new Exception[1];
         try {
+            if (fixture != null) {
+                assertTrue("Drain isolated saves before closing DB or restoring singletons",
+                        fixture.repository.awaitIdleForTests(10, TimeUnit.SECONDS));
+                fixture.repository.shutdownForTests();
+            }
             getInstrumentation().runOnMainSync(() -> {
                 try { if (fixture != null) fixture.dispose(); } catch (Exception error) { failure[0] = error; }
             });
             if (failure[0] != null) throw failure[0];
         } finally { super.tearDown(); }
+    }
+
+    public void testAsyncSaveDrainsIntoOnlyTheIsolatedDatabase() throws Throwable {
+        runTestOnUiThread(() -> {
+            fixture.manager.newTab(false);
+            BrowserTab normal = fixture.manager.current();
+            normal.isHome = false;
+            normal.url = "https://isolated.invalid/session";
+            normal.title = "isolated-title";
+            fixture.manager.save();
+        });
+        assertTrue(fixture.repository.awaitIdleForTests(10, TimeUnit.SECONDS));
+        Db.TabSession saved = fixture.database.loadTabSession(99);
+        assertEquals(1, saved.rows.size());
+        assertEquals("https://isolated.invalid/session", saved.rows.get(0).url);
+        assertEquals(0, saved.selectedIndex);
+        assertSame(fixture.database, field(Db.class, "instance").get(null));
+        assertSame(fixture.repository, field(TabSessionRepository.class, "instance").get(null));
+        runTestOnUiThread(() -> {
+            fixture.manager.all().get(0).incognito = true;
+            fixture.manager.save();
+        });
+        assertTrue(fixture.repository.awaitIdleForTests(10, TimeUnit.SECONDS));
+        assertTrue(fixture.database.loadTabSession(0).rows.isEmpty());
     }
 
     public void testCloseFirstBackgroundKeepsLastTabIdentityAndAttachment() throws Throwable {
@@ -341,6 +383,127 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
             f.manager.onRenderGone(current); // Duplicate callback for an already removed renderer.
             assertEquals(3, f.toasts);
             f.assertMounted(f.manager.current());
+        });
+    }
+
+    private static final class LifecycleWebView extends WebView {
+        int pauses;
+        int resumes;
+        boolean paused;
+        LifecycleWebView(Context context) { super(context); }
+        @Override public void onPause() { super.onPause(); pauses++; paused = true; }
+        @Override public void onResume() { super.onResume(); resumes++; paused = false; }
+    }
+
+    private BrowserTab addLifecycleTab() {
+        BrowserTab tab = new BrowserTab(System.nanoTime(), false);
+        tab.web = new LifecycleWebView(fixture.context);
+        fixture.manager.all().add(tab);
+        return tab;
+    }
+
+    public void testLifecycleSwitchSameSelectionAndCloseRestoreExistingPage() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            BrowserTab first = addLifecycleTab();
+            BrowserTab second = addLifecycleTab();
+            LifecycleWebView one = (LifecycleWebView) first.web;
+            LifecycleWebView two = (LifecycleWebView) second.web;
+            f.manager.select(0);
+            assertEquals(1, one.resumes);
+            f.manager.select(1);
+            assertTrue(one.paused);
+            assertFalse(two.paused);
+            assertEquals(1, one.pauses);
+            assertEquals(1, two.resumes);
+            f.manager.select(1);
+            assertEquals(0, two.pauses);
+            assertEquals(1, two.resumes);
+            f.assertMounted(second);
+            f.manager.close(1);
+            assertNull(second.web);
+            assertSame(one, first.web);
+            assertFalse(one.paused);
+            assertEquals(2, one.resumes);
+            f.assertMounted(first);
+            f.manager.onHostPause();
+            f.manager.onHostResume();
+            assertEquals("Destroyed current must not receive later callbacks", 1, two.resumes);
+        });
+    }
+
+    public void testHostPauseSelectionAndResumeKeepPagesWithoutLifecycleChurn() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            BrowserTab first = addLifecycleTab();
+            BrowserTab second = addLifecycleTab();
+            LifecycleWebView one = (LifecycleWebView) first.web;
+            LifecycleWebView two = (LifecycleWebView) second.web;
+            f.manager.select(0);
+            f.manager.onHostPause();
+            f.manager.onHostPause();
+            assertEquals(1, one.pauses);
+            f.manager.select(1);
+            assertEquals(0, two.resumes);
+            assertEquals(1, two.pauses);
+            assertSame(one, first.web);
+            assertSame(two, second.web);
+            assertEquals(1, one.pauses);
+            assertEquals(1, two.pauses);
+            f.manager.onHostResume();
+            f.manager.onHostResume();
+            assertEquals(1, one.resumes);
+            assertEquals(1, two.resumes);
+            assertTrue(one.paused);
+            assertFalse(two.paused);
+            f.assertMounted(second);
+        });
+    }
+
+    public void testWindowPageCanBeSelectedWhilePausedWithoutBeingDiscarded() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.manager.newTab(false);
+            BrowserTab opener = f.manager.current();
+            f.manager.onHostPause();
+            BrowserTab popup = f.manager.createWindowTab(opener);
+            WebView existing = popup.web;
+            f.created.add(existing);
+            assertSame(existing, popup.web);
+            assertNull(existing.getParent());
+            f.manager.select(f.manager.all().indexOf(popup));
+            f.manager.onHostResume();
+            assertSame(existing, popup.web);
+            assertNotNull(opener.web);
+            f.assertMounted(popup);
+        });
+    }
+
+    public void testDisposePausesDestroysAndClearsWithoutCreatingReplacement() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            BrowserTab first = addLifecycleTab();
+            BrowserTab second = addLifecycleTab();
+            LifecycleWebView one = (LifecycleWebView) first.web;
+            LifecycleWebView two = (LifecycleWebView) second.web;
+            f.manager.select(0);
+            f.manager.select(1);
+            int selections = f.selections;
+            f.manager.dispose();
+            assertNull(first.web);
+            assertNull(second.web);
+            assertEquals(0, f.manager.all().size());
+            assertEquals(-1, f.manager.currentIndex());
+            assertNull(f.manager.current());
+            assertEquals(0, f.root.getChildCount());
+            assertEquals(1, one.pauses);
+            assertEquals(1, two.pauses);
+            f.manager.dispose();
+            f.manager.onHostResume();
+            f.manager.onHostPause();
+            assertEquals(1, one.resumes);
+            assertEquals(1, two.resumes);
+            assertEquals(selections, f.selections);
         });
     }
 

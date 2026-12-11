@@ -6,6 +6,9 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteException;
 import android.test.InstrumentationTestCase;
 
+import com.mica.browser.browser.TabSnapshot;
+import com.mica.browser.browser.TabSnapshotQueue;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -117,6 +120,47 @@ public final class TabSessionDeviceTest extends InstrumentationTestCase {
         assertSession(helper.loadTabSession(1), 0, "only");
         helper.saveTabs(Collections.emptyList(), 0);
         assertSession(helper.loadTabSession(1), -1);
+    }
+
+    public void testQueuedPrivateOnlySnapshotClearsPreviouslyCommittedNormalSession() {
+        helper.saveTabs(rows("old-first", "old-selected"), 1);
+        List<Runnable> work = new ArrayList<>();
+        TabSnapshotQueue queue = databaseQueue(work, new ArrayList<>());
+        long owner = queue.newOwner();
+        queue.save(owner, TabSnapshot.capture(Collections.singletonList(
+                new TabSnapshot.Entry("secret", "secret", false, true)), 0));
+        assertSession(helper.loadTabSession(0), 1, "old-first", "old-selected");
+        work.remove(0).run();
+        assertSession(helper.loadTabSession(1), -1);
+    }
+
+    public void testQueuedFailureKeepsCommittedRowsAndSelectionThenRecovers() {
+        helper.saveTabs(rows("old-first", "old-selected"), 1);
+        String before = storedRows();
+        helper.getWritableDatabase().execSQL("CREATE TRIGGER reject_index BEFORE INSERT ON tab_session "
+                + "BEGIN SELECT RAISE(ABORT, 'injected queued failure'); END");
+        List<Runnable> work = new ArrayList<>();
+        List<Exception> failures = new ArrayList<>();
+        TabSnapshotQueue queue = databaseQueue(work, failures);
+        long owner = queue.newOwner();
+        // An empty replacement still deletes rows before inserting metadata: failure must undo it.
+        queue.save(owner, TabSnapshot.capture(Collections.emptyList(), -1));
+        work.remove(0).run();
+        assertEquals(1, failures.size());
+        assertEquals(before, storedRows());
+        assertSession(helper.loadTabSession(0), 1, "old-first", "old-selected");
+        helper.getWritableDatabase().execSQL("DROP TRIGGER reject_index");
+        queue.save(owner, TabSnapshot.capture(Collections.emptyList(), -1));
+        work.remove(0).run();
+        assertSession(helper.loadTabSession(1), -1);
+    }
+
+    private TabSnapshotQueue databaseQueue(List<Runnable> work, List<Exception> failures) {
+        return new TabSnapshotQueue(work::add, snapshot -> {
+            List<Db.TabRow> values = new ArrayList<>();
+            for (TabSnapshot.Entry row : snapshot.rows) values.add(new Db.TabRow(row.url, row.title));
+            helper.saveTabs(values, snapshot.selectedIndex);
+        }, failures::add);
     }
 
     public void testSnapshotLimitNullRowsAndNullFields() {

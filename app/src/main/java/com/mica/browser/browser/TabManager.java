@@ -5,8 +5,8 @@ import com.mica.browser.i18n.I18n;
 
 import android.app.Activity;
 import android.view.ViewGroup;
+import android.webkit.WebView;
 
-import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.devtools.DevTools;
 import com.mica.browser.web.BrowserFactory;
@@ -23,8 +23,8 @@ import java.util.List;
  */
 public final class TabManager {
 
-    /** 持久化上限：再多也没人翻，反而拖慢冷启动。 */
-    private static final int MAX_SAVED = 30;
+    private final TabSessionRepository sessions;
+    private final long sessionOwner;
 
     public interface Host {
         ViewGroup contentHost();
@@ -43,11 +43,18 @@ public final class TabManager {
     private final Host host;
     private final List<BrowserTab> tabs = new ArrayList<>();
     private int currentIndex = -1;
+    private final TabLifecycleBudget<WebView> lifecycle = new TabLifecycleBudget<>(
+            new TabLifecycleBudget.Lifecycle<WebView>() {
+                @Override public void pause(WebView page) { page.onPause(); }
+                @Override public void resume(WebView page) { page.onResume(); }
+            });
 
     public TabManager(Activity activity, BrowserHost browserHost, Host host) {
         this.activity = activity;
         this.browserHost = browserHost;
         this.host = host;
+        sessions = TabSessionRepository.get(activity);
+        sessionOwner = sessions.newOwner();
     }
 
     public List<BrowserTab> all() {
@@ -79,11 +86,11 @@ public final class TabManager {
     public void select(int index) {
         if (index < 0 || index >= tabs.size()) return;
         BrowserTab prev = current();
-        if (prev != null && prev.web != null && prev.web.getParent() != null) {
+        BrowserTab tab = tabs.get(index);
+        if (prev != tab && prev != null && prev.web != null && prev.web.getParent() != null) {
             ((ViewGroup) prev.web.getParent()).removeView(prev.web);
         }
         currentIndex = index;
-        BrowserTab tab = tabs.get(index);
         boolean webCreated = tab.web == null;
         if (webCreated) {
             tab.web = BrowserFactory.create(activity, tab, browserHost);
@@ -91,6 +98,7 @@ public final class TabManager {
         if (tab.web.getParent() == null) {
             host.contentHost().addView(tab.web);
         }
+        lifecycle.select(tab.web);
         DevTools.setCurrent(tab.web);
         DevTools.setMeta(tab.web, tab.url, tab.title);
         if (TabState.needsInitialNavigation(webCreated, tab.isHome, tab.url)) {
@@ -162,11 +170,32 @@ public final class TabManager {
         nt.web = BrowserFactory.create(activity, nt, browserHost);
         nt.isHome = false;
         tabs.add(nt);
+        lifecycle.addBackground(nt.web);
         return nt;
+    }
+
+    /** Main-thread only; pauses this manager's pages, never process-wide JavaScript timers. */
+    public void onHostPause() {
+        lifecycle.setHostResumed(false);
+    }
+
+    /** Only the selected live page resumes; background pages retain their DOM and history. */
+    public void onHostResume() {
+        lifecycle.setHostResumed(true);
+    }
+
+    /** Main-thread teardown, unlike closeAll(): never creates a replacement or saves a session. */
+    public void dispose() {
+        lifecycle.setHostResumed(false);
+        for (BrowserTab tab : new ArrayList<>(tabs)) destroy(tab);
+        tabs.clear();
+        currentIndex = -1;
+        lifecycle.clear();
     }
 
     private void destroy(BrowserTab tab) {
         if (tab == null || tab.web == null) return;
+        lifecycle.remove(tab.web);
         if (tab.web.getParent() != null) ((ViewGroup) tab.web.getParent()).removeView(tab.web);
         DevTools.release(tab.web);
         tab.web.stopLoading();
@@ -183,16 +212,16 @@ public final class TabManager {
      * @return 是否恢复出了标签（false 表示调用方需要新建一个）
      */
     public boolean restore() {
-        Db.TabSession session;
+        TabSnapshot session;
         try {
-            session = Db.get(activity).loadTabSession(Prefs.getInt(activity, "tab_cur", 0));
+            session = sessions.restore(Prefs.getInt(activity, "tab_cur", 0));
         } catch (Exception e) {
             android.util.Log.w("MicaTabs", "读取标签快照失败", e);
             return false;
         }
-        List<Db.TabRow> rows = session.rows;
+        List<TabSnapshot.Entry> rows = session.rows;
         if (rows.isEmpty()) return false;
-        for (Db.TabRow r : rows) {
+        for (TabSnapshot.Entry r : rows) {
             BrowserTab tab = new BrowserTab(System.nanoTime(), false);
             String u = r.url == null ? "" : r.url;
             boolean home = u.isEmpty() || u.startsWith("mica://") || u.equals("about:home");
@@ -205,27 +234,15 @@ public final class TabManager {
         return true;
     }
 
-    /** 把当前标签快照写进数据库（跳过无痕标签）。 */
+    /** UI thread captures values only; the application-scoped worker performs database I/O. */
     public void save() {
-        if (tabs.isEmpty()) return;
-        BrowserTab cur = current();
-        List<Db.TabRow> rows = new ArrayList<>();
-        int curSaved = -1;
-        int lastSaved = 0;
-        for (BrowserTab t : tabs) {
-            if (t == null || t.incognito) continue;
-            if (rows.size() >= MAX_SAVED) break;
-            if (t == cur) curSaved = rows.size();
-            String u = t.isHome ? "" : (t.url == null ? "" : t.url);
-            rows.add(new Db.TabRow(u, t.title));
-            lastSaved = rows.size() - 1;
+        List<TabSnapshot.Entry> values = new ArrayList<>();
+        for (BrowserTab tab : tabs) {
+            values.add(tab == null ? null : new TabSnapshot.Entry(
+                    tab.url, tab.title, tab.isHome, tab.incognito));
         }
-        // 无痕或超出持久化上限的当前标签，回退到最后一个已保存普通标签。
-        // 保持同步：onPause 调用返回前落盘，避免异步任务尚未执行时进程被回收。
-        try {
-            Db.get(activity).saveTabs(rows, curSaved >= 0 ? curSaved : lastSaved);
-        } catch (Exception e) {
-            android.util.Log.w("MicaTabs", "保存标签快照失败，保留上次会话", e);
-        }
+        // Empty/all-private snapshots must clear the old normal session, not skip the save.
+        // Returning from onPause does NOT guarantee this best-effort async write has committed.
+        sessions.save(sessionOwner, TabSnapshot.capture(values, currentIndex));
     }
 }

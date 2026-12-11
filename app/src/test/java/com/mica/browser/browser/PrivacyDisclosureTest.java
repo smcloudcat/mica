@@ -25,7 +25,10 @@ public class PrivacyDisclosureTest {
     @Test public void everyExplicitPrivateTabCreationDisclosesLimit() throws Exception {
         String tabs = read("java/com/mica/browser/browser/TabManager.java");
         assertTrue(tabs.contains("if (incognito) host.toast(I18n.s(R.string.incognito_boundary))"));
-        assertTrue(tabs.contains("t == null || t.incognito"));
+        String snapshot = read("java/com/mica/browser/browser/TabSnapshot.java");
+        assertTrue(tabs.contains("tab.url, tab.title, tab.isHome, tab.incognito"));
+        assertTrue(tabs.contains("sessions.save(sessionOwner, TabSnapshot.capture(values, currentIndex))"));
+        assertTrue(snapshot.contains("tab == null || tab.incognito"));
         assertFalse(tabs.contains("removeAllCookies"));
     }
 }

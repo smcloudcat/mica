@@ -19,6 +19,7 @@ import com.mica.browser.ui.Theme;
 import com.mica.browser.ui.Ui;
 import com.mica.browser.ui.Widgets;
 import com.mica.browser.web.CertInfo;
+import com.mica.browser.web.CertTask;
 import com.mica.browser.web.SiteSecurity;
 
 /**
@@ -34,6 +35,8 @@ public final class CertSheet {
     private final String url;
     private final Sheet sheet;
     private final LinearLayout content;
+    private CertTask request;
+    private boolean closed;
     /** 当前页被拦下的混合内容条数（由调用方从标签页带过来）。 */
     private final int blocked;
 
@@ -41,12 +44,49 @@ public final class CertSheet {
     private static String cachedUrl;
     private static String cachedLocale;
 
+    private final android.app.Application.ActivityLifecycleCallbacks lifecycle =
+            new android.app.Application.ActivityLifecycleCallbacks() {
+        @Override public void onActivityCreated(android.app.Activity activity, android.os.Bundle state) { }
+        @Override public void onActivityStarted(android.app.Activity activity) { }
+        @Override public void onActivityResumed(android.app.Activity activity) { }
+        @Override public void onActivityPaused(android.app.Activity activity) { }
+        @Override public void onActivityStopped(android.app.Activity activity) { }
+        @Override public void onActivitySaveInstanceState(android.app.Activity activity, android.os.Bundle state) { }
+        @Override public void onActivityDestroyed(android.app.Activity activity) {
+            if (activity == a) close();
+        }
+    };
+
+    private void close() {
+        if (closed) return;
+        closed = true;
+        if (request != null) request.cancel();
+        request = null;
+        a.unregisterActivityLifecycleCallbacks(lifecycle);
+    }
+
+    private boolean canDeliver(CertTask task) {
+        return !closed && request == task && sheet.isShown()
+                && !a.isFinishing() && !a.isDestroyed()
+                && sheet.overlayView().isAttachedToWindow();
+    }
+
     private CertSheet(MainActivity a, Theme t, String url, int blocked) {
         this.a = a;
         this.t = t;
         this.url = url;
         this.blocked = blocked;
-        sheet = new Sheet(a, t);
+        sheet = new Sheet(a, t) {
+            @Override public void dismiss() {
+                close(); // Cancel at dismiss, not after the exit animation.
+                super.dismiss();
+            }
+        };
+        sheet.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { }
+            @Override public void onViewDetachedFromWindow(View v) { close(); }
+        });
+        a.registerActivityLifecycleCallbacks(lifecycle);
         sheet.title(I18n.s(R.string.menu_site_info));
         sheet.maxHeightRatio(0.9f);
         content = sheet.body();
@@ -199,17 +239,45 @@ public final class CertSheet {
     }
 
     private void load() {
+        if (closed) return;
+        if (request != null) request.cancel();
         final String target = url;
         final String locale = I18n.localeTag();
-        AppExecutors.run(() -> {
-            CertInfo.Result r = CertInfo.fetch(target);
-            a.runOnUiThread(() -> {
-                cached = r;
-                cachedUrl = target;
-                cachedLocale = locale;
-                if (sheet.isShown()) build();
+        CertTask task = new CertTask(expired -> a.runOnUiThread(() -> {
+            if (!canDeliver(expired)) return;
+            expired.deliverTimeout(() -> {
+                CertInfo.Result failure = new CertInfo.Result();
+                failure.error = "SocketTimeoutException: Certificate inspection deadline exceeded";
+                accept(failure, target, locale);
             });
-        });
+        }));
+        request = task;
+        try {
+            task.attach(AppExecutors.io().submit(() -> {
+                CertInfo.Result result;
+                try {
+                    result = CertInfo.fetch(target, task);
+                } finally {
+                    task.finish();
+                }
+                a.runOnUiThread(() -> {
+                    if (!canDeliver(task)) return;
+                    task.deliver(() -> accept(result, target, locale));
+                });
+            }));
+        } catch (RuntimeException rejected) {
+            task.cancel();
+            CertInfo.Result failure = new CertInfo.Result();
+            failure.error = rejected.getClass().getSimpleName();
+            if (!closed) accept(failure, target, locale);
+        }
+    }
+
+    private void accept(CertInfo.Result result, String target, String locale) {
+        cached = result;
+        cachedUrl = target;
+        cachedLocale = locale;
+        if (sheet.isShown()) build();
     }
 
     // ---------------------------------------------------------------- 组件

@@ -68,6 +68,12 @@ public final class CertInfo {
 
     /** 阻塞调用，请放在后台线程。 */
     public static Result fetch(String url) {
+        CertTask task = new CertTask(null);
+        try { return fetch(url, task); } finally { task.finish(); }
+    }
+
+    /** The caller owns task cancellation and completion. No HTTP request or credentials are sent. */
+    public static Result fetch(String url, CertTask task) {
         Result r = new Result();
         String host;
         int port = 443;
@@ -88,11 +94,16 @@ public final class CertInfo {
 
         SSLSocket socket = null;
         try {
+            task.check();
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(null, new TrustManager[]{TRUST_ALL}, new SecureRandom());
             socket = (SSLSocket) ctx.getSocketFactory().createSocket();
-            socket.connect(new InetSocketAddress(host, port), 8000);
-            socket.setSoTimeout(8000);
+            task.attach(socket);
+            // Register the socket before hostname resolution; cancellation also interrupts the worker.
+            InetSocketAddress address = new InetSocketAddress(host, port);
+            task.check();
+            socket.connect(address, task.timeout(8000));
+            socket.setSoTimeout(task.timeout(8000));
             try {
                 SSLParameters p = socket.getSSLParameters();
                 p.setServerNames(Collections.singletonList(new SNIHostName(host)));
@@ -101,7 +112,9 @@ public final class CertInfo {
                 // 忽略：SNI 只接受域名，IP 直连时跳过
                 Logs.d("cert", "设置 SNI 失败（IP 直连属正常）", e);
             }
+            task.check();
             socket.startHandshake();
+            task.check();
             SSLSession session = socket.getSession();
             r.protocol = session.getProtocol();
             r.cipher = session.getCipherSuite();
@@ -112,14 +125,15 @@ public final class CertInfo {
                 }
             }
             if (r.chain.isEmpty()) r.error = I18n.s(R.string.p34_module_no_certificate);
+            task.check();
         } catch (Throwable t) {
             r.error = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : "：" + t.getMessage());
         } finally {
+            task.detach(socket);
             try {
                 if (socket != null) socket.close();
             } catch (Throwable e) {
-                // 忽略：部分站点不支持 SNI 扩展，退回默认握手
-                Logs.d("cert", "设置 SNI 失败", e);
+                Logs.d("cert", "Certificate socket close failed", e);
             }
         }
         return r;
