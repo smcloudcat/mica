@@ -16,6 +16,7 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import com.mica.browser.app.AppExecutors;
+import com.mica.browser.app.BackNavigation;
 import com.mica.browser.app.IntentRouter;
 import com.mica.browser.app.Logs;
 import com.mica.browser.browser.BrowserTab;
@@ -923,33 +924,42 @@ public class MainActivity extends Activity
 
     /** 两种系统入口共用同一优先链，一次返回只消费一个层级。 */
     private boolean handleBack() {
-        if (page.isFullscreen()) {
-            page.hideFullscreen();
-            return true;
-        }
-        if (sheets.isShowing()) {
-            sheets.dismiss();
-            return true;
-        }
-        if (TabsOverlay.isShowing()) {
-            TabsOverlay.hide();
-            return true;
-        }
-        BrowserTab t = current();
-        // 阅读模式下返回键先退阅读，不然会直接跳出网页
-        if (t != null && t.reading) {
-            toggleRead();
-            return true;
-        }
-        if (t != null && t.web != null && t.web.canGoBack()) {
-            t.web.goBack();
-            return true;
-        }
-        if (t != null && !t.isHome) {
-            showHome();
-            return true;
-        }
-        return false;
+        return BackNavigation.dispatch(new BackNavigation.Actions() {
+            private BrowserTab tab;
+
+            @Override public boolean tryConsume(BackNavigation.Stage stage) {
+                switch (stage) {
+                    case FULLSCREEN:
+                        if (!page.isFullscreen()) return false;
+                        page.hideFullscreen();
+                        return true;
+                    case SHEET:
+                        if (!sheets.isShowing()) return false;
+                        sheets.dismiss();
+                        return true;
+                    case TABS:
+                        if (!TabsOverlay.isShowing()) return false;
+                        TabsOverlay.hide();
+                        return true;
+                    case READING:
+                        // Snapshot only after overlays decline, as before extraction.
+                        tab = current();
+                        if (tab == null || !tab.reading) return false;
+                        toggleRead();
+                        return true;
+                    case WEB_HISTORY:
+                        if (tab == null || tab.web == null || !tab.web.canGoBack()) return false;
+                        tab.web.goBack();
+                        return true;
+                    case HOME:
+                        if (tab == null || tab.isHome) return false;
+                        showHome();
+                        return true;
+                    default:
+                        throw new AssertionError(stage);
+                }
+            }
+        });
     }
 
     /** 将新 API 隔离，确保 minSdk 29 的类加载不依赖 android.window。 */

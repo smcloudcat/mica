@@ -59,19 +59,28 @@ public class BackNavigationContractTest {
         assertTrue(source.contains("if (!handleBack()) super.onBackPressed()"));
         String chain = source.substring(source.indexOf("private boolean handleBack()"),
                 source.indexOf("private static final class Api33Back"));
-        String[] order = {"page.isFullscreen()", "sheets.isShowing()", "TabsOverlay.isShowing()",
-                "t.reading", "t.web.canGoBack()", "!t.isHome"};
-        int previous = -1;
-        for (String condition : order) {
-            int current = chain.indexOf(condition);
-            assertTrue("Missing or reordered back stage: " + condition, current > previous);
-            int returnAt = chain.indexOf("return true;", current);
-            assertTrue("Each stage must consume back: " + condition, returnAt > current);
-            if (previous >= 0) {
-                assertTrue(chain.indexOf("return true;", previous) < current);
-            }
-            previous = current;
+        assertTrue(chain.contains("return BackNavigation.dispatch(new BackNavigation.Actions()"));
+        String[][] bindings = {
+                {"FULLSCREEN", "page.isFullscreen()", "page.hideFullscreen();"},
+                {"SHEET", "sheets.isShowing()", "sheets.dismiss();"},
+                {"TABS", "TabsOverlay.isShowing()", "TabsOverlay.hide();"},
+                {"READING", "tab.reading", "toggleRead();"},
+                {"WEB_HISTORY", "tab.web.canGoBack()", "tab.web.goBack();"},
+                {"HOME", "tab.isHome", "showHome();"}
+        };
+        for (String[] binding : bindings) {
+            int start = chain.indexOf("case " + binding[0] + ":");
+            assertTrue("Missing production stage binding: " + binding[0], start >= 0);
+            int end = chain.indexOf("case ", start + 5);
+            if (end < 0) end = chain.indexOf("default:", start);
+            String branch = chain.substring(start, end);
+            assertTrue(branch.contains(binding[1]));
+            assertTrue(branch.contains(binding[2]));
+            assertTrue(branch.contains("return false;"));
+            assertTrue(branch.contains("return true;"));
         }
-        assertTrue(chain.contains("return false;"));
+        assertTrue(chain.indexOf("tab = current();") > chain.indexOf("case READING:"));
+        assertTrue(chain.indexOf("tab = current();") < chain.indexOf("case WEB_HISTORY:"));
+        assertTrue(chain.contains("tab == null || tab.web == null"));
     }
 }
