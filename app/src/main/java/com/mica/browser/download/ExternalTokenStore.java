@@ -54,6 +54,22 @@ public final class ExternalTokenStore {
         }
     }
 
+    // Package-scoped entry points keep the real backend and production locking/thread guard,
+    // while allowing device tests to own every persistent resource independently.
+    static String load(File file, SharedPreferences prefs, String alias) throws Exception {
+        requireWorker();
+        synchronized (ExternalTokenStore.class) {
+            return load(new AndroidBackend(file, prefs, alias));
+        }
+    }
+
+    static void save(File file, SharedPreferences prefs, String alias, String value) throws Exception {
+        requireWorker();
+        synchronized (ExternalTokenStore.class) {
+            save(new AndroidBackend(file, prefs, alias), value);
+        }
+    }
+
     private static void requireWorker() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("Token storage requires a worker thread");
@@ -144,9 +160,15 @@ public final class ExternalTokenStore {
     private static final class AndroidBackend implements Backend {
         private final AtomicFile file;
         private final SharedPreferences prefs;
+        private final String alias;
         AndroidBackend(Context context) {
-            file = new AtomicFile(new File(context.getNoBackupFilesDir(), FILE));
-            prefs = context.getSharedPreferences("mica_prefs", Context.MODE_PRIVATE);
+            this(new File(context.getNoBackupFilesDir(), FILE),
+                    context.getSharedPreferences("mica_prefs", Context.MODE_PRIVATE), ALIAS);
+        }
+        AndroidBackend(File file, SharedPreferences prefs, String alias) {
+            this.file = new AtomicFile(file);
+            this.prefs = prefs;
+            this.alias = alias;
         }
         @Override public byte[] read() throws Exception {
             File base = file.getBaseFile();
@@ -157,10 +179,10 @@ public final class ExternalTokenStore {
         @Override public SecretKey key(boolean create) throws Exception {
             KeyStore store = KeyStore.getInstance("AndroidKeyStore");
             store.load(null);
-            if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);
+            if (store.containsAlias(alias)) return (SecretKey) store.getKey(alias, null);
             if (!create) throw new IOException("Token key unavailable");
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+            generator.init(new KeyGenParameterSpec.Builder(alias,
                     KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
