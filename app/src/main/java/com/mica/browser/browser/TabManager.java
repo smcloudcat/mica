@@ -183,14 +183,15 @@ public final class TabManager {
      * @return 是否恢复出了标签（false 表示调用方需要新建一个）
      */
     public boolean restore() {
-        List<Db.TabRow> rows;
+        Db.TabSession session;
         try {
-            rows = Db.get(activity).loadTabs();
+            session = Db.get(activity).loadTabSession(Prefs.getInt(activity, "tab_cur", 0));
         } catch (Exception e) {
             android.util.Log.w("MicaTabs", "读取标签快照失败", e);
             return false;
         }
-        if (rows == null || rows.isEmpty()) return false;
+        List<Db.TabRow> rows = session.rows;
+        if (rows.isEmpty()) return false;
         for (Db.TabRow r : rows) {
             BrowserTab tab = new BrowserTab(System.nanoTime(), false);
             String u = r.url == null ? "" : r.url;
@@ -200,9 +201,7 @@ public final class TabManager {
             tab.title = r.title == null ? "" : r.title;
             tabs.add(tab);
         }
-        int idx = Prefs.getInt(activity, "tab_cur", 0);
-        if (idx < 0 || idx >= tabs.size()) idx = 0;
-        select(idx);
+        select(session.selectedIndex);
         return true;
     }
 
@@ -221,8 +220,12 @@ public final class TabManager {
             rows.add(new Db.TabRow(u, t.title));
             lastSaved = rows.size() - 1;
         }
-        Db.get(activity).saveTabs(rows);
-        // 当前是无痕标签时，回到无痕页之前的那个普通标签，而不是第 1 个
-        Prefs.setInt(activity, "tab_cur", curSaved >= 0 ? curSaved : lastSaved);
+        // 无痕或超出持久化上限的当前标签，回退到最后一个已保存普通标签。
+        // 保持同步：onPause 调用返回前落盘，避免异步任务尚未执行时进程被回收。
+        try {
+            Db.get(activity).saveTabs(rows, curSaved >= 0 ? curSaved : lastSaved);
+        } catch (Exception e) {
+            android.util.Log.w("MicaTabs", "保存标签快照失败，保留上次会话", e);
+        }
     }
 }

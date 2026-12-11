@@ -15,8 +15,8 @@ import java.util.List;
 public class Db extends SQLiteOpenHelper {
 
     private static final String NAME = "mica.db";
-    /** v2：新增 tabs 表，用于冷启动恢复标签页。 */
-    private static final int VERSION = 2;
+    /** v3：标签快照与选中索引在同一 SQLite 事务中存储。 */
+    private static final int VERSION = 3;
     /** 最多恢复的标签数，防止异常情况下列表无限增长。 */
     private static final int MAX_TABS = 30;
     private static Db instance;
@@ -43,13 +43,29 @@ public class Db extends SQLiteOpenHelper {
         }
     }
 
+    /** Rows and their selected index always describe the same committed snapshot. */
+    public static final class TabSession {
+        public final List<TabRow> rows;
+        public final int selectedIndex;
+
+        private TabSession(List<TabRow> rows, int selectedIndex) {
+            this.rows = rows;
+            this.selectedIndex = selectedIndex;
+        }
+    }
+
     public static synchronized Db get(Context c) {
         if (instance == null) instance = new Db(c.getApplicationContext());
         return instance;
     }
 
     private Db(Context c) {
-        super(c, NAME, null, VERSION);
+        this(c, NAME);
+    }
+
+    /** Package-private named helper for isolated device tests; never replaces the singleton. */
+    Db(Context c, String databaseName) {
+        super(c, databaseName, null, VERSION);
     }
 
     @Override
@@ -58,11 +74,19 @@ public class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, title TEXT, ts INTEGER)");
         db.execSQL("CREATE INDEX idx_history_ts ON history(ts DESC)");
         createTabs(db);
+        createTabSession(db);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldV, int newV) {
         if (oldV < 2) createTabs(db);
+        // No initial row: legacy tabs still use the old Prefs index until the first save.
+        if (oldV < 3) createTabSession(db);
+    }
+
+    private void createTabSession(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS tab_session("
+                + "id INTEGER PRIMARY KEY CHECK(id=1), selected_idx INTEGER NOT NULL)");
     }
 
     private void createTabs(SQLiteDatabase db) {
@@ -74,19 +98,19 @@ public class Db extends SQLiteOpenHelper {
     // ---------------------------------------------------------------- 标签会话
 
     /**
-     * 覆盖写入当前标签快照。无痕标签不落盘（隐私），最多保留 {@link #MAX_TABS} 个。
-     * 整表替换而不是增量更新，避免残留已关闭的标签。
+     * Replace rows and selected index atomically. A failed insert must throw so the
+     * delete and every earlier insert roll back; callers must not publish another index.
+     * The caller filters incognito tabs before invoking this method.
      */
-    public void saveTabs(List<TabRow> rows) {
-        SQLiteDatabase db = null;
+    public void saveTabs(List<TabRow> rows, int selectedIndex) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
         try {
-            db = getWritableDatabase();
-            db.beginTransaction();
             db.delete("tabs", null, null);
+            ContentValues v = new ContentValues();
+            int n = 0;
+            long now = System.currentTimeMillis();
             if (rows != null) {
-                ContentValues v = new ContentValues();
-                int n = 0;
-                long now = System.currentTimeMillis();
                 for (TabRow r : rows) {
                     if (r == null) continue;
                     if (n >= MAX_TABS) break;
@@ -95,43 +119,54 @@ public class Db extends SQLiteOpenHelper {
                     v.put("title", r.title == null ? "" : r.title);
                     v.put("idx", n);
                     v.put("ts", now);
-                    db.insert("tabs", null, v);
+                    db.insertOrThrow("tabs", null, v);
                     n++;
                 }
             }
+            db.delete("tab_session", null, null);
+            v.clear();
+            v.put("id", 1);
+            v.put("selected_idx", normalizeTabIndex(selectedIndex, n));
+            db.insertOrThrow("tab_session", null, v);
             db.setTransactionSuccessful();
-        } catch (Exception e) {
-            android.util.Log.w("MicaDb", "saveTabs 失败: " + e);
         } finally {
-            if (db != null) {
-                try {
-                    db.endTransaction();
-                } catch (Exception e) {
-                    // 忽略：事务已在 finally 里回滚，endTransaction 失败不改变数据结果
-                }
-            }
+            db.endTransaction();
         }
     }
 
-    /** 按原始顺序读出标签快照；没有记录时返回空表。 */
-    public List<TabRow> loadTabs() {
-        List<TabRow> out = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT url, title FROM tabs ORDER BY idx ASC", null)) {
-            while (c.moveToNext()) {
-                out.add(new TabRow(c.getString(0), c.getString(1)));
+    /** A read transaction prevents mixing rows with an index from a later save. */
+    public TabSession loadTabSession(int legacySelectedIndex) {
+        SQLiteDatabase db = getReadableDatabase();
+        db.beginTransaction();
+        try {
+            List<TabRow> rows = new ArrayList<>();
+            try (Cursor c = db.rawQuery(
+                    "SELECT url, title FROM tabs ORDER BY idx ASC LIMIT " + MAX_TABS, null)) {
+                while (c.moveToNext()) rows.add(new TabRow(c.getString(0), c.getString(1)));
             }
-        } catch (Exception e) {
-            android.util.Log.w("MicaDb", "loadTabs 失败: " + e);
+            int selectedIndex = legacySelectedIndex;
+            try (Cursor c = db.rawQuery("SELECT selected_idx FROM tab_session WHERE id=1", null)) {
+                if (c.moveToFirst()) selectedIndex = c.getInt(0);
+            }
+            TabSession session = new TabSession(rows, normalizeTabIndex(selectedIndex, rows.size()));
+            db.setTransactionSuccessful();
+            return session;
+        } finally {
+            db.endTransaction();
         }
-        return out;
     }
 
+    private static int normalizeTabIndex(int selectedIndex, int size) {
+        if (size == 0) return -1;
+        return selectedIndex >= 0 && selectedIndex < size ? selectedIndex : 0;
+    }
+
+    /** Clear the complete session rather than leaving stale selection metadata. */
     public void clearTabs() {
         try {
-            getWritableDatabase().delete("tabs", null, null);
+            saveTabs(null, -1);
         } catch (Exception e) {
-            android.util.Log.w("MicaDb", "clearTabs 失败: " + e);
+            Logs.w("db", "清空标签快照失败", e);
         }
     }
 
