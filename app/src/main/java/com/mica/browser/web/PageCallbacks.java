@@ -186,14 +186,15 @@ public final class PageCallbacks implements BrowserHost {
         if (!com.mica.browser.download.ExternalDownloader.claimDispatch(url,
                 android.os.SystemClock.elapsedRealtime())) return true; // 重复回调，静默吞掉
 
-        // Cookie 必须在主线程从 WebView 取，后台线程只拿成品字符串
+        // Do not even read WebView cookies until the explicit global opt-in is enabled.
         String cookie = "";
-        try {
-            String c = android.webkit.CookieManager.getInstance().getCookie(url);
-            if (c != null) cookie = c;
-        } catch (Throwable e) {
-            // 新增日志用英文：中文硬编码预算（I18nBurndownTest）卡得很紧
-            Logs.d("download", "cookie unavailable for download, dispatching without it", e);
+        if (com.mica.browser.download.ExternalDownloader.shareCookies(act)) {
+            try {
+                String c = android.webkit.CookieManager.getInstance().getCookie(url);
+                if (c != null) cookie = c;
+            } catch (Throwable e) {
+                Logs.d("download", "cookie unavailable for download, dispatching without it", e);
+            }
         }
 
         com.mica.browser.download.ExternalDownloader.Request req =

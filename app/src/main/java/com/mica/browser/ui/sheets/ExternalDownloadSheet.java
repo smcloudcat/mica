@@ -49,6 +49,10 @@ public final class ExternalDownloadSheet {
         TextView desc = Ui.text(a, I18n.s(R.string.extdl_description), 13f, t.textSecondary);
         desc.setLineSpacing(Ui.dp(a, 3), 1f);
         body.addView(desc);
+        TextView warning = Ui.text(a, I18n.s(R.string.extdl_local_service_warning),
+                13f, t.textSecondary);
+        warning.setPadding(0, Ui.dpi(a, 12), 0, 0);
+        body.addView(warning);
 
         // ---- 启用开关
         Widgets.Toggle toggle = new Widgets.Toggle(a)
@@ -64,6 +68,19 @@ public final class ExternalDownloadSheet {
         Ui.addRipple(toggleRow, Ui.round(0x00000000, Ui.dpi(a, 14)),
                 t.dark ? 0x18FFFFFF : 0x0D000000);
         body.addView(toggleRow);
+
+        Widgets.Toggle cookies = new Widgets.Toggle(a)
+                .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
+                .checked(ExternalDownloader.shareCookies(a))
+                .label(I18n.s(R.string.extdl_share_cookies));
+        LinearLayout cookieRow = Widgets.row(a, t, Icons.DOWNLOAD,
+                I18n.s(R.string.extdl_share_cookies),
+                I18n.s(R.string.extdl_share_cookies_sub), cookies, null);
+        cookies.setOnClickListener(v -> cookies.set(!cookies.isChecked()));
+        cookieRow.setOnClickListener(v -> cookies.set(!cookies.isChecked()));
+        Ui.addRipple(cookieRow, Ui.round(0x00000000, Ui.dpi(a, 14)),
+                t.dark ? 0x18FFFFFF : 0x0D000000);
+        body.addView(cookieRow);
 
         EditText port = field(a, t, body, R.string.extdl_port,
                 InputType.TYPE_CLASS_NUMBER,
@@ -122,6 +139,7 @@ public final class ExternalDownloadSheet {
                 return;
             }
             ExternalDownloader.setEnabled(a, toggle.isChecked());
+            ExternalDownloader.setShareCookies(a, cookies.isChecked());
             ExternalDownloader.setPort(a, p);
             ExternalDownloader.setToken(a, token.getText().toString());
             ExternalDownloader.setSkipExts(a, skip.getText().toString());

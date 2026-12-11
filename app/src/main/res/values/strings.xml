@@ -868,4 +868,8 @@
     <string name="update_security_install_confirm">安装包身份校验通过，是否交给系统安装器？</string>
     <string name="update_security_newer_required">需要更高版本的安装包</string>
     <string name="update_security_same_version_lite">为防止版本回退，不支持同版本精简版转完整版。请等待更高版本的完整版。</string>
+    <string name="extdl_share_cookies">全局共享下载 Cookie</string>
+    <string name="extdl_share_cookies_sub">默认关闭。开启后，所有交给外部下载器的下载都可能附带登录 Cookie；这不是逐站点授权。点击保存后生效。</string>
+    <string name="extdl_local_service_warning">本地端口和测试连接不能验证服务身份。其他本地应用可能冒充下载器；Cookie 可能授予账号访问权限。接管也会发送下载地址和来源页。请只连接你信任的服务。Token 为兼容协议仍放在 URL 查询参数中。</string>
+    <string name="plugin_input_rejected">插件读取失败或超过大小限制；未安装任何内容。</string>
 </resources>

@@ -10,8 +10,10 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.CookieHandler;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +55,8 @@ public final class ExternalDownloader {
     private static final String KEY_PORT = "extdl_port";
     private static final String KEY_TOKEN = "extdl_token";
     private static final String KEY_SKIP_EXTS = "extdl_skip_exts";
+    private static final String KEY_SHARE_COOKIES = "extdl_share_cookies";
+    static final boolean DEFAULT_SHARE_COOKIES = false;
 
     /** 连接超时：本地回环，2 秒足够判定「没在跑」，再长就是在让用户干等。 */
     private static final int CONNECT_TIMEOUT_MS = 2000;
@@ -74,6 +78,15 @@ public final class ExternalDownloader {
 
     public static void setEnabled(Context c, boolean v) {
         Prefs.setBool(c, KEY_ENABLED, v);
+    }
+
+    /** Global opt-in only; this is not per-site consent or local service authentication. */
+    public static boolean shareCookies(Context c) {
+        return Prefs.getBool(c, KEY_SHARE_COOKIES, DEFAULT_SHARE_COOKIES);
+    }
+
+    public static void setShareCookies(Context c, boolean v) {
+        Prefs.setBool(c, KEY_SHARE_COOKIES, v);
     }
 
     public static int port(Context c) {
@@ -278,7 +291,7 @@ public final class ExternalDownloader {
         if (port < 1 || port > 65535) return new PingResult(false, "");
         if (!canConnect(port)) return new PingResult(false, "");
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(base(port) + "/ping").openConnection();
+            HttpURLConnection conn = localConnection(base(port) + "/ping");
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -303,23 +316,29 @@ public final class ExternalDownloader {
      * <p>失败抛异常，由调用方回落系统下载并提示用户。</p>
      */
     public static String submit(Context c, Request req) throws Exception {
-        int port = port(c);
+        return submitWithSettings(port(c), token(c), shareCookies(c), req);
+    }
+
+    /** Real transport seam for synthetic tests: never reads or changes application preferences. */
+    static String submitWithSettings(int port, String token, boolean shareCookies, Request req)
+            throws Exception {
+        if (port < 1 || port > 65535) throw new IllegalArgumentException("Invalid local port");
         JSONObject body = new JSONObject();
         body.put("url", req.url);
         if (notEmpty(req.referer)) body.put("referer", req.referer);
-        if (notEmpty(req.cookie)) body.put("cookie", req.cookie);
+        // Check again here: callers must not bypass the global opt-in with a populated Request.
+        if (shareCookies && notEmpty(req.cookie)) body.put("cookie", req.cookie);
         if (notEmpty(req.fileName)) body.put("file_name", req.fileName);
         JSONObject headers = new JSONObject();
         headers.put("User-Agent", notEmpty(req.userAgent)
                 ? req.userAgent : "Mozilla/5.0 (Linux; Android)");
         body.put("headers", headers);
 
-        String token = token(c);
         String endpoint = base(port) + "/add" + (token.isEmpty()
                 ? "" : "?token=" + java.net.URLEncoder.encode(token, "UTF-8"));
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
 
-        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+        HttpURLConnection conn = localConnection(endpoint);
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -350,6 +369,18 @@ public final class ExternalDownloader {
         } finally {
             conn.disconnect();
         }
+    }
+
+    /** Never allow the local API to forward a task/token to a Location target or a proxy. */
+    private static HttpURLConnection localConnection(String endpoint) throws Exception {
+        // A process-wide handler could silently add ambient HTTP cookies. Do not mutate that
+        // global handler (other requests may be active); fail closed instead of sharing them.
+        if (CookieHandler.getDefault() != null) {
+            throw new IllegalStateException("Ambient HTTP cookie handler is not supported");
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection(Proxy.NO_PROXY);
+        conn.setInstanceFollowRedirects(false);
+        return conn;
     }
 
     private static String base(int port) {
