@@ -20,6 +20,9 @@ public class Db extends SQLiteOpenHelper {
     /** 最多恢复的标签数，防止异常情况下列表无限增长。 */
     private static final int MAX_TABS = 30;
     private static Db instance;
+    private final Object historyMutationLock = new Object();
+    private final HistoryWriteQueue historyWrites =
+            new HistoryWriteQueue(historyMutationLock, this::writeHistory);
 
     public static class Item {
         public long id;
@@ -170,25 +173,57 @@ public class Db extends SQLiteOpenHelper {
         }
     }
 
+    /**
+     * Non-blocking navigation submission. False means invalid/internal URL or a full/closed
+     * queue: drop this visit (no retry, no caller-runs fallback). Title must be read from
+     * WebView on the UI thread before calling. The singleton owns only application context.
+     */
+    public boolean enqueueHistory(String url, String title) {
+        if (!isHistoryUrl(url)) return false;
+        boolean accepted = historyWrites.offer(url, title, System.currentTimeMillis());
+        if (!accepted) Logs.w("db", "History queue full or closed; visit dropped", null);
+        return accepted;
+    }
+
+    private static boolean isHistoryUrl(String url) {
+        return url != null && !url.isEmpty() && !url.startsWith("mica://");
+    }
+
+    /** Synchronous compatibility entry point; navigation must use enqueueHistory. */
     public void addHistory(String url, String title) {
-        if (url == null || url.isEmpty()) return;
-        if (url.startsWith("mica://")) return;
+        if (!isHistoryUrl(url)) return;
+        synchronized (historyMutationLock) {
+            writeHistory(url, title, System.currentTimeMillis());
+        }
+    }
+
+    private void writeHistory(String url, String title, long timestamp) {
         try {
             SQLiteDatabase db = getWritableDatabase();
             ContentValues v = new ContentValues();
             v.put("url", url);
             v.put("title", title == null ? "" : title);
-            v.put("ts", System.currentTimeMillis());
+            v.put("ts", timestamp);
             long id = db.insertWithOnConflict("history", null, v, SQLiteDatabase.CONFLICT_IGNORE);
             if (id == -1) {
-                ContentValues u = new ContentValues();
-                u.put("ts", System.currentTimeMillis());
-                if (title != null && !title.isEmpty()) u.put("title", title);
                 db.execSQL("UPDATE history SET ts=?, title=COALESCE(NULLIF(?,''),title), visits=visits+1 WHERE url=?",
-                        new Object[]{System.currentTimeMillis(), title == null ? "" : title, url});
+                        new Object[]{timestamp, title == null ? "" : title, url});
             }
         } catch (Exception e) {
+            // Best effort, same as the previous synchronous API. Do not retry stale visits.
             Logs.w("db", "记录访问历史失败：" + url, e);
+        }
+    }
+
+    Object historyMutationLockForTest() { return historyMutationLock; }
+    boolean awaitHistoryIdleForTest(long timeoutMillis) throws InterruptedException {
+        return historyWrites.awaitIdle(timeoutMillis);
+    }
+
+    @Override public void close() {
+        synchronized (historyMutationLock) {
+            historyWrites.close();
+            super.close();
         }
     }
 
@@ -225,18 +260,28 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public void deleteHistory(String url) {
-        try {
-            getWritableDatabase().delete("history", "url=?", new String[]{url});
-        } catch (Exception e) {
-            Logs.w("db", "删除历史失败：" + url, e);
+        synchronized (historyMutationLock) {
+            // null is not a valid stored URL; it must not accidentally invalidate all jobs.
+            if (url == null) return;
+            historyWrites.invalidate(url);
+            try {
+                getWritableDatabase().delete("history", "url=?", new String[]{url});
+            } catch (Exception e) {
+                Logs.w("db", "删除历史失败：" + url, e);
+            }
         }
     }
 
     public void clearHistory() {
-        try {
-            getWritableDatabase().delete("history", null, null);
-        } catch (Exception e) {
-            Logs.w("db", "清空历史失败", e);
+        synchronized (historyMutationLock) {
+            // In-flight SQL finishes before this gate; all older pending visits are dropped.
+            // Submissions after invalidate() are new visits and may persist after the clear.
+            historyWrites.invalidate(null);
+            try {
+                getWritableDatabase().delete("history", null, null);
+            } catch (Exception e) {
+                Logs.w("db", "清空历史失败", e);
+            }
         }
     }
 

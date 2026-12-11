@@ -146,7 +146,7 @@ public final class BrowserFactory {
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 tab.url = url;
                 if (!tab.incognito && !isReload) {
-                    com.mica.browser.data.Db.get(a).addHistory(url, view.getTitle());
+                    com.mica.browser.data.Db.get(a).enqueueHistory(url, view.getTitle());
                 }
             }
 
