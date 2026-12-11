@@ -53,7 +53,7 @@ public final class DevTools {
      * 否则插件读到的 URL / 标题会串页。
      */
     public static void setMeta(WebView src, String url, String title) {
-        if (src != null && current != null && src != current) return;
+        if (src == null || src != current) return;
         setMeta(url, title);
     }
 

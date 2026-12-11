@@ -116,7 +116,7 @@ public final class BrowserFactory {
                 // 混合内容计数与策略都按新页重置
                 tab.mixedBlocked = 0;
                 SiteSecurity.applyTo(a, view, url);
-                if (!tab.incognito) DevTools.setCurrent(view);
+                PluginBridge.navigated(view, url);
                 DevTools.setMeta(view, url, null);
                 // 尽早挂 console 钩子（页面脚本可能马上就跑），失败也无害，
                 // onPageFinished 会再补一次

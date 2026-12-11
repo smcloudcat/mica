@@ -15,7 +15,6 @@ import org.json.JSONObject;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Random;
 import java.util.WeakHashMap;
 
 /**
@@ -27,8 +26,8 @@ import java.util.WeakHashMap;
  * <h3>权限</h3>
  * <p>{@code store / load} 必须带插件专属 token：token 由 {@link #tokenFor} 在主线程签发，
  * 只写进插件自己的闭包里，页面脚本既拿不到也猜不出。据此做到两件事 ——
- * 页面脚本无法读写插件配置，插件之间也各自独立命名空间。其余方法（日志、提示、
- * 取地址）不涉及用户数据，继续对页面开放。</p>
+ * 页面桥不暴露顶层 URL/标题：addJavascriptInterface 无法区分调用 frame。
+ * 插件门面直接从自己的 document 读取元数据，日志归属绑定的 WebView。</p>
  */
 public final class PluginBridge {
 
@@ -42,7 +41,9 @@ public final class PluginBridge {
     private final Activity activity;
     /** token → 插件 id。 */
     private final Map<String, String> tokens = new HashMap<>();
-    private final Random random = new Random();
+    private final java.security.SecureRandom random = new java.security.SecureRandom();
+    private java.lang.ref.WeakReference<WebView> owner = new java.lang.ref.WeakReference<>(null);
+    private volatile String pageUrl = "";
 
     public PluginBridge(Activity a) {
         this.activity = a;
@@ -51,6 +52,7 @@ public final class PluginBridge {
     /** 把自己登记到自己所属的 WebView 上。 */
     public void attach(WebView w) {
         if (w == null) return;
+        owner = new java.lang.ref.WeakReference<>(w);
         synchronized (REGISTRY) {
             REGISTRY.put(w, this);
         }
@@ -89,13 +91,19 @@ public final class PluginBridge {
         }
     }
 
+    /** Main-thread navigation cache, private to this WebView (never exposed as metadata). */
+    public static void navigated(WebView web, String url) {
+        PluginBridge bridge = of(web);
+        if (bridge != null) bridge.pageUrl = url == null ? "" : url;
+    }
+
     private MainActivity act() {
         return activity instanceof MainActivity ? (MainActivity) activity : null;
     }
 
     @JavascriptInterface
     public void log(String level, String msg) {
-        DevLog.add(DevTools.currentWeb(), level, msg);
+        DevLog.add(owner.get(), level, msg);
     }
 
     @JavascriptInterface
@@ -107,13 +115,13 @@ public final class PluginBridge {
 
     @JavascriptInterface
     public String url() {
-        // 注意：本方法运行在 WebView 的 JavaBridge 线程，不能直接碰 WebView
-        return DevTools.currentUrl();
+        // addJavascriptInterface is visible to every frame; do not expose top-level metadata.
+        return "";
     }
 
     @JavascriptInterface
     public String title() {
-        return DevTools.currentTitle();
+        return "";
     }
 
     /**
@@ -125,7 +133,7 @@ public final class PluginBridge {
     @JavascriptInterface
     public String hideCss() {
         if (!Prefs.adblock(activity)) return "";
-        return com.mica.browser.web.AdBlocker.hideCss(DevTools.currentUrl());
+        return com.mica.browser.web.AdBlocker.hideCss(pageUrl);
     }
 
     /**

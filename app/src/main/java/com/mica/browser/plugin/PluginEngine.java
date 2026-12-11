@@ -125,8 +125,8 @@ public final class PluginEngine {
         String pid = JSONObject.quote(m.id == null ? "" : m.id);
         StringBuilder sb = new StringBuilder(512);
         sb.append("var Mica=(function(n,t,pid){var a={")
-                .append("url:function(){try{return n.url();}catch(e){return '';}},")
-                .append("title:function(){try{return n.title();}catch(e){return '';}},")
+                .append("url:function(){try{return String(location.href);}catch(e){return '';}},")
+                .append("title:function(){try{return String(document.title);}catch(e){return '';}},")
                 .append("hideCss:function(){try{return n.hideCss();}catch(e){return '';}},");
         // log
         if (log) {
