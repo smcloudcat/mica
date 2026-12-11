@@ -62,7 +62,7 @@ public final class Widgets {
 
     public static TextView chip(Context c, Theme t, String text, int color) {
         TextView tv = Ui.text(c, text, 10.5f, color);
-        tv.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        tv.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         int ph = Ui.dpi(c, 7), pv = Ui.dpi(c, 3);
         tv.setPadding(ph, pv, ph, pv);
         tv.setBackground(Ui.round(Ui.alpha(color, 28), Ui.dpi(c, 6)));

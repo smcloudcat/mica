@@ -78,6 +78,8 @@ public class MainActivity extends Activity
     private DnsCoordinator dns;
     private TunCoordinator tun;
     private ProxyCoordinator proxy;
+    /** API 33+ 的注册清理动作；旧系统不加载 android.window 类型。 */
+    private Runnable unregisterBackCallback;
 
     // ---------------------------------------------------------------- 生命周期
 
@@ -123,6 +125,9 @@ public class MainActivity extends Activity
         proxy.bindBrain();
         proxy.restore();
         proxy.autoUpdateSubs();
+        if (Build.VERSION.SDK_INT >= 33) {
+            unregisterBackCallback = Api33Back.register(this);
+        }
     }
 
     private boolean resolveDark() {
@@ -894,35 +899,63 @@ public class MainActivity extends Activity
 
     // ---------------------------------------------------------------- 返回与生命周期
 
+    /** API 29–32 的返回入口；新系统由 OnBackInvokedDispatcher 分发。 */
     @Override
+    @SuppressWarnings("deprecation")
+    @android.annotation.SuppressLint("GestureBackNavigation") // Legacy API 29–32 entry only.
     public void onBackPressed() {
+        if (!handleBack()) super.onBackPressed();
+    }
+
+    /** 两种系统入口共用同一优先链，一次返回只消费一个层级。 */
+    private boolean handleBack() {
         if (page.isFullscreen()) {
             page.hideFullscreen();
-            return;
+            return true;
         }
         if (sheets.isShowing()) {
             sheets.dismiss();
-            return;
+            return true;
         }
         if (TabsOverlay.isShowing()) {
             TabsOverlay.hide();
-            return;
+            return true;
         }
         BrowserTab t = current();
         // 阅读模式下返回键先退阅读，不然会直接跳出网页
         if (t != null && t.reading) {
             toggleRead();
-            return;
+            return true;
         }
         if (t != null && t.web != null && t.web.canGoBack()) {
             t.web.goBack();
-            return;
+            return true;
         }
         if (t != null && !t.isHome) {
             showHome();
-            return;
+            return true;
         }
-        super.onBackPressed();
+        return false;
+    }
+
+    /** 将新 API 隔离，确保 minSdk 29 的类加载不依赖 android.window。 */
+    @android.annotation.TargetApi(33)
+    private static final class Api33Back {
+        static Runnable register(MainActivity activity) {
+            android.window.OnBackInvokedDispatcher dispatcher = activity.getOnBackInvokedDispatcher();
+            android.window.OnBackInvokedCallback callback = () -> {
+                if (!activity.handleBack()) {
+                    // 与 Android 12+ 的默认行为一致：根 Activity 退到后台，而非销毁会话。
+                    // 不再回调弃用的 onBackPressed（target 36 不保证调用该入口）。
+                    if (activity.isTaskRoot()) activity.moveTaskToBack(false);
+                    else activity.finish();
+                }
+            };
+            // DEFAULT 低于 IME 的系统优先级，让软键盘先响应返回。
+            dispatcher.registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            return () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+        }
     }
 
     @Override
@@ -986,6 +1019,10 @@ public class MainActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        if (unregisterBackCallback != null) {
+            unregisterBackCallback.run();
+            unregisterBackCallback = null;
+        }
         if (tun != null) tun.destroy();
         if (dns != null) dns.destroy();
         for (BrowserTab t : tabManager.all()) if (t.web != null) t.web.destroy();

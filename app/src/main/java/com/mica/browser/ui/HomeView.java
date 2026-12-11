@@ -109,7 +109,7 @@ public class HomeView extends FrameLayout {
 
         LinearLayout nameCol = Ui.column(a);
         TextView name = Ui.text(a, "Mica", 30f, t.textPrimary);
-        name.setTypeface(android.graphics.Typeface.create("sans-serif-light", 0));
+        name.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
         name.setLetterSpacing(0.12f);
         nameCol.addView(name);
         TextView tag = Ui.text(a, I18n.s(R.string.home_tagline), 11.5f, t.textTertiary);
