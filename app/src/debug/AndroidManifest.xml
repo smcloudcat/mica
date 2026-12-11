@@ -3,6 +3,11 @@
     <application>
         <!-- Instrumentation-only shell: no launcher/export, no release APK component. -->
         <activity
+            android:name="com.mica.browser.app.BackDispatchTestActivity"
+            android:exported="false"
+            android:enableOnBackInvokedCallback="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
             android:name="com.mica.browser.app.LifecycleTestActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
