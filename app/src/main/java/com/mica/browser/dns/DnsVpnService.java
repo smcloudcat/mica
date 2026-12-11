@@ -74,7 +74,9 @@ public class DnsVpnService extends VpnService {
     private FileInputStream tunIn;
     private FileOutputStream tunOut;
     private Thread worker;
-    private ExecutorService pool;
+    private static final int DNS_WORKERS = 6;
+    private static final int DNS_QUEUE_CAPACITY = 32;
+    private DnsRequestExecutor pool;
     private volatile boolean running;
 
     private DatagramSocket udpSocket;
@@ -270,7 +272,8 @@ public class DnsVpnService extends VpnService {
             DnsState.addLog("上游 UDP 初始化失败: " + e.getMessage());
         }
         running = true;
-        pool = Executors.newFixedThreadPool(6);
+        pool = new DnsRequestExecutor(DNS_WORKERS, DNS_QUEUE_CAPACITY,
+                AppExecutors.factory("dns-upstream"));
         // 收包循环不会自己结束（stop() 才让 running=false），必须独占线程而不是进池
         worker = AppExecutors.daemonThread("dns-loop", this::loop);
         worker.start();
@@ -297,7 +300,9 @@ public class DnsVpnService extends VpnService {
                 final byte[] query = IpPackets.udpPayload(pkt);
                 if (query.length < 12) continue;
                 final byte[] raw = pkt;
-                pool.execute(() -> handle(raw, query));
+                // On saturation, drop and let the caller retry. Even SERVFAIL would
+                // write the TUN from this reader and could stall further admission.
+                pool.tryExecute(() -> handle(raw, query));
             } catch (Throwable t) {
                 if (!running) break;
                 try {
@@ -445,7 +450,8 @@ public class DnsVpnService extends VpnService {
         }
         if (dohClient != null) dohClient.closeQuietly();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        if (!joinUntil(oldWorker, deadline) || !awaitUntil(pool, deadline)) {
+        if (!joinUntil(oldWorker, deadline)
+                || !awaitUntil(pool == null ? null : pool.executor(), deadline)) {
             // Fail closed: retain ownership/barrier and never publish stopped while an old task lives.
             throw new IllegalStateException("DNS threads did not stop after network cancellation");
         }
