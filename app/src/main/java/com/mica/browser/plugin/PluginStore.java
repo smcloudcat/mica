@@ -10,7 +10,6 @@ import android.util.Log;
 
 import com.mica.browser.data.Prefs;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -19,8 +18,6 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 /**
  * 插件的安装 / 列表 / 启停。插件都放在 filesDir/plugins/&lt;id&gt;/ 下，
@@ -60,7 +57,7 @@ public final class PluginStore {
         File mf = new File(dir, "manifest.json");
         if (!mf.exists()) return null;
         try {
-            String json = readText(mf);
+            String json = readManifest(mf);
             PluginManifest m = PluginManifest.parse(json);
             if (m.id.isEmpty()) m.id = dir.getName();
             if (m.name.isEmpty()) m.name = m.id;
@@ -114,7 +111,7 @@ public final class PluginStore {
             return r;
         }
 
-        static Result fail(String msg) {
+        public static Result fail(String msg) {
             Result r = new Result();
             r.message = msg;
             return r;
@@ -127,9 +124,7 @@ public final class PluginStore {
         boolean retained = false;
         try {
             stage = newStage(c);
-            File payload = new File(stage, "payload");
-            if (!payload.mkdir()) throw new java.io.IOException("Cannot create payload directory");
-            unzip(in, payload);
+            File payload = PluginImportBudget.stageZip(in, stage);
             File mf = new File(payload, "manifest.json");
             if (!mf.exists()) {
                 File[] kids = payload.listFiles();
@@ -142,7 +137,7 @@ public final class PluginStore {
                 }
             }
             if (!mf.exists()) return Result.fail(I18n.s(R.string.p34_module_manifest_missing));
-            PluginManifest m = PluginManifest.parse(readText(mf));
+            PluginManifest m = PluginManifest.parse(readManifest(mf));
             if (m.id.isEmpty()) m.id = "plugin-" + java.util.UUID.randomUUID();
             if (m.name.isEmpty()) m.name = m.id;
             if (m.js.isEmpty() && m.css.isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_manifest));
@@ -166,8 +161,9 @@ public final class PluginStore {
         File stage = null;
         boolean retained = false;
         try {
-            if (text == null || text.trim().isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_script));
-            if (text.length() > 1024 * 1024) throw new java.io.IOException("Userscript exceeds limit");
+            if (text == null) return Result.fail(I18n.s(R.string.p34_module_empty_script));
+            PluginImportBudget.validateText(text);
+            if (text.trim().isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_script));
             if (!text.contains("==UserScript==")) return Result.fail(I18n.s(R.string.p34_module_invalid_userscript));
             PluginManifest m = PluginManifest.parseUserscript(text, fileName);
             if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_script_id_failed));
@@ -214,7 +210,7 @@ public final class PluginStore {
             return Result.fail("Plugin stage is no longer available");
         }
         try {
-            PluginManifest m = PluginManifest.parse(readText(new File(r.payload, "manifest.json")));
+            PluginManifest m = PluginManifest.parse(readManifest(new File(r.payload, "manifest.json")));
             if (!safeId(m.id) || !m.id.equals(r.id)) throw new java.io.IOException("Invalid staged plugin id");
             PluginResource.validate(r.payload, m.js, m.css);
             recover(c);
@@ -312,7 +308,7 @@ public final class PluginStore {
                 File mf = new File(dest, "manifest.json");
                 if (mf.exists()) {
                     try {
-                        PluginManifest m = PluginManifest.parse(readText(mf));
+                        PluginManifest m = PluginManifest.parse(readManifest(mf));
                         m.id = "builtin-" + id;
                         writeText(mf, m.toJson());
                     } catch (Throwable e) {
@@ -339,59 +335,23 @@ public final class PluginStore {
         return true;
     }
 
+    static String readManifest(File f) throws Exception {
+        try (InputStream in = new FileInputStream(f)) {
+            return PluginImportBudget.readManifest(in);
+        }
+    }
+
     static String readText(File f) throws Exception {
         try (InputStream in = new FileInputStream(f)) {
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                if (bo.size() + n > 1024 * 1024) throw new java.io.IOException("Plugin text exceeds limit");
-                bo.write(buf, 0, n);
-            }
-            return bo.toString("UTF-8");
+            return PluginImportBudget.readText(in);
         }
     }
 
     static void writeText(File f, String s) throws Exception {
+        if ("manifest.json".equals(f.getName())) PluginImportBudget.validateManifest(s);
+        else PluginImportBudget.validateText(s);
         try (OutputStream out = new FileOutputStream(f)) {
             out.write(s.getBytes("UTF-8"));
-        }
-    }
-
-    private static void unzip(InputStream in, File dir) throws Exception {
-        try (ZipInputStream zi = new ZipInputStream(in)) {
-            ZipEntry e;
-            byte[] buf = new byte[8192];
-            long total = 0;
-            int entries = 0;
-            while ((e = zi.getNextEntry()) != null) {
-                if (++entries > 256) throw new java.io.IOException("Too many ZIP entries");
-                String name = e.getName();
-                if (name.contains("..") || name.startsWith("/") || name.contains("\\")
-                        || name.contains(":")) throw new java.io.IOException("Unsafe ZIP path");
-                File out = new File(dir, name);
-                if (!out.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) {
-                    throw new java.io.IOException("ZIP entry escapes staging directory");
-                }
-                if (e.isDirectory()) {
-                    out.mkdirs();
-                    continue;
-                }
-                File parent = out.getParentFile();
-                if (parent != null && !parent.exists()) parent.mkdirs();
-                try (OutputStream os = new FileOutputStream(out)) {
-                    int n;
-                    long size = 0;
-                    while ((n = zi.read(buf)) > 0) {
-                        size += n;
-                        total += n;
-                        if (size > 1024 * 1024 || total > 8 * 1024 * 1024) {
-                            throw new java.io.IOException("ZIP resource limit exceeded");
-                        }
-                        os.write(buf, 0, n);
-                    }
-                }
-            }
         }
     }
 

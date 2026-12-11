@@ -527,14 +527,7 @@ public class MainActivity extends Activity
     }
 
     private static byte[] readAll(java.io.InputStream in) throws java.io.IOException {
-        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            if (bo.size() + n > 8 * 1024 * 1024) throw new java.io.IOException("Plugin input exceeds limit");
-            bo.write(buf, 0, n);
-        }
-        return bo.toByteArray();
+        return com.mica.browser.plugin.PluginImportBudget.readInput(in);
     }
 
     /** 取文件选择器里的文件名（用来给脚本起名）。 */
@@ -572,9 +565,13 @@ public class MainActivity extends Activity
                     } else {
                         // 不是 zip 就当成油猴脚本（.user.js）安装
                         r = PluginStore.installUserscript(this, displayName,
-                                new String(data, "UTF-8"));
+                                com.mica.browser.plugin.PluginImportBudget.readText(
+                                        new java.io.ByteArrayInputStream(data)));
                     }
                 }
+            } catch (java.io.IOException e) {
+                Logs.w("plugin", "Plugin input rejected: " + displayName, e);
+                r = PluginStore.Result.fail(I18n.s(R.string.plugin_input_rejected));
             } catch (Throwable t) {
                 Logs.w("plugin", "读取插件包失败：" + displayName, t);
                 r = null;
