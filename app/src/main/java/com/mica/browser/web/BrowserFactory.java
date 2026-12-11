@@ -1,6 +1,7 @@
 package com.mica.browser.web;
 
 import com.mica.browser.app.Logs;
+import com.mica.browser.app.ExternalIntentPolicy;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -99,12 +100,14 @@ public final class BrowserFactory {
         w.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return handleUrl(request.getUrl().toString(), tab, host);
+                return handleUrl(request.getUrl().toString(), tab, host,
+                        request.isForMainFrame(), request.hasGesture());
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return handleUrl(url, tab, host);
+                // The legacy callback cannot attest frame or gesture provenance.
+                return handleUrl(url, tab, host, false, false);
             }
 
             @Override
@@ -316,23 +319,21 @@ public final class BrowserFactory {
         if (changed) view.post(() -> host.onMixedContent(tab, tab.mixedBlocked));
     }
 
-    private static boolean handleUrl(String url, BrowserTab tab, BrowserHost host) {
+    private static boolean handleUrl(String url, BrowserTab tab, BrowserHost host,
+                                     boolean mainFrame, boolean userGesture) {
         if (url == null) return false;
-        if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("file://")
-                || url.startsWith("about:") || url.startsWith("data:")) {
-            if (url.startsWith("http://") || url.startsWith("https://")) {
-                tab.url = url;
-            }
+        String scheme = ExternalIntentPolicy.scheme(url);
+        if (ExternalIntentPolicy.isWebUrl(url)) {
+            if (mainFrame) tab.url = url;
             return false;
         }
-        if (url.startsWith("intent:") || url.startsWith("market:") || url.startsWith("tel:")
-                || url.startsWith("mailto:") || url.startsWith("weixin:") || url.startsWith("alipay")
-                || url.startsWith("smsto:") || url.startsWith("baiduboxapp:")) {
-            host.onExternalScheme(url);
-            return true;
+        if ("file".equals(scheme) || "about".equals(scheme) || "data".equals(scheme)) {
+            return false;
         }
-        if (url.startsWith("mica://")) return true;
-        host.onExternalScheme(url);
+        if (ExternalIntentPolicy.mayDispatch(url, mainFrame, userGesture)) {
+            host.onExternalScheme(url);
+        }
+        // Consume denied and unknown schemes instead of letting WebView or the OS handle them.
         return true;
     }
 

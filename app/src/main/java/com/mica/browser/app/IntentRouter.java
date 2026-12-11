@@ -54,16 +54,42 @@ public final class IntentRouter {
         }, LOAD_DELAY_MS);
     }
 
-    /** 页面里遇到非 http(s) 链接（intent: / tel: / market: …）时转交系统。 */
+    static Intent sanitizedIntent(Intent parsed) {
+        Uri data = parsed == null ? null : parsed.getData();
+        if (data == null || !ExternalIntentPolicy.isAllowedExternalData(data.toString())) return null;
+        // Never launch or clone the parsed intent: no component, selector, action,
+        // package, categories, flags, ClipData or extras may cross this boundary.
+        Intent safe = new Intent(Intent.ACTION_VIEW, data);
+        safe.addCategory(Intent.CATEGORY_BROWSABLE);
+        return safe;
+    }
+
+    static String safeFallback(Intent parsed) {
+        return parsed == null ? null : ExternalIntentPolicy.safeFallback(
+                parsed.getStringExtra("browser_fallback_url"));
+    }
+
+    /** Called only after BrowserFactory has verified a main-frame user gesture. */
     public void openExternal(String url) {
+        if (!ExternalIntentPolicy.mayDispatch(url, true, true)) return;
+        String fallback = null;
         try {
-            Intent i = url.startsWith("intent:")
-                    ? Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                    : new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            i.addCategory(Intent.CATEGORY_BROWSABLE);
-            activity.startActivity(i);
+            Intent parsed;
+            if ("intent".equals(ExternalIntentPolicy.scheme(url))) {
+                parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                fallback = safeFallback(parsed);
+            } else {
+                parsed = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            }
+            Intent safe = sanitizedIntent(parsed);
+            if (safe == null) {
+                if (fallback != null) host.openUrl(fallback);
+                return;
+            }
+            activity.startActivity(safe);
         } catch (Exception e) {
-            host.toast(I18n.s(R.string.p34_module_link_failed));
+            if (fallback != null) host.openUrl(fallback);
+            else host.toast(I18n.s(R.string.p34_module_link_failed));
         }
     }
 }
