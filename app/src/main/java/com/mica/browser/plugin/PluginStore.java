@@ -139,6 +139,7 @@ public final class PluginStore {
             if (m.name.isEmpty()) m.name = m.id;
             if (m.js.isEmpty() && m.css.isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_manifest));
             if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_invalid_plugin_id));
+            PluginResource.validate(tmp, m.js, m.css);
 
             File dest = new File(root(c), m.id);
             if (dest.exists()) deleteDir(dest);

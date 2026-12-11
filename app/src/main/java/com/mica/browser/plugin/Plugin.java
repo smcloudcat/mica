@@ -4,6 +4,7 @@ import com.mica.browser.R;
 import com.mica.browser.i18n.I18n;
 
 import java.io.File;
+import java.io.IOException;
 
 /** 一个已安装的插件（磁盘上是 filesDir/plugins/&lt;id&gt;/）。 */
 public final class Plugin {
@@ -23,11 +24,19 @@ public final class Plugin {
     }
 
     public File jsFile() {
-        return manifest.js.isEmpty() ? null : new File(dir, manifest.js);
+        return resourceFile(manifest.js);
     }
 
     public File cssFile() {
-        return manifest.css.isEmpty() ? null : new File(dir, manifest.css);
+        return resourceFile(manifest.css);
+    }
+
+    private File resourceFile(String reference) {
+        try {
+            return PluginResource.resolve(dir, reference);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /** 内置插件（随 APK 发布，可停用但删除后下次启动会恢复）。 */

@@ -67,9 +67,9 @@ public final class PluginEngine {
                 if (!p.enabled || !p.manifest.matches(url)) continue;
                 if (p.manifest.runsAtStart() != atStart) continue;
                 String shim = p.manifest.userscript ? gmShim(p.manifest) : "";
-                String style = read(p.cssFile());
+                String style = read(p, p.manifest.css);
                 if (!style.isEmpty()) css.append(style).append('\n');
-                String code = read(p.jsFile());
+                String code = read(p, p.manifest.js);
                 if (p.builtin() && "builtin-video-speed".equals(p.id())) {
                     // 旧安装保留原脚本；只替换内置倍速提示的已知字面量，保留其余用户改动。
                     String speed = JSONObject.quote(com.mica.browser.i18n.I18n.s(
@@ -191,20 +191,24 @@ public final class PluginEngine {
                 + "}})();";
     }
 
-    private static String read(File f) {
-        if (f == null || !f.exists() || !f.isFile()) return "";
-        String key = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length();
-        synchronized (cache) {
-            String v = cache.get(key);
-            if (v != null) return v;
-        }
+    private static String read(Plugin plugin, String reference) {
         try {
-            String s = PluginStore.readText(f);
+            // Revalidate before every cache lookup, including existing installations and symlinks.
+            File file = PluginResource.resolve(plugin.dir, reference);
+            if (file == null) return "";
+            String key = plugin.dir.getCanonicalPath() + "|" + file.getCanonicalPath()
+                    + "|" + file.lastModified() + "|" + file.length();
             synchronized (cache) {
-                cache.put(key, s);
+                String value = cache.get(key);
+                if (value != null) return value;
             }
-            return s;
-        } catch (Throwable t) {
+            String text = PluginResource.read(plugin.dir, reference);
+            synchronized (cache) {
+                cache.put(key, text);
+            }
+            return text;
+        } catch (java.io.IOException e) {
+            Logs.w("plugin", "Rejected plugin resource", e);
             return "";
         }
     }
