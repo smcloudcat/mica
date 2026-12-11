@@ -303,6 +303,9 @@
     <string name="list_dl_failed">Failed</string>
     <string name="list_dl_pending">Queued</string>
     <string name="list_empty_downloads">No downloads yet</string>
+    <string name="list_downloads_loading">Loading downloads…</string>
+    <string name="list_downloads_load_failed">Could not load downloads. Close this panel and try again.</string>
+    <string name="list_downloads_open_failed">Could not open system downloads.</string>
     <string name="list_actions">Actions</string>
     <string name="dns_title">DNS switcher</string>
     <string name="dns_sub">A local VPN that captures only DNS lookups, so you can switch resolvers inside the app</string>

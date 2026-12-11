@@ -312,6 +312,9 @@
     <string name="list_dl_failed">失败</string>
     <string name="list_dl_pending">等待中</string>
     <string name="list_empty_downloads">暂无下载记录</string>
+    <string name="list_downloads_loading">正在加载下载记录…</string>
+    <string name="list_downloads_load_failed">无法加载下载记录，请关闭面板后重试。</string>
+    <string name="list_downloads_open_failed">无法打开系统下载列表。</string>
     <string name="list_actions">操作</string>
     <string name="dns_title">DNS 切换</string>
     <string name="dns_sub">通过本地 VPN 只接管 DNS 请求，实现应用内解析服务器切换</string>

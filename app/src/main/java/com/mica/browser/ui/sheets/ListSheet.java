@@ -5,7 +5,6 @@ import com.mica.browser.app.AppExecutors;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Context;
-import android.database.Cursor;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -207,63 +206,78 @@ public final class ListSheet {
         clp.setMargins(Ui.dpi(a, 16), Ui.dpi(a, 6), Ui.dpi(a, 16), 0);
         card.setLayoutParams(clp);
 
-        int count = 0;
-        try {
-            DownloadManager dm = (DownloadManager) a.getSystemService(Context.DOWNLOAD_SERVICE);
-            DownloadManager.Query query = new DownloadManager.Query();
-            query.setFilterByStatus(DownloadManager.STATUS_SUCCESSFUL | DownloadManager.STATUS_RUNNING
-                    | DownloadManager.STATUS_PENDING | DownloadManager.STATUS_PAUSED
-                    | DownloadManager.STATUS_FAILED);
-            Cursor c = dm.query(query);
-            while (c != null && c.moveToNext() && count < 30) {
-                String title = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE));
-                long done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
-                long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
-                int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                final long id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID));
-                String statusText = status == DownloadManager.STATUS_SUCCESSFUL
+        TextView loading = Ui.text(a, I18n.s(R.string.list_downloads_loading), 13f, t.textSecondary);
+        loading.setGravity(Gravity.CENTER);
+        loading.setPadding(0, Ui.dpi(a, 40), 0, Ui.dpi(a, 40));
+        body.addView(loading);
+
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        @SuppressWarnings("unchecked")
+        ListQueryOwner<List<DownloadListSource.Item>>[] owner = new ListQueryOwner[1];
+        owner[0] = new ListQueryOwner<>(AppExecutors.io(),
+                DownloadListSource.checkedMain(main::post),
+                new DownloadListSource(a.getApplicationContext()),
+                () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
+                        && s.overlayView().isAttachedToWindow(), items -> {
+            body.removeAllViews();
+            card.removeAllViews();
+            if (items.isEmpty()) {
+                LinearLayout empty = Ui.column(a);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, Ui.dpi(a, 40), 0, Ui.dpi(a, 40));
+                IconView ic = new IconView(a, Icons.DOWNLOAD, t.textTertiary);
+                ic.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 30), Ui.dpi(a, 30)));
+                empty.addView(ic);
+                TextView tv = Ui.text(a, I18n.s(R.string.list_empty_downloads), 13f, t.textSecondary);
+                tv.setPadding(0, Ui.dpi(a, 10), 0, 0);
+                empty.addView(tv);
+                body.addView(empty);
+                return;
+            }
+            for (DownloadListSource.Item item : items) {
+                String statusText = item.status == DownloadManager.STATUS_SUCCESSFUL
                         ? I18n.s(R.string.list_dl_done)
-                        : status == DownloadManager.STATUS_RUNNING
-                        ? (total > 0 ? (done * 100 / total) + "%"
+                        : item.status == DownloadManager.STATUS_RUNNING
+                        ? (item.total > 0 ? (long) (item.done * 100.0 / item.total) + "%"
                         : I18n.s(R.string.list_dl_running))
-                        : status == DownloadManager.STATUS_FAILED
+                        : item.status == DownloadManager.STATUS_FAILED
                         ? I18n.s(R.string.list_dl_failed)
                         : I18n.s(R.string.list_dl_pending);
-                String sizeText = total > 0 ? human(total) : "";
-                View row = Widgets.row(a, t, Icons.DOWNLOAD, title,
+                String sizeText = item.total > 0 ? human(item.total) : "";
+                View row = Widgets.row(a, t, Icons.DOWNLOAD, item.title,
                         statusText + (sizeText.isEmpty() ? "" : " · " + sizeText), null, v -> {
-                            try {
-                                android.content.Intent i = new android.content.Intent(
-                                        DownloadManager.ACTION_VIEW_DOWNLOADS);
-                                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-                                a.startActivity(i);
-                            } catch (Exception ignore) {
-                            }
-                        });
+                    if (!owner[0].isActive()) return;
+                    // Preserve the existing system-downloads action, only after an explicit tap.
+                    try {
+                        android.content.Intent intent = new android.content.Intent(
+                                DownloadManager.ACTION_VIEW_DOWNLOADS);
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                        a.startActivity(intent);
+                    } catch (RuntimeException error) {
+                        Logs.w("list", "Cannot open downloads", error);
+                        a.toast(I18n.s(R.string.list_downloads_open_failed));
+                    }
+                });
                 card.addView(row);
                 card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
-                count++;
             }
-            if (c != null) c.close();
-        } catch (Exception e) {
-            Logs.d("ui", "关闭列表游标失败", e);
-        }
-
-        if (count == 0) {
-            LinearLayout empty = Ui.column(a);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, Ui.dpi(a, 40), 0, Ui.dpi(a, 40));
-            IconView ic = new IconView(a, Icons.DOWNLOAD, t.textTertiary);
-            ic.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 30), Ui.dpi(a, 30)));
-            empty.addView(ic);
-            TextView tv = Ui.text(a, I18n.s(R.string.list_empty_downloads), 13f, t.textSecondary);
-            tv.setPadding(0, Ui.dpi(a, 10), 0, 0);
-            empty.addView(tv);
-            body.addView(empty);
-        } else {
             body.addView(card);
-        }
+        }, error -> {
+            Logs.w("list", "Download list query failed", error);
+            body.removeAllViews();
+            TextView failed = Ui.text(a, I18n.s(R.string.list_downloads_load_failed),
+                    13f, t.textSecondary);
+            failed.setGravity(Gravity.CENTER);
+            failed.setPadding(0, Ui.dpi(a, 40), 0, Ui.dpi(a, 40));
+            body.addView(failed);
+        });
+        s.onDismiss(owner[0]::close);
+        s.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) { owner[0].close(); }
+        });
         s.show();
+        owner[0].query(null);
     }
 
     public static void showActions(Activity a, Theme t, String[] items, ItemCallback cb) {

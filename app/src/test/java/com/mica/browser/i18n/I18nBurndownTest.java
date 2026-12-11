@@ -50,8 +50,8 @@ public class I18nBurndownTest {
         DONE.put("ui/sheets/NightSheet.java", 0);
         DONE.put("ui/sheets/ReadSheet.java", 0);
         DONE.put("ui/sheets/DnsSheet.java", 0);
-        // 列表还剩一条 Logs.d 诊断文案（关游标失败，给开发者看）
-        DONE.put("ui/sheets/ListSheet.java", 1);
+        // 下载查询诊断已统一使用英文技术日志。
+        DONE.put("ui/sheets/ListSheet.java", 0);
         // 站点信息只保留 URL 解析失败的诊断日志。
         DONE.put("ui/sheets/CertSheet.java", 1);
     }
