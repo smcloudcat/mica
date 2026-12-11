@@ -1,6 +1,7 @@
 package com.mica.browser.ui.sheets;
 
 import com.mica.browser.app.Logs;
+import com.mica.browser.app.AppExecutors;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Context;
@@ -87,13 +88,15 @@ public final class ListSheet {
         LinearLayout listWrap = Ui.column(a);
         body.addView(listWrap);
 
-        Runnable[] reload = new Runnable[1];
-        reload[0] = () -> {
+        Context app = a.getApplicationContext();
+        @SuppressWarnings("unchecked")
+        ListQueryOwner<List<Db.Item>>[] owner = new ListQueryOwner[1];
+        owner[0] = new ListQueryOwner<>(AppExecutors.single(), AppExecutors::main,
+                filter -> history ? Db.get(app).history(300, filter)
+                        : Db.get(app).bookmarks(filter),
+                () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
+                        && s.overlayView().isAttachedToWindow(), items -> {
             listWrap.removeAllViews();
-            String filter = q.getText().toString().trim();
-            List<Db.Item> items = history
-                    ? Db.get(a).history(300, filter.isEmpty() ? null : filter)
-                    : Db.get(a).bookmarks(filter.isEmpty() ? null : filter);
             if (items.isEmpty()) {
                 LinearLayout empty = Ui.column(a);
                 empty.setGravity(Gravity.CENTER);
@@ -121,21 +124,23 @@ public final class ListSheet {
                         title == null || title.isEmpty() ? SearchEngines.pretty(url) : title,
                         SearchEngines.pretty(url) + (history ? " · " + time(it.ts) : ""),
                         null, v -> {
+                            if (!owner[0].isActive()) return;
                             s.dismiss();
-                            a.postDelayed(() -> a.loadUrl(url), 200);
+                            a.postDelayed(() -> {
+                                if (!a.isFinishing() && !a.isDestroyed()) a.loadUrl(url);
+                            }, 200);
                         });
                 row.setOnLongClickListener(v -> {
+                    if (!owner[0].isActive()) return true;
                     showActions(a, t, new String[]{history ? I18n.s(R.string.list_delete_record)
                             : I18n.s(R.string.list_delete_bookmark),
                             I18n.s(R.string.list_copy_link)}, idx -> {
+                        if (!owner[0].isActive()) return;
                         if (idx == 0) {
-                            if (history) Db.get(a).deleteHistory(url);
-                            else Db.get(a).removeBookmark(url);
-                            s.dismiss();
-                            a.postDelayed(() -> {
-                                if (history) showHistory(a, t);
-                                else showBookmarks(a, t);
-                            }, 200);
+                            owner[0].mutate(() -> {
+                                if (history) Db.get(app).deleteHistory(url);
+                                else Db.get(app).removeBookmark(url);
+                            });
                         } else {
                             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                                     a.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -149,8 +154,16 @@ public final class ListSheet {
                 if (i < items.size() - 1) card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
             }
             listWrap.addView(card);
+        }, error -> Logs.w("list", "List query or mutation failed", error));
+        s.onDismiss(owner[0]::close);
+        s.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) { owner[0].close(); }
+        });
+        Runnable reload = () -> {
+            String filter = q.getText().toString().trim();
+            owner[0].query(filter.isEmpty() ? null : filter);
         };
-        reload[0].run();
         q.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s2, int start, int count, int after) {}
@@ -160,7 +173,7 @@ public final class ListSheet {
 
             @Override
             public void afterTextChanged(Editable s2) {
-                reload[0].run();
+                reload.run();
             }
         });
 
@@ -171,13 +184,14 @@ public final class ListSheet {
             clear.setOnClickListener(v -> PromptSheet.confirm(a, t, I18n.s(R.string.list_clear_title),
                     I18n.s(R.string.list_clear_body),
                     I18n.s(R.string.common_clear), () -> {
-                Db.get(a).clearHistory();
-                s.dismiss();
-                a.postDelayed(() -> showHistory(a, t), 200);
+                // Pending-history invalidation starts when this worker acquires Db's
+                // mutation lock, not when the confirmation button was pressed.
+                owner[0].mutate(() -> Db.get(app).clearHistory());
             }));
             body.addView(clear);
         }
         s.show();
+        reload.run();
     }
 
     public static void showDownloads(MainActivity a, Theme t) {
