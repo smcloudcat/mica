@@ -85,8 +85,13 @@ public final class MihomoCore {
 
     private MihomoCore() {}
 
-    public static void setWatcher(Watcher w) {
+    public static synchronized void setWatcher(Watcher w) {
         watcher = w;
+    }
+
+    /** Only the current owner may detach; an old Activity must not clear its replacement. */
+    public static synchronized void clearWatcher(Watcher expected) {
+        if (expected != null && watcher == expected) watcher = null;
     }
 
     public static ProxyEntry currentEntry() {
@@ -252,14 +257,18 @@ public final class MihomoCore {
         restarts = attempt;
         appendLog("内核异常退出，第 " + attempt + " 次自动重启（" + delay + "ms 后）\n");
         Watcher w = watcher;
-        if (w != null) MAIN.post(() -> w.onRestarting(attempt, delay));
+        if (w != null) MAIN.post(() -> {
+            if (watcher == w) w.onRestarting(attempt, delay);
+        });
         MAIN.postDelayed(() -> AppExecutors.run(() -> {
             String err = boot();
             if (err.isEmpty()) {
                 appendLog("内核已自动恢复 · 端口 " + port + "\n");
                 Watcher w2 = watcher;
                 final int np = port;
-                if (w2 != null) MAIN.post(() -> w2.onRestarted(np));
+                if (w2 != null) MAIN.post(() -> {
+                    if (watcher == w2) w2.onRestarted(np);
+                });
             } else if (attempt < MAX_RESTARTS) {
                 restartAsync(attempt + 1);
             } else {
@@ -273,7 +282,9 @@ public final class MihomoCore {
         userStopped = true;
         appendLog("内核重启失败，代理已回退直连：" + reason + "\n");
         Watcher w = watcher;
-        if (w != null) MAIN.post(() -> w.onDead(reason));
+        if (w != null) MAIN.post(() -> {
+            if (watcher == w) w.onDead(reason);
+        });
     }
 
     private static void appendLog(String s) {

@@ -69,8 +69,13 @@ public final class ProxyBrain {
 
     private ProxyBrain() {}
 
-    public static void setListener(Listener l) {
+    public static synchronized void setListener(Listener l) {
         listener = l;
+    }
+
+    /** Only the current owner may detach; an old Activity must not clear its replacement. */
+    public static synchronized void clearListener(Listener expected) {
+        if (expected != null && listener == expected) listener = null;
     }
 
     public static void attach(Context c) {
@@ -282,7 +287,9 @@ public final class ProxyBrain {
             Listener l = listener;
             if (l != null && !switchedRecently) {
                 switchedRecently = true;
-                MAIN.post(() -> l.onAllDead(I18n.s(R.string.p34_network_network_unavailable)));
+                MAIN.post(() -> {
+                    if (listener == l) l.onAllDead(I18n.s(R.string.p34_network_network_unavailable));
+                });
             }
             return;
         }
@@ -292,7 +299,9 @@ public final class ProxyBrain {
             final String nf = from;
             Log.i(TAG, "failover " + from + " -> " + best.name);
             Listener l = listener;
-            if (l != null) MAIN.post(() -> l.onAutoSwitch(nf, nb.name, nb.latencyMs));
+            if (l != null) MAIN.post(() -> {
+                if (listener == l) l.onAutoSwitch(nf, nb.name, nb.latencyMs);
+            });
         }
     }
 

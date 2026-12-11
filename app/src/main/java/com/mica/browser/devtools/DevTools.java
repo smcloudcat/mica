@@ -38,6 +38,19 @@ public final class DevTools {
         current = w;
     }
 
+    /** Release only the page owned by the caller; an old Activity cannot clear a new one. */
+    public static void release(WebView expected) {
+        if (expected == null || current != expected) return;
+        current = null;
+        curUrl = "";
+        curTitle = "";
+        pickedJson = null;
+        lastReport = null;
+        lastReportTag = null;
+        pickListener = null;
+        reportListener = null;
+    }
+
     public static WebView currentWeb() {
         return current;
     }

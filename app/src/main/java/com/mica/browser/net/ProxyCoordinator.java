@@ -32,6 +32,9 @@ public final class ProxyCoordinator {
 
     private final Activity activity;
     private final Host host;
+    private volatile boolean disposed;
+    private ProxyBrain.Listener brainListener;
+    private MihomoCore.Watcher coreWatcher;
 
     public ProxyCoordinator(Activity activity, Host host) {
         this.activity = activity;
@@ -39,10 +42,12 @@ public final class ProxyCoordinator {
     }
 
     /** 接上断流自动切换到提示与状态刷新。 */
-    public void bindBrain() {
-        ProxyBrain.setListener(new ProxyBrain.Listener() {
+    public synchronized void bindBrain() {
+        if (disposed || brainListener != null) return;
+        brainListener = new ProxyBrain.Listener() {
             @Override
             public void onAutoSwitch(String from, String to, int ms) {
+                if (disposed) return;
                 host.onProxyChanged();
                 host.toast(I18n.s(R.string.p34_module_auto_switched, from, to)
                         + (ms > 0 ? " · " + ms + " ms" : ""));
@@ -50,25 +55,31 @@ public final class ProxyCoordinator {
 
             @Override
             public void onAllDead(String reason) {
+                if (disposed) return;
                 host.toast(I18n.s(R.string.p34_module_all_nodes_dead, reason));
             }
-        });
+        };
+        ProxyBrain.setListener(brainListener);
         ProxyBrain.attach(activity);
     }
 
     /** 内核崩溃自动重启 / 彻底失败后回退直连。 */
-    public void bindCoreWatcher() {
-        MihomoCore.setWatcher(new MihomoCore.Watcher() {
+    public synchronized void bindCoreWatcher() {
+        if (disposed || coreWatcher != null) return;
+        coreWatcher = new MihomoCore.Watcher() {
             @Override
             public void onRestarting(int attempt, long delayMs) {
+                if (disposed) return;
                 host.toast(I18n.s(R.string.p34_module_core_retry, attempt));
             }
 
             @Override
             public void onRestarted(int newPort) {
+                if (disposed) return;
                 ProxyEntry e = MihomoCore.currentEntry();
                 if (e == null) return;
                 ProxyManager.applyLocal(activity, newPort, e, (ok, msg) -> {
+                    if (disposed) return;
                     host.onProxyChanged();
                     host.toast(ok ? I18n.s(R.string.p34_module_core_recovered, e.name) : I18n.s(R.string.p34_module_recovery_failed, msg));
                 });
@@ -76,24 +87,39 @@ public final class ProxyCoordinator {
 
             @Override
             public void onDead(String reason) {
+                if (disposed) return;
                 ProxyManager.clear(activity, (ok, msg) -> {
+                    if (disposed) return;
                     host.onProxyChanged();
                     host.toast(I18n.s(R.string.p34_module_proxy_direct_fallback, reason));
                 });
             }
-        });
+        };
+        MihomoCore.setWatcher(coreWatcher);
+    }
+
+    /** Detach UI callbacks without stopping the process-wide proxy or watchdog. */
+    public synchronized void dispose() {
+        if (disposed) return;
+        disposed = true;
+        ProxyBrain.clearListener(brainListener);
+        MihomoCore.clearWatcher(coreWatcher);
+        brainListener = null;
+        coreWatcher = null;
     }
 
     /** 启动时按需刷新过期订阅（12 小时一次，失败不打扰用户）。 */
     public void autoUpdateSubs() {
+        if (disposed) return;
         if (!ProxyUpdater.hasDue(activity)) return;
         ProxyUpdater.update(activity, false, (n, changed, msg) -> {
-            if (n > 0 && changed > 0) host.onProxyChanged();
+            if (!disposed && n > 0 && changed > 0) host.onProxyChanged();
         });
     }
 
     /** 冷启动时恢复上次选中的代理节点（进程重启后 WebView 的代理覆盖会丢失）。 */
     public void restore() {
+        if (disposed) return;
         if (!ProxyManager.supported()) return;
         final String id = ProxyStore.selectedId(activity);
         if (id == null || id.isEmpty()) return;
@@ -111,7 +137,7 @@ public final class ProxyCoordinator {
         // 直连型节点（如 clash 的 DIRECT / 本地 socks）不需要起内核
         if (entry.directlyUsable()) {
             ProxyManager.apply(activity, entry, (ok, msg) -> {
-                if (ok) host.onProxyChanged();
+                if (!disposed && ok) host.onProxyChanged();
             });
             return;
         }
@@ -126,9 +152,9 @@ public final class ProxyCoordinator {
             if (same) peers.add(x);
         }
         MihomoCore.start(activity, entry, peers, (ok, msg) -> {
-            if (!ok) return;
+            if (disposed || !ok) return;
             ProxyManager.applyLocal(activity, MihomoCore.port(), entry, (ok2, m2) -> {
-                host.onProxyChanged();
+                if (!disposed) host.onProxyChanged();
             });
         });
     }

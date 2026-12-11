@@ -168,6 +168,7 @@ public final class TabManager {
     private void destroy(BrowserTab tab) {
         if (tab == null || tab.web == null) return;
         if (tab.web.getParent() != null) ((ViewGroup) tab.web.getParent()).removeView(tab.web);
+        DevTools.release(tab.web);
         tab.web.stopLoading();
         tab.web.loadUrl("about:blank");
         tab.web.destroy();

@@ -1023,9 +1023,13 @@ public class MainActivity extends Activity
             unregisterBackCallback.run();
             unregisterBackCallback = null;
         }
+        if (proxy != null) proxy.dispose();
         if (tun != null) tun.destroy();
         if (dns != null) dns.destroy();
-        for (BrowserTab t : tabManager.all()) if (t.web != null) t.web.destroy();
+        for (BrowserTab t : tabManager.all()) if (t.web != null) {
+            com.mica.browser.devtools.DevTools.release(t.web);
+            t.web.destroy();
+        }
         tabManager.all().clear();
         super.onDestroy();
     }
