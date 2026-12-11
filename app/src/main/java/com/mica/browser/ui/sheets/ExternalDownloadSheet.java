@@ -11,6 +11,8 @@ import com.mica.browser.MainActivity;
 import com.mica.browser.R;
 import com.mica.browser.app.AppExecutors;
 import com.mica.browser.download.ExternalDownloader;
+import com.mica.browser.download.ExternalProbeOwner;
+import com.mica.browser.update.UpdateTask;
 import com.mica.browser.i18n.I18n;
 import com.mica.browser.ui.Icons;
 import com.mica.browser.ui.Sheet;
@@ -20,7 +22,6 @@ import com.mica.browser.ui.Widgets;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 外部下载器（Felldl 等）接管设置。
@@ -33,9 +34,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class ExternalDownloadSheet {
 
-    /** 防止重复点「测试连接」并发打满本地端口。 */
-    private static final AtomicBoolean PROBING = new AtomicBoolean();
-
     private ExternalDownloadSheet() {}
 
     public static void show(MainActivity a, Theme t) {
@@ -43,6 +41,12 @@ public final class ExternalDownloadSheet {
         sheet.title(I18n.s(R.string.extdl_title));
         sheet.maxHeightRatio(0.92f);
         LinearLayout body = sheet.body();
+        ExternalProbeOwner owner = new ExternalProbeOwner();
+        sheet.onDismiss(owner::close);
+        body.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { }
+            @Override public void onViewDetachedFromWindow(View v) { owner.close(); }
+        });
         body.setPadding(Ui.dpi(a, 20), 0, Ui.dpi(a, 20), Ui.dpi(a, 24));
         body.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
 
@@ -112,15 +116,21 @@ public final class ExternalDownloadSheet {
                 status.setText(I18n.s(R.string.extdl_invalid_port));
                 return;
             }
-            if (!PROBING.compareAndSet(false, true)) return;
+            UpdateTask task = owner.begin();
+            if (task == null) return;
             status.setText(I18n.s(R.string.extdl_probing));
             for (View c : controls) c.setEnabled(false);
             AppExecutors.io().execute(() -> {
                 // 探测也要按界面上填的端口来，而不是已保存的那份
-                ExternalDownloader.PingResult r = ExternalDownloader.pingWithPort(p);
+                ExternalDownloader.PingResult r;
+                try {
+                    r = ExternalDownloader.pingWithPort(p, task);
+                } finally {
+                    task.finish();
+                }
                 AppExecutors.main(() -> {
-                    PROBING.set(false);
-                    if (a.isDestroyed() || a.isFinishing()) return;
+                    if (!owner.complete(task) || !sheet.isShown()
+                            || a.isDestroyed() || a.isFinishing()) return;
                     for (View c : controls) c.setEnabled(true);
                     if (r.ok) {
                         status.setText(I18n.s(R.string.extdl_probe_ok,

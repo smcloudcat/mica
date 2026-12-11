@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.mica.browser.app.Logs;
 import com.mica.browser.data.Prefs;
+import com.mica.browser.update.UpdateTask;
 
 import org.json.JSONObject;
 
@@ -12,9 +13,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.CookieHandler;
 import java.net.HttpURLConnection;
-import java.net.InetSocketAddress;
 import java.net.Proxy;
-import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -277,7 +276,7 @@ public final class ExternalDownloader {
     /**
      * 探测 Felldl 是否在运行。阻塞调用，务必在后台线程执行。
      *
-     * <p>先做一次 TCP 连通性检查再发 HTTP：端口没开时能立刻返回，不用等满读取超时。</p>
+     * <p>HTTP connect 自身即可快速识别端口拒绝；不再额外发起无 owner 的 TCP 预检。</p>
      */
     public static PingResult ping(Context c) {
         return pingWithPort(port(c));
@@ -288,24 +287,38 @@ public final class ExternalDownloader {
      * 探的应该是他刚填的那个，而不是已存的那份。
      */
     public static PingResult pingWithPort(int port) {
-        if (port < 1 || port > 65535) return new PingResult(false, "");
-        if (!canConnect(port)) return new PingResult(false, "");
+        UpdateTask task = new UpdateTask(CONNECT_TIMEOUT_MS + READ_TIMEOUT_MS);
         try {
+            return pingWithPort(port, task);
+        } finally {
+            task.finish();
+        }
+    }
+
+    /** Owner may cancel while headers/body are blocked; budget includes the entire probe. */
+    public static PingResult pingWithPort(int port, UpdateTask task) {
+        if (task == null) throw new IllegalArgumentException("Probe task required");
+        if (port < 1 || port > 65535) return new PingResult(false, "");
+        try {
+            task.check();
             HttpURLConnection conn = localConnection(base(port) + "/ping");
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setUseCaches(false);
             try {
+                task.attach(conn);
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(task.timeout(CONNECT_TIMEOUT_MS));
+                conn.setReadTimeout(task.timeout(READ_TIMEOUT_MS));
+                conn.setUseCaches(false);
                 if (conn.getResponseCode() != 200) return new PingResult(false, "");
                 JSONObject o = new JSONObject(readFully(conn.getInputStream()));
+                task.check();
                 boolean ok = o.optBoolean("ok", false) && "felldl".equals(o.optString("app", ""));
                 return new PingResult(ok, o.optString("version", ""));
             } finally {
+                task.detach(conn);
                 conn.disconnect();
             }
         } catch (Throwable t) {
-            Logs.d("extdl", "ping 失败", t);
+            if (!task.isStopped()) Logs.d("extdl", "ping 失败", t);
             return new PingResult(false, "");
         }
     }
@@ -385,23 +398,6 @@ public final class ExternalDownloader {
 
     private static String base(int port) {
         return "http://127.0.0.1:" + port;
-    }
-
-    private static boolean canConnect(int port) {
-        Socket s = new Socket();
-        try {
-            s.connect(new InetSocketAddress("127.0.0.1", port), CONNECT_TIMEOUT_MS);
-            return true;
-        } catch (Throwable t) {
-            return false;
-        } finally {
-            try {
-                s.close();
-            } catch (Throwable e) {
-                // 探测专用 socket，关不掉也不影响结果，按清理失败记 debug
-                Logs.d("extdl", "关闭探测 socket 失败", e);
-            }
-        }
     }
 
     private static boolean notEmpty(String s) {

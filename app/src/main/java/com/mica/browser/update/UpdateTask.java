@@ -59,18 +59,21 @@ public final class UpdateTask {
         if (expired || System.nanoTime() >= deadline) throw new SocketTimeoutException("Update deadline exceeded");
     }
 
-    synchronized int timeout(int maximum) throws IOException {
+    /** Remaining total budget, also reused by the external-downloader HTTP probe. */
+    public synchronized int timeout(int maximum) throws IOException {
         check();
         long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
         return (int) Math.max(1, Math.min(maximum, remaining));
     }
 
-    synchronized void attach(HttpURLConnection conn) throws IOException {
+    /** Register before blocking HTTP work so update/probe owners can disconnect on stop. */
+    public synchronized void attach(HttpURLConnection conn) throws IOException {
         try { check(); } catch (IOException e) { conn.disconnect(); throw e; }
         connection = conn;
     }
 
-    synchronized void detach(HttpURLConnection conn) {
+    /** Identity-based release; caller still disconnects its connection in finally. */
+    public synchronized void detach(HttpURLConnection conn) {
         if (connection == conn) connection = null;
     }
 
