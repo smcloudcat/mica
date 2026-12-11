@@ -119,29 +119,39 @@ public final class ChromeController {
     private int navBarHeight;
     private boolean barsHidden;
 
+    interface BookmarkFeedback {
+        void show(int message, RuntimeException error);
+    }
+
     public ChromeController(Activity activity, Host host) {
+        this(activity, host, AppExecutors.single(),
+                new android.os.Handler(android.os.Looper.getMainLooper())::post,
+                bookmarkStore(activity.getApplicationContext()), (message, error) -> {
+                    if (error != null) Logs.w("bookmark", "Bookmark operation failed", error);
+                    android.widget.Toast.makeText(activity, I18n.s(message),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                });
+    }
+
+    // Same production listener/view binding, with no database or executor globals required by tests.
+    ChromeController(Activity activity, Host host, java.util.concurrent.Executor worker,
+                     BookmarkOwner.Delivery delivery, BookmarkOwner.Store store,
+                     BookmarkFeedback feedback) {
         this.activity = activity;
         this.host = host;
         this.theme = host.theme();
         this.dark = host.dark();
-        android.content.Context app = activity.getApplicationContext();
-        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-        bookmarks = new BookmarkOwner(AppExecutors.single(), handler::post,
-                bookmarkStore(app), (id, url, marked, mutation, error) -> {
+        bookmarks = new BookmarkOwner(worker, delivery, store, (id, url, marked, mutation, error) -> {
                     BrowserTab current = host.current();
                     if (current == null || current != bookmarkTab || current.isHome || bookmarkTabToken != id
                             || !java.util.Objects.equals(current.url, url)) return;
                     if (error != null) {
-                        Logs.w("bookmark", "Bookmark operation failed", error);
-                        android.widget.Toast.makeText(activity,
-                                I18n.s(R.string.bookmark_operation_failed),
-                                android.widget.Toast.LENGTH_SHORT).show();
+                        feedback.show(R.string.bookmark_operation_failed, error);
                         return;
                     }
                     showBookmark(marked);
-                    if (mutation) android.widget.Toast.makeText(activity,
-                            I18n.s(marked ? R.string.toast_bookmark_on : R.string.toast_bookmark_off),
-                            android.widget.Toast.LENGTH_SHORT).show();
+                    if (mutation) feedback.show(
+                            marked ? R.string.toast_bookmark_on : R.string.toast_bookmark_off, null);
                 });
     }
 
