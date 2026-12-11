@@ -5,7 +5,6 @@ import com.mica.browser.i18n.I18n;
 
 import android.app.Activity;
 import android.app.DownloadManager;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -40,15 +39,18 @@ import com.mica.browser.ui.sheets.ListSheet;
  *
  * <p>两处带 Activity 状态的活也一并收进来了：
  * <ul>
- *   <li>文件选择器：回调挂起在 {@link #fileCallback}，结果从
+ *   <li>文件选择器：回调由一次性所有权槽保存，结果从
  *       {@link #onActivityResult} 回来；</li>
  *   <li>全屏视频：自带一个懒建的黑色覆盖层，不用时连视图都不存在。</li>
  * </ul>
  */
 public final class PageCallbacks implements BrowserHost {
 
-    /** 文件选择器的 requestCode，宿主转交结果时要用。 */
+    /** First file request code; Host must forward all unhandled activity results. */
     public static final int REQ_FILE = 0x11;
+    // Reserved to this owner. Never reuse a code: an old picker may still return a result.
+    private int nextFileRequest = REQ_FILE;
+    private int pendingFileRequest = -1;
 
     public interface Host {
 
@@ -82,10 +84,11 @@ public final class PageCallbacks implements BrowserHost {
     private final Activity act;
     private final Host host;
 
-    private ValueCallback<Uri[]> fileCallback;
+    private final PageCallbackState<ValueCallback<Uri[]>, WebChromeClient.CustomViewCallback> state =
+            new PageCallbackState<>();
+    private final Handler ui = new Handler(Looper.getMainLooper());
 
     private FrameLayout fullscreen;
-    private WebChromeClient.CustomViewCallback fullscreenCallback;
 
     public PageCallbacks(Activity act, Host host) {
         this.act = act;
@@ -96,9 +99,10 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onPageStarted(BrowserTab tab, String url) {
+        if (state.isDisposed()) return;
         // 换页/刷新后覆盖层随旧文档一起没了，状态要复位
         tab.reading = false;
-        if (tab != host.current()) return;
+        if (state.isDisposed() || tab != host.current()) return;
         host.setHomeVisible(tab.isHome);
         host.hideErrorPage();
         host.chrome().updateAddressDisplay();
@@ -107,7 +111,7 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onPageFinished(BrowserTab tab, String url) {
-        if (tab != host.current()) return;
+        if (state.isDisposed() || tab != host.current()) return;
         host.chrome().updateChrome();
         host.chrome().setRefreshIcon(Icons.REFRESH);
         Backdrop.requestRefresh();
@@ -115,16 +119,16 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onMixedContent(BrowserTab tab, int blocked) {
-        if (tab != host.current()) return;
+        if (state.isDisposed() || tab != host.current()) return;
         host.chrome().updateAddressDisplay();
     }
 
     @Override
     public void onPageError(BrowserTab tab, String url, int code, String desc) {
-        if (tab == null) return;
+        if (state.isDisposed() || tab == null) return;
         // 别让标签页卡片显示内核的默认标题「网页无法打开」
         tab.title = I18n.s(R.string.p34_module_page_failed);
-        if (tab != host.current()) return;
+        if (state.isDisposed() || tab != host.current()) return;
         host.showErrorPage(url, code, desc);
         host.chrome().setRefreshIcon(Icons.REFRESH);
         Backdrop.requestRefresh();
@@ -132,7 +136,7 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onProgress(BrowserTab tab, int progress) {
-        if (tab != host.current()) return;
+        if (state.isDisposed() || tab != host.current()) return;
         host.chrome().onProgress(progress);
         if (progress >= 100) host.chrome().setRefreshIcon(Icons.REFRESH);
         if (progress > 5) Backdrop.requestRefresh();
@@ -141,7 +145,7 @@ public final class PageCallbacks implements BrowserHost {
     @Override
     public void onTitle(BrowserTab tab, String title) {
         if (tab != null && tab.error) return; // 错误页的默认标题不采用
-        if (tab != host.current()) return;
+        if (state.isDisposed() || tab != host.current()) return;
         host.chrome().updateAddressDisplay();
     }
 
@@ -154,14 +158,18 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public WebView createWindowWebView(BrowserTab from) {
+        if (state.isDisposed()) return null;
         BrowserTab nt = host.tabManager().createWindowTab(from);
-        final int idx = host.tabManager().all().size() - 1;
-        new Handler(Looper.getMainLooper()).post(() -> host.tabManager().select(idx));
+        ui.post(state.guard(() -> {
+            int index = host.tabManager().all().indexOf(nt);
+            if (index >= 0) host.tabManager().select(index);
+        }));
         return nt.web;
     }
 
     @Override
     public void onRenderGone(BrowserTab tab) {
+        if (state.isDisposed()) return;
         host.tabManager().onRenderGone(tab);
     }
 
@@ -169,6 +177,7 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onDownload(String url, String userAgent, String contentDisposition, String mime, long size) {
+        if (state.isDisposed()) return;
         String guess = android.webkit.URLUtil.guessFileName(url, contentDisposition, mime);
         if (tryExternal(url, userAgent, mime, guess)) return;
         enqueueSystemDownload(url, userAgent, mime, guess);
@@ -204,25 +213,21 @@ public final class PageCallbacks implements BrowserHost {
         req.cookie = cookie;
         req.referer = url;
 
+        // Accepted downloads outlive this UI owner. Never cancel a system download on dispose.
+        final Context app = act.getApplicationContext();
         com.mica.browser.app.AppExecutors.io().execute(() -> {
             String id;
             try {
-                id = com.mica.browser.download.ExternalDownloader.submit(act, req);
+                id = com.mica.browser.download.ExternalDownloader.submit(app, req);
             } catch (Throwable t) {
                 Logs.d("download", "external downloader rejected, falling back to system: " + url, t);
                 com.mica.browser.download.ExternalDownloader.forgetDispatch(url);
-                com.mica.browser.app.AppExecutors.main(() -> {
-                    if (act.isDestroyed()) return;
-                    host.toast(I18n.s(R.string.extdl_fallback, brief(t)));
-                    enqueueSystemDownload(url, userAgent, mime, fileName);
-                });
+                enqueueSystemDownload(app, url, userAgent, mime, fileName);
+                postUi(() -> host.toast(I18n.s(R.string.extdl_fallback, brief(t))));
                 return;
             }
             Logs.d("download", "handed off to external downloader: " + url + " id=" + id);
-            com.mica.browser.app.AppExecutors.main(() -> {
-                if (act.isDestroyed()) return;
-                host.toast(I18n.s(R.string.extdl_handed_off, fileName));
-            });
+            postUi(() -> host.toast(I18n.s(R.string.extdl_handed_off, fileName)));
         });
         return true;
     }
@@ -235,7 +240,18 @@ public final class PageCallbacks implements BrowserHost {
         return s.length() > 80 ? s.substring(0, 80) : s;
     }
 
+    private void postUi(Runnable action) {
+        if (state.isDisposed()) return;
+        ui.post(state.guard(() -> {
+            if (!act.isDestroyed() && !act.isFinishing()) action.run();
+        }));
+    }
+
     private void enqueueSystemDownload(String url, String userAgent, String mime, String fileName) {
+        enqueueSystemDownload(act.getApplicationContext(), url, userAgent, mime, fileName);
+    }
+
+    private void enqueueSystemDownload(Context context, String url, String userAgent, String mime, String fileName) {
         try {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
             req.setMimeType(mime);
@@ -243,59 +259,90 @@ public final class PageCallbacks implements BrowserHost {
             req.setTitle(fileName);
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-            DownloadManager dm = (DownloadManager) act.getSystemService(Context.DOWNLOAD_SERVICE);
+            DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm == null) return;
             dm.enqueue(req);
-            host.toast(I18n.s(R.string.p34_module_download_started, fileName));
+            postUi(() -> host.toast(I18n.s(R.string.p34_module_download_started, fileName)));
         } catch (Exception e) {
             Logs.w("download", "系统下载器派发失败：" + url, e);
-            host.toast(I18n.s(R.string.p34_module_download_failed, e.getMessage()));
+            postUi(() -> host.toast(I18n.s(R.string.p34_module_download_failed, e.getMessage())));
         }
     }
 
     @Override
     public void onShowFileChooser(BrowserTab tab, ValueCallback<Uri[]> cb,
                                   WebChromeClient.FileChooserParams params) {
-        // 上一次的没回收就先回空，避免内核那边一直挂着等结果
-        if (fileCallback != null) fileCallback.onReceiveValue(null);
-        fileCallback = cb;
+        if (state.isDisposed() || nextFileRequest > 0x7fff) {
+            completeFile(cb, null);
+            return;
+        }
+        final int request = nextFileRequest;
+        nextFileRequest = request == REQ_FILE ? 0x4000 : request + 1;
+        ValueCallback<Uri[]> previous = state.file.take();
+        state.file.set(cb);
+        pendingFileRequest = request;
+        completeFile(previous, null);
+        // A completion can synchronously dispose us or launch a newer chooser.
+        if (state.isDisposed() || !state.file.is(cb)) return;
         try {
             Intent intent = params.createIntent();
-            act.startActivityForResult(Intent.createChooser(intent, I18n.s(R.string.p34_module_choose_file)), REQ_FILE);
-        } catch (ActivityNotFoundException e) {
-            fileCallback = null;
-            host.toast(I18n.s(R.string.p34_module_no_file_picker));
+            act.startActivityForResult(Intent.createChooser(intent, I18n.s(R.string.p34_module_choose_file)), request);
+        } catch (RuntimeException e) {
+            if (state.file.is(cb)) {
+                pendingFileRequest = -1;
+                completeFile(state.file.take(), null);
+            }
+            if (!state.isDisposed()) host.toast(I18n.s(R.string.p34_module_no_file_picker));
+            Logs.d("file-picker", "file picker launch failed", e);
         }
     }
 
-    /** 宿主把 onActivityResult 转过来；不属于文件选择器的 requestCode 一律无视。 */
+    /** Host forwards unhandled results; only this pending chooser's unique code is accepted. */
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQ_FILE || fileCallback == null) return;
+        if (state.isDisposed() || requestCode != pendingFileRequest || !state.file.isPresent()) return;
+        pendingFileRequest = -1;
+        ValueCallback<Uri[]> callback = state.file.take();
         Uri[] results = null;
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            ClipData clip = data.getClipData();
-            if (clip != null) {
-                int n = clip.getItemCount();
-                results = new Uri[n];
-                for (int i = 0; i < n; i++) results[i] = clip.getItemAt(i).getUri();
-            } else if (data.getData() != null) {
-                results = new Uri[]{data.getData()};
+        try {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                ClipData clip = data.getClipData();
+                if (clip != null) {
+                    int n = clip.getItemCount();
+                    results = new Uri[n];
+                    for (int i = 0; i < n; i++) results[i] = clip.getItemAt(i).getUri();
+                } else if (data.getData() != null) {
+                    results = new Uri[]{data.getData()};
+                }
             }
+        } catch (RuntimeException e) {
+            Logs.d("file-picker", "invalid file picker result", e);
+            results = null;
+        } finally {
+            completeFile(callback, results);
         }
-        fileCallback.onReceiveValue(results);
-        fileCallback = null;
+    }
+
+    private static void completeFile(ValueCallback<Uri[]> callback, Uri[] results) {
+        if (callback == null) return;
+        try {
+            callback.onReceiveValue(results);
+        } catch (RuntimeException e) {
+            Logs.d("file-picker", "file callback failed", e);
+        }
     }
 
     // ---------------------------------------------------------------- 长按
 
     @Override
     public void onLongPress(BrowserTab tab, WebView.HitTestResult result) {
+        if (state.isDisposed()) return;
         final String extra = result.getExtra();
         final int type = result.getType();
         final String[] items = LongPressMenu.items(type);
         final String[] actions = LongPressMenu.actions(type);
         if (extra == null || items == null || actions == null) return;
         ListSheet.showActions(act, host.theme(), items, index -> {
+            if (state.isDisposed()) return;
             switch (actions[index]) {
                 case LongPressMenu.ACT_NEW_TAB:
                     host.openUrlInNewTab(extra);
@@ -319,7 +366,7 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onScroll(BrowserTab tab, int dy) {
-        if (tab != host.current()) return;
+        if (state.isDisposed() || tab != host.current()) return;
         host.chrome().onScroll(dy);
         // 滚动期间不做磨砂取样，避免软绘制 WebView 造成掉帧与闪烁
         Backdrop.onScroll();
@@ -327,15 +374,20 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onFullscreen(View view, WebChromeClient.CustomViewCallback callback) {
-        FrameLayout box = overlay();
-        if (box.getChildCount() > 0) {
-            callback.onCustomViewHidden();
+        if (state.isDisposed() || state.fullscreen.isPresent()) {
+            completeFullscreen(callback);
             return;
         }
-        box.addView(view, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        box.setVisibility(View.VISIBLE);
-        fullscreenCallback = callback;
+        state.fullscreen.set(callback);
+        try {
+            FrameLayout box = overlay();
+            box.addView(view, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            box.setVisibility(View.VISIBLE);
+        } catch (RuntimeException e) {
+            hideFullscreen();
+            Logs.d("fullscreen", "cannot show custom view", e);
+        }
     }
 
     @Override
@@ -345,12 +397,43 @@ public final class PageCallbacks implements BrowserHost {
 
     /** 退出全屏（覆盖层常驻，只在第一次全屏时才建）。 */
     public void hideFullscreen() {
-        if (fullscreen == null) return;
-        WebChromeClient.CustomViewCallback cb = fullscreenCallback;
-        fullscreenCallback = null;
-        fullscreen.removeAllViews();
-        fullscreen.setVisibility(View.GONE);
-        if (cb != null) cb.onCustomViewHidden();
+        WebChromeClient.CustomViewCallback cb = state.fullscreen.take();
+        try {
+            if (fullscreen != null) {
+                fullscreen.removeAllViews();
+                fullscreen.setVisibility(View.GONE);
+            }
+        } finally {
+            completeFullscreen(cb);
+        }
+    }
+
+    private static void completeFullscreen(WebChromeClient.CustomViewCallback callback) {
+        if (callback == null) return;
+        try {
+            callback.onCustomViewHidden();
+        } catch (RuntimeException e) {
+            Logs.d("fullscreen", "custom view completion failed", e);
+        }
+    }
+
+    /** Main-thread only. Call before destroying tabs/views or other Host dependencies.
+     * Accepted external/system downloads continue independently; only their UI feedback is dropped.
+     */
+    public void dispose() {
+        if (!state.dispose()) return;
+        ui.removeCallbacksAndMessages(null);
+        pendingFileRequest = -1;
+        completeFile(state.file.take(), null);
+        try {
+            hideFullscreen();
+        } finally {
+            FrameLayout box = fullscreen;
+            fullscreen = null;
+            if (box != null && box.getParent() instanceof ViewGroup) {
+                ((ViewGroup) box.getParent()).removeView(box);
+            }
+        }
     }
 
     public boolean isFullscreen() {
@@ -370,6 +453,7 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onExternalScheme(String url) {
+        if (state.isDisposed()) return;
         host.openExternal(url);
     }
 }
