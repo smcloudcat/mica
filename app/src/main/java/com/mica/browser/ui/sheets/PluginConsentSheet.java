@@ -31,6 +31,12 @@ public final class PluginConsentSheet {
 
     public static void show(MainActivity a, Theme t, Plugin p, Runnable onInstall, Runnable onCancel) {
         Sheet s = new Sheet(a, t);
+        final boolean[] decided = { false };
+        s.onDismiss(() -> {
+            if (decided[0]) return;
+            decided[0] = true;
+            if (onCancel != null) onCancel.run();
+        });
         s.title(I18n.s(R.string.p34_consent_title));
         s.maxHeightRatio(0.85f);
         LinearLayout body = s.body();
@@ -98,14 +104,13 @@ public final class PluginConsentSheet {
         LinearLayout actions = Ui.row(a);
         actions.setPadding(0, Ui.dpi(a, 18), 0, 0);
         TextView cancel = pill(a, t, I18n.s(R.string.p34_consent_cancel), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary);
-        cancel.setOnClickListener(v -> {
-            s.dismiss();
-            if (onCancel != null) onCancel.run();
-        });
+        cancel.setOnClickListener(v -> s.dismiss());
         actions.addView(cancel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         TextView ok = pill(a, t, I18n.s(R.string.p34_consent_install_enable), t.accent, 0xFFFFFFFF);
         ok.setOnClickListener(v -> {
+            if (decided[0]) return;
+            decided[0] = true;
             s.dismiss();
             if (onInstall != null) onInstall.run();
         });

@@ -39,7 +39,8 @@ public final class PluginStore {
         return d;
     }
 
-    public static List<Plugin> list(Context c) {
+    public static synchronized List<Plugin> list(Context c) {
+        recover(c);
         List<Plugin> out = new ArrayList<>();
         File[] dirs = root(c).listFiles();
         if (dirs == null) return out;
@@ -55,7 +56,7 @@ public final class PluginStore {
         return out;
     }
 
-    public static Plugin load(Context c, File dir) {
+    public static synchronized Plugin load(Context c, File dir) {
         File mf = new File(dir, "manifest.json");
         if (!mf.exists()) return null;
         try {
@@ -70,7 +71,7 @@ public final class PluginStore {
         }
     }
 
-    public static Plugin find(Context c, String id) {
+    public static synchronized Plugin find(Context c, String id) {
         for (Plugin p : list(c)) {
             if (p.id().equals(id)) return p;
         }
@@ -87,7 +88,7 @@ public final class PluginStore {
         return Prefs.getBool(c, key(id), def);
     }
 
-    public static void setEnabled(Context c, String id, boolean on) {
+    public static synchronized void setEnabled(Context c, String id, boolean on) {
         Prefs.setBool(c, key(id), on);
     }
 
@@ -97,6 +98,13 @@ public final class PluginStore {
         public boolean ok;
         public String message;
         public String id;
+        private File stage;
+        private File payload;
+        private Plugin preview;
+        private boolean consumed;
+
+        /** Metadata for consent only; never returned by list/find and always disabled. */
+        public Plugin preview() { return preview; }
 
         static Result ok(String id, String name) {
             Result r = new Result();
@@ -113,77 +121,153 @@ public final class PluginStore {
         }
     }
 
-    /** 从 zip 安装（zip 根目录或单层子目录里放 manifest.json 都可以）。 */
+    /** Stage a ZIP for consent. This does NOT install or enable it; call commit/cancel. */
     public static Result installZip(Context c, InputStream in) {
-        File tmp = new File(c.getCacheDir(), "plugin_tmp_" + System.currentTimeMillis());
+        File stage = null;
+        boolean retained = false;
         try {
-            if (!tmp.mkdirs()) return Result.fail(I18n.s(R.string.p34_module_temp_dir_failed));
-            unzip(in, tmp);
-            File mf = new File(tmp, "manifest.json");
+            stage = newStage(c);
+            File payload = new File(stage, "payload");
+            if (!payload.mkdir()) throw new java.io.IOException("Cannot create payload directory");
+            unzip(in, payload);
+            File mf = new File(payload, "manifest.json");
             if (!mf.exists()) {
-                // 允许 zip 里多包一层目录
-                File[] kids = tmp.listFiles();
-                if (kids != null) {
-                    for (File k : kids) {
-                        if (k.isDirectory() && new File(k, "manifest.json").exists()) {
-                            mf = new File(k, "manifest.json");
-                            tmp = k;
-                            break;
-                        }
+                File[] kids = payload.listFiles();
+                if (kids != null) for (File k : kids) {
+                    if (k.isDirectory() && new File(k, "manifest.json").exists()) {
+                        payload = k;
+                        mf = new File(k, "manifest.json");
+                        break;
                     }
                 }
             }
             if (!mf.exists()) return Result.fail(I18n.s(R.string.p34_module_manifest_missing));
             PluginManifest m = PluginManifest.parse(readText(mf));
-            if (m.id.isEmpty()) m.id = "plugin-" + System.currentTimeMillis();
+            if (m.id.isEmpty()) m.id = "plugin-" + java.util.UUID.randomUUID();
             if (m.name.isEmpty()) m.name = m.id;
             if (m.js.isEmpty() && m.css.isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_manifest));
             if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_invalid_plugin_id));
-            PluginResource.validate(tmp, m.js, m.css);
-
-            File dest = new File(root(c), m.id);
-            if (dest.exists()) deleteDir(dest);
-            if (!tmp.renameTo(dest)) {
-                copyDir(tmp, dest);
-            }
-            // 新装的插件默认开启
-            setEnabled(c, m.id, true);
-            PluginEngine.clearCache();
-            return Result.ok(m.id, m.name);
+            PluginResource.validate(payload, m.js, m.css);
+            // Persist generated id/name as well as the exact metadata shown for consent.
+            writeText(mf, m.toJson());
+            Result r = staged(stage, payload, m);
+            retained = true;
+            return r;
         } catch (Throwable t) {
             return Result.fail(I18n.s(R.string.p34_module_install_failed, t));
         } finally {
-            try {
-                in.close();
-            } catch (Throwable e) {
-                Logs.d("plugin", "关闭插件包输入流失败", e);
-            }
-            deleteDir(tmp);
+            try { in.close(); } catch (Throwable e) { Logs.d("plugin", "关闭插件包输入流失败", e); }
+            if (!retained) deleteDir(stage);
         }
     }
 
-
-    /** 直接安装油猴脚本（.user.js）。 */
+    /** Stage a userscript; callers must explicitly commit after consent. */
     public static Result installUserscript(Context c, String fileName, String text) {
+        File stage = null;
+        boolean retained = false;
         try {
             if (text == null || text.trim().isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_script));
+            if (text.length() > 1024 * 1024) throw new java.io.IOException("Userscript exceeds limit");
             if (!text.contains("==UserScript==")) return Result.fail(I18n.s(R.string.p34_module_invalid_userscript));
             PluginManifest m = PluginManifest.parseUserscript(text, fileName);
             if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_script_id_failed));
-            File dest = new File(root(c), m.id);
-            if (dest.exists()) deleteDir(dest);
-            if (!dest.mkdirs()) return Result.fail(I18n.s(R.string.p34_module_plugin_dir_failed));
-            writeText(new File(dest, "manifest.json"), m.toJson());
-            writeText(new File(dest, "main.js"), text);
-            setEnabled(c, m.id, true);
-            PluginEngine.clearCache();
-            return Result.ok(m.id, I18n.s(R.string.p34_module_userscript_name, m.name));
+            stage = newStage(c);
+            File payload = new File(stage, "payload");
+            if (!payload.mkdir()) throw new java.io.IOException("Cannot create payload directory");
+            writeText(new File(payload, "manifest.json"), m.toJson());
+            writeText(new File(payload, "main.js"), text);
+            PluginResource.validate(payload, m.js, m.css);
+            Result r = staged(stage, payload, m);
+            retained = true;
+            return r;
         } catch (Throwable t) {
             return Result.fail(I18n.s(R.string.p34_module_script_install_failed, t));
+        } finally {
+            if (!retained) deleteDir(stage);
         }
     }
 
-    public static Result delete(Context c, Plugin p) {
+    private static File newStage(Context c) throws Exception {
+        File parent = new File(c.getFilesDir(), "plugins-staging");
+        if (!parent.isDirectory() && !parent.mkdirs()) throw new java.io.IOException("Cannot create staging root");
+        return java.nio.file.Files.createTempDirectory(parent.toPath(), "install-").toFile();
+    }
+
+    private static Result staged(File stage, File payload, PluginManifest m) {
+        Result r = Result.ok(m.id, m.name);
+        r.stage = stage;
+        r.payload = payload;
+        r.preview = new Plugin(payload, m, false);
+        return r;
+    }
+
+    /** Cancels only this stage; installed files and preferences are never touched. */
+    public static synchronized void cancel(Result r) {
+        if (r == null || r.consumed) return;
+        r.consumed = true;
+        deleteDir(r.stage);
+    }
+
+    /** Publishes complete directories under the same lock as list/load/delete. */
+    public static synchronized Result commit(Context c, Result r) {
+        if (r == null || !r.ok || r.consumed || r.stage == null || r.preview == null) {
+            return Result.fail("Plugin stage is no longer available");
+        }
+        try {
+            PluginManifest m = PluginManifest.parse(readText(new File(r.payload, "manifest.json")));
+            if (!safeId(m.id) || !m.id.equals(r.id)) throw new java.io.IOException("Invalid staged plugin id");
+            PluginResource.validate(r.payload, m.js, m.css);
+            recover(c);
+            File dest = new File(root(c), m.id);
+            boolean update = dest.exists();
+            Plugin old = update ? load(c, dest) : null;
+            if (update && old == null) throw new java.io.IOException("Cannot read installed plugin");
+            boolean enabled = !update || old.enabled;
+            // Freeze the previous effective default, so changing default_enabled cannot enable an update.
+            m.defaultEnabled = enabled;
+            writeText(new File(r.payload, "manifest.json"), m.toJson());
+            File backupRoot = new File(c.getFilesDir(), "plugins-backup");
+            if (!backupRoot.isDirectory() && !backupRoot.mkdirs()) throw new java.io.IOException("Cannot create backup root");
+            File backup = new File(backupRoot, m.id);
+            if (backup.exists()) throw new java.io.IOException("Unrecovered plugin backup");
+            // Snapshot presence as well as value without coupling to Prefs' storage name.
+            boolean previous = isEnabled(c, m.id, false);
+            boolean hadPreference = previous == isEnabled(c, m.id, true);
+            try {
+                // Write before publication: a preference failure must not publish new files.
+                if (!update) setEnabled(c, m.id, true);
+                PluginInstallTransaction.publish(r.payload, dest, backup);
+            } catch (Throwable failure) {
+                if (!update) {
+                    if (hadPreference) setEnabled(c, m.id, previous);
+                    else Prefs.remove(c, key(m.id));
+                }
+                throw failure;
+            }
+            deleteDir(backup);
+            r.consumed = true;
+            deleteDir(r.stage);
+            PluginEngine.clearCache();
+            return Result.ok(m.id, m.name);
+        } catch (Throwable t) {
+            cancel(r);
+            return Result.fail(I18n.s(R.string.p34_module_install_failed, t));
+        }
+    }
+
+    /** Recover a process death between the two directory renames. No partial copies are exposed. */
+    private static void recover(Context c) {
+        File[] backups = new File(c.getFilesDir(), "plugins-backup").listFiles();
+        if (backups == null) return;
+        for (File backup : backups) {
+            if (!backup.isDirectory() || !safeId(backup.getName())) continue;
+            File dest = new File(root(c), backup.getName());
+            if (dest.exists()) deleteDir(backup);
+            else if (!backup.renameTo(dest)) Log.w(TAG, "Cannot restore plugin " + backup.getName());
+        }
+    }
+
+    public static synchronized Result delete(Context c, Plugin p) {
         if (p == null) return Result.fail(I18n.s(R.string.p34_module_plugin_missing));
         if (p.builtin()) {
             // 内置插件删了下次启动还会回来，直接提示停用
@@ -203,7 +287,7 @@ public final class PluginStore {
     // ---------------------------------------------------------------- 内置插件
 
     /** 首次启动把 assets/plugins 下的内置插件铺到 filesDir（不覆盖用户改动）。 */
-    public static void seedBuiltins(Context c) {
+    public static synchronized void seedBuiltins(Context c) {
         AssetManager am = c.getAssets();
         try {
             String[] ids = am.list(ROOT);
@@ -243,8 +327,9 @@ public final class PluginStore {
 
     // ---------------------------------------------------------------- 工具
 
-    private static boolean safeId(String id) {
-        if (id.isEmpty() || id.length() > 64) return false;
+    static boolean safeId(String id) {
+        if (id == null || id.isEmpty() || id.length() > 64
+                || id.regionMatches(true, 0, "builtin-", 0, 8)) return false;
         for (int i = 0; i < id.length(); i++) {
             char ch = id.charAt(i);
             boolean ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
@@ -259,7 +344,10 @@ public final class PluginStore {
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            while ((n = in.read(buf)) > 0) {
+                if (bo.size() + n > 1024 * 1024) throw new java.io.IOException("Plugin text exceeds limit");
+                bo.write(buf, 0, n);
+            }
             return bo.toString("UTF-8");
         }
     }
@@ -274,10 +362,17 @@ public final class PluginStore {
         try (ZipInputStream zi = new ZipInputStream(in)) {
             ZipEntry e;
             byte[] buf = new byte[8192];
+            long total = 0;
+            int entries = 0;
             while ((e = zi.getNextEntry()) != null) {
+                if (++entries > 256) throw new java.io.IOException("Too many ZIP entries");
                 String name = e.getName();
-                if (name.contains("..") || name.startsWith("/")) continue;   // 防目录穿越
+                if (name.contains("..") || name.startsWith("/") || name.contains("\\")
+                        || name.contains(":")) throw new java.io.IOException("Unsafe ZIP path");
                 File out = new File(dir, name);
+                if (!out.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) {
+                    throw new java.io.IOException("ZIP entry escapes staging directory");
+                }
                 if (e.isDirectory()) {
                     out.mkdirs();
                     continue;
@@ -286,7 +381,15 @@ public final class PluginStore {
                 if (parent != null && !parent.exists()) parent.mkdirs();
                 try (OutputStream os = new FileOutputStream(out)) {
                     int n;
-                    while ((n = zi.read(buf)) > 0) os.write(buf, 0, n);
+                    long size = 0;
+                    while ((n = zi.read(buf)) > 0) {
+                        size += n;
+                        total += n;
+                        if (size > 1024 * 1024 || total > 8 * 1024 * 1024) {
+                            throw new java.io.IOException("ZIP resource limit exceeded");
+                        }
+                        os.write(buf, 0, n);
+                    }
                 }
             }
         }
@@ -299,23 +402,6 @@ public final class PluginStore {
             while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
         } catch (Throwable t) {
             Log.w(TAG, "复制内置资源失败 " + path);
-        }
-    }
-
-    private static void copyDir(File from, File to) throws Exception {
-        to.mkdirs();
-        File[] kids = from.listFiles();
-        if (kids == null) return;
-        for (File k : kids) {
-            File target = new File(to, k.getName());
-            if (k.isDirectory()) copyDir(k, target);
-            else {
-                try (InputStream in = new FileInputStream(k); OutputStream os = new FileOutputStream(target)) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
-                }
-            }
         }
     }
 

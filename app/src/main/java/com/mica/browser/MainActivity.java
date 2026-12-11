@@ -530,7 +530,10 @@ public class MainActivity extends Activity
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
-        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        while ((n = in.read(buf)) > 0) {
+            if (bo.size() + n > 8 * 1024 * 1024) throw new java.io.IOException("Plugin input exceeds limit");
+            bo.write(buf, 0, n);
+        }
         return bo.toByteArray();
     }
 
@@ -550,6 +553,9 @@ public class MainActivity extends Activity
         String path = uri.getLastPathSegment();
         return path == null ? "script.user.js" : path;
     }
+
+    private final java.util.Set<PluginStore.Result> pendingPluginInstalls =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     private void installPlugin(final Uri uri) {
         toast(I18n.s(R.string.toast_plugin_installing));
@@ -583,28 +589,30 @@ public class MainActivity extends Activity
                     toast(res.message);
                     return;
                 }
-                // 先停用，等用户在权限确认里点了「安装并启用」再打开 ——
-                // 这样即使用户中途退出，插件也不会悄悄生效
-                PluginStore.setEnabled(this, res.id, false);
-                PluginEngine.clearCache();
-                final com.mica.browser.plugin.Plugin p =
-                        PluginStore.find(this, res.id);
-                if (p == null) {
-                    toast(res.message);
-                    openPlugins();
+                if (isFinishing() || isDestroyed()) {
+                    PluginStore.cancel(res);
                     return;
                 }
+                pendingPluginInstalls.add(res);
+                final com.mica.browser.plugin.Plugin p = res.preview();
                 com.mica.browser.ui.sheets.PluginConsentSheet.show(this, theme, p,
                         () -> {
-                            PluginStore.setEnabled(this, p.id(), true);
-                            PluginEngine.clearCache();
-                            toast(I18n.s(R.string.toast_plugin_installed, p.displayName()));
-                            reload();
-                            openPlugins();
+                            pendingPluginInstalls.remove(res);
+                            AppExecutors.run(() -> {
+                                PluginStore.Result committed = PluginStore.commit(getApplicationContext(), res);
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    toast(committed.message);
+                                    if (committed.ok) {
+                                        reload();
+                                        openPlugins();
+                                    }
+                                });
+                            });
                         },
                         () -> {
-                            PluginStore.delete(this, p);
-                            PluginEngine.clearCache();
+                            pendingPluginInstalls.remove(res);
+                            AppExecutors.run(() -> PluginStore.cancel(res));
                             toast(I18n.s(R.string.toast_plugin_cancelled));
                         });
             });
@@ -1019,6 +1027,12 @@ public class MainActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        synchronized (pendingPluginInstalls) {
+            for (PluginStore.Result pending : pendingPluginInstalls) {
+                AppExecutors.run(() -> PluginStore.cancel(pending));
+            }
+            pendingPluginInstalls.clear();
+        }
         if (unregisterBackCallback != null) {
             unregisterBackCallback.run();
             unregisterBackCallback = null;
