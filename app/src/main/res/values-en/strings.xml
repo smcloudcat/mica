@@ -73,7 +73,8 @@
     <string name="menu_reader">Reader mode</string>
     <string name="menu_reader_settings">Reader settings</string>
     <string name="menu_site_info">Site info</string>
-    <string name="menu_incognito">Incognito</string>
+    <string name="menu_incognito">No history</string>
+    <string name="incognito_boundary">Only history and tab restoration are disabled. Cookies, sign-ins and site storage are shared with normal tabs. This is not an isolated private session.</string>
     <string name="menu_desktop">Desktop site</string>
     <string name="menu_night">Page night mode</string>
     <string name="menu_dns">DNS</string>

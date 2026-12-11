@@ -69,6 +69,7 @@ public final class TabManager {
     }
 
     public void newTab(boolean incognito) {
+        if (incognito) host.toast(I18n.s(R.string.incognito_boundary));
         BrowserTab tab = new BrowserTab(System.nanoTime(), incognito);
         tab.web = BrowserFactory.create(activity, tab, browserHost);
         tabs.add(tab);

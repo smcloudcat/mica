@@ -82,7 +82,8 @@
     <string name="menu_reader">阅读模式</string>
     <string name="menu_reader_settings">阅读设置</string>
     <string name="menu_site_info">站点信息</string>
-    <string name="menu_incognito">无痕</string>
+    <string name="menu_incognito">不记历史</string>
+    <string name="incognito_boundary">仅不保存浏览历史与标签恢复；Cookie、登录状态及网站存储仍与普通标签共享。不是独立隐私会话。</string>
     <string name="menu_desktop">桌面版</string>
     <string name="menu_night">网页夜间</string>
     <string name="menu_dns">DNS</string>
