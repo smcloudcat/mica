@@ -101,6 +101,7 @@
     <string name="toast_plugin_installing">Installing plugin…</string>
     <string name="toast_plugin_read_failed">Failed to read the plugin package</string>
     <string name="toast_plugin_cancelled">Installation cancelled</string>
+    <string name="bookmark_operation_failed">Bookmark operation failed. Please try again later.</string>
     <string name="toast_bookmark_off">Bookmark removed</string>
     <string name="toast_bookmark_on">Bookmarked</string>
 

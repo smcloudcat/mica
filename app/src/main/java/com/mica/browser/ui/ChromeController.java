@@ -20,6 +20,8 @@ import android.widget.TextView;
 import com.mica.browser.app.AppExecutors;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.data.Db;
+import com.mica.browser.data.BookmarkOwner;
+import com.mica.browser.app.Logs;
 import com.mica.browser.R;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.i18n.I18n;
@@ -87,6 +89,10 @@ public final class ChromeController {
     private final Host host;
     private final Theme theme;
     private final boolean dark;
+    private final BookmarkOwner bookmarks;
+    // UI-only identity token avoids relying on restored/nanotime tab IDs being unique.
+    private BrowserTab bookmarkTab;
+    private long bookmarkTabToken;
 
     private FrameLayout topBar;
     /** 顶栏内容行：要把状态栏高度让出来，否则内容被状态栏盖住。 */
@@ -118,6 +124,64 @@ public final class ChromeController {
         this.host = host;
         this.theme = host.theme();
         this.dark = host.dark();
+        android.content.Context app = activity.getApplicationContext();
+        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        bookmarks = new BookmarkOwner(AppExecutors.single(), handler::post,
+                bookmarkStore(app), (id, url, marked, mutation, error) -> {
+                    BrowserTab current = host.current();
+                    if (current == null || current != bookmarkTab || current.isHome || bookmarkTabToken != id
+                            || !java.util.Objects.equals(current.url, url)) return;
+                    if (error != null) {
+                        Logs.w("bookmark", "Bookmark operation failed", error);
+                        android.widget.Toast.makeText(activity,
+                                I18n.s(R.string.bookmark_operation_failed),
+                                android.widget.Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    showBookmark(marked);
+                    if (mutation) android.widget.Toast.makeText(activity,
+                            I18n.s(marked ? R.string.toast_bookmark_on : R.string.toast_bookmark_off),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                });
+    }
+
+    private static BookmarkOwner.Store bookmarkStore(android.content.Context app) {
+        return new BookmarkOwner.Store() {
+            @Override public boolean query(String url) {
+                return Db.get(app).isBookmarkedChecked(url);
+            }
+            @Override public boolean toggle(String url, String title) {
+                return Db.get(app).toggleBookmarkChecked(url, title);
+            }
+        };
+    }
+
+    private long bookmarkIdentity(BrowserTab tab) {
+        if (bookmarkTab != tab) {
+            bookmarkTab = tab;
+            bookmarkTabToken++;
+        }
+        return bookmarkTabToken;
+    }
+
+    public void dispose() {
+        bookmarks.dispose();
+        bookmarkTab = null;
+    }
+
+    /** Capture title and identity on UI only; the worker never sees a tab or Activity. */
+    public void toggleBookmark() {
+        BrowserTab tab = host.current();
+        if (tab == null || tab.isHome || tab.url == null || tab.url.isEmpty()) return;
+        if (bookmarks.select(bookmarkIdentity(tab), tab.url)) showBookmark(false);
+        bookmarks.toggle(tab.displayTitle());
+    }
+
+    private void showBookmark(boolean marked) {
+        if (starIcon == null) return;
+        starIcon.setType(marked ? Icons.STAR : Icons.BOOK);
+        A11y.rename(starIcon.getParent() instanceof View ? (View) starIcon.getParent() : starIcon,
+                marked ? I18n.s(R.string.nav_bookmark_on) : I18n.s(R.string.nav_bookmark_off));
     }
 
     public void build() {
@@ -369,12 +433,8 @@ public final class ChromeController {
             backIcon.setIconColor(tab != null && tab.canGoBack() ? theme.textPrimary : theme.textTertiary);
             forwardIcon.setIconColor(tab != null && tab.canGoForward() ? theme.textPrimary : theme.textTertiary);
         }
-        if (starIcon != null && tab != null && !tab.isHome) {
-            boolean marked = Db.get(activity).isBookmarked(tab.url);
-            starIcon.setType(marked ? Icons.STAR : Icons.BOOK);
-            A11y.rename(starIcon.getParent() instanceof View ? (View) starIcon.getParent() : starIcon,
-                    marked ? I18n.s(R.string.nav_bookmark_on) : I18n.s(R.string.nav_bookmark_off));
-        }
+        String bookmarkUrl = tab == null || tab.isHome ? null : tab.url;
+        if (bookmarks.select(bookmarkIdentity(tab), bookmarkUrl)) showBookmark(false);
         if (progressLine != null) {
             progressLine.setLayoutParams(new FrameLayout.LayoutParams(0, dp(2)));
         }

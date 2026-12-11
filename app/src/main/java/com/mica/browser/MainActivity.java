@@ -28,7 +28,6 @@ import com.mica.browser.net.DnsCoordinator;
 import com.mica.browser.net.TunCoordinator;
 import com.mica.browser.ui.sheets.TunSheet;
 import com.mica.browser.net.ProxyCoordinator;
-import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.i18n.I18n;
 import com.mica.browser.plugin.PluginEngine;
@@ -667,15 +666,7 @@ public class MainActivity extends Activity
             toast(I18n.s(R.string.toast_need_page));
             return;
         }
-        Db db = Db.get(this);
-        if (db.isBookmarked(t.url)) {
-            db.removeBookmark(t.url);
-            toast(I18n.s(R.string.toast_bookmark_off));
-        } else {
-            db.addBookmark(t.url, t.displayTitle());
-            toast(I18n.s(R.string.toast_bookmark_on));
-        }
-        updateChrome();
+        if (chrome != null) chrome.toggleBookmark();
     }
 
     public void shareCurrent() {
@@ -1050,6 +1041,7 @@ public class MainActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        if (chrome != null) chrome.dispose();
         synchronized (pendingPluginInstalls) {
             for (PluginStore.Result pending : pendingPluginInstalls) {
                 AppExecutors.run(() -> PluginStore.cancel(pending));

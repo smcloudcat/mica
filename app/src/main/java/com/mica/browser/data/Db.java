@@ -316,10 +316,45 @@ public class Db extends SQLiteOpenHelper {
         }
     }
 
-    public boolean isBookmarked(String url) {
+    /** Strict worker entry point: SQL failure is not an unbookmarked page. */
+    public boolean isBookmarkedChecked(String url) {
         if (url == null) return false;
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM bookmarks WHERE url=? LIMIT 1", new String[]{url})) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM bookmarks WHERE url=? LIMIT 1", new String[]{url})) {
             return c.moveToFirst();
+        }
+    }
+
+    /** Read and mutate in one SQLite transaction; return only after successful commit. */
+    public boolean toggleBookmarkChecked(String url, String title) {
+        if (url == null || url.isEmpty()) throw new IllegalArgumentException("Empty bookmark URL");
+        SQLiteDatabase db = getWritableDatabase();
+        boolean marked;
+        db.beginTransaction();
+        try {
+            try (Cursor c = db.rawQuery("SELECT 1 FROM bookmarks WHERE url=? LIMIT 1", new String[]{url})) {
+                marked = !c.moveToFirst();
+            }
+            if (marked) {
+                ContentValues v = new ContentValues();
+                v.put("url", url);
+                v.put("title", title == null ? "" : title);
+                v.put("ts", System.currentTimeMillis());
+                db.insertOrThrow("bookmarks", null, v);
+            } else {
+                if (db.delete("bookmarks", "url=?", new String[]{url}) != 1)
+                    throw new IllegalStateException("Bookmark disappeared during toggle");
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        return marked;
+    }
+
+    public boolean isBookmarked(String url) {
+        try {
+            return isBookmarkedChecked(url);
         } catch (Exception e) {
             return false;
         }
