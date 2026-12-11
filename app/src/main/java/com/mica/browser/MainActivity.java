@@ -1034,6 +1034,7 @@ public class MainActivity extends Activity
             unregisterBackCallback.run();
             unregisterBackCallback = null;
         }
+        if (sheets != null) sheets.dispose();
         if (page != null) page.dispose();
         if (proxy != null) proxy.dispose();
         if (tun != null) tun.destroy();

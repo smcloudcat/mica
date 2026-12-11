@@ -46,6 +46,9 @@ public final class SheetHost {
     private final MainActivity activity;
     private final Host host;
     private Sheet current;
+    private com.mica.browser.update.UpdateTask updateCheck;
+    private long updateGeneration;
+    private boolean disposed;
 
     public SheetHost(MainActivity activity, Host host) {
         this.activity = activity;
@@ -145,12 +148,28 @@ public final class SheetHost {
 
     /** 检查更新：多源查询（直连 + 多个镜像），结果用 UpdateSheet 展示。 */
     public void checkUpdate() {
+        if (disposed || !host.alive()) return;
+        final long generation = ++updateGeneration;
+        if (updateCheck != null) updateCheck.cancel();
         host.toast(I18n.s(R.string.p34_module_checking_update));
-        UpdateChecker.check(activity, r -> {
-            if (!host.alive()) return;
+        updateCheck = UpdateChecker.check(activity, r -> {
+            if (disposed || generation != updateGeneration || !host.alive()) return;
+            updateCheck = null;
             if (!r.ok) host.toast(I18n.s(R.string.p34_module_all_sources_failed));
             UpdateSheet.show(activity, host.theme(), r);
         });
+    }
+
+    /** Main-thread teardown; stale metadata completions cannot reopen a result sheet. */
+    public void dispose() {
+        if (disposed) return;
+        disposed = true;
+        ++updateGeneration;
+        if (updateCheck != null) {
+            updateCheck.cancel();
+            updateCheck = null;
+        }
+        dismiss();
     }
 
     public void promptUrl(String title, String hint, String initial, PromptSheet.Callback cb) {

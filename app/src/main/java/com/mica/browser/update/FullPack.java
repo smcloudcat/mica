@@ -17,7 +17,6 @@ import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
 
-import com.mica.browser.net.Http;
 import com.mica.browser.proxy.MihomoCore;
 
 import java.io.File;
@@ -35,7 +34,7 @@ import java.io.File;
 public final class FullPack {
 
     public interface Callback {
-        /** 后台线程回调；返回 false 表示取消（这里不接管取消，UI 侧用 {@link #cancel()}）。 */
+        /** Main-thread progress callback; cancel the returned task to abort the operation. */
         void onProgress(long done, long total);
 
         void onDone(boolean ok, String msg, File apk);
@@ -46,8 +45,8 @@ public final class FullPack {
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    private static volatile boolean running;
-    private static volatile boolean cancelled;
+    private static volatile UpdateTask active;
+    private static volatile UpdateTask latest;
     private static volatile long progressDone;
     private static volatile long progressTotal;
     private static volatile String verifiedSha256;
@@ -60,7 +59,7 @@ public final class FullPack {
     }
 
     public static boolean running() {
-        return running;
+        return active != null;
     }
 
     public static long doneBytes() {
@@ -72,7 +71,8 @@ public final class FullPack {
     }
 
     public static void cancel() {
-        cancelled = true;
+        UpdateTask task = active;
+        if (task != null) task.cancel();
     }
 
     /** 下载落点：cache/full/。FileProvider 已按此路径授权，见 res/xml/mica_paths.xml。 */
@@ -81,25 +81,25 @@ public final class FullPack {
     }
 
     /** Download full asset through the same verifier used for ordinary updates. */
-    public static void download(final Context ctx, final UpdateChecker.Result r, final Callback cb) {
-        download(ctx, r, true, false, cb);
+    public static UpdateTask download(final Context ctx, final UpdateChecker.Result r, final Callback cb) {
+        return download(ctx, r, true, false, cb);
     }
 
-    public static void download(final Context ctx, final UpdateChecker.Result r,
+    public static synchronized UpdateTask download(final Context ctx, final UpdateChecker.Result r,
             final boolean full, final boolean mirror, final Callback cb) {
         final String url = r == null ? null : (full ? r.fullApkUrl : r.apkUrl);
         final long size = r == null ? 0 : (full ? r.fullApkSize : r.apkSize);
         final String digest = r == null ? null : (full ? r.fullApkSha256 : r.apkSha256);
         if (url == null || url.isEmpty()) {
             MAIN.post(() -> cb.onDone(false, I18n.s(R.string.p34_module_full_apk_missing), null));
-            return;
+            return null;
         }
-        if (running) {
+        if (active != null) {
             MAIN.post(() -> cb.onDone(false, I18n.s(R.string.p34_module_download_busy), null));
-            return;
+            return null;
         }
-        running = true;
-        cancelled = false;
+        final UpdateTask task = new UpdateTask(5 * 60 * 1000L);
+        active = latest = task;
         progressDone = 0;
         verifiedSha256 = null;
         verifiedSize = 0;
@@ -111,58 +111,69 @@ public final class FullPack {
             String err = "";
             final long[] lastTick = {0L};
             try {
+                task.check();
                 UpdatePolicy.requireHttps(url);
                 if (dst.isFile()) {
                     try {
                         ApkVerifier.verify(app, dst, size, digest);
                         // Capture a content hash even when release metadata has no digest.
+                        task.check();
                         verifiedSha256 = ApkVerifier.hash(dst);
+                        task.check();
                         verifiedSize = dst.length();
                         return;
                     } catch (Exception invalidCache) {
+                        task.check();
                         if (!dst.delete()) throw new SecurityException("Cannot remove invalid update cache");
                     }
                 }
-                Http.Progress p = (done, total) -> {
+                UpdateTransport.Progress p = (done, total) -> {
                     progressDone = done;
                     if (total > 0) progressTotal = total;
                     long now = System.currentTimeMillis();
                     if (now - lastTick[0] > 140) {
                         lastTick[0] = now;
-                        MAIN.post(() -> cb.onProgress(progressDone, progressTotal));
+                        final long tickDone = done, tickTotal = progressTotal;
+                        MAIN.post(() -> {
+                            if (latest == task && !task.isStopped()) cb.onProgress(tickDone, tickTotal);
+                        });
                     }
-                    return !cancelled;
+                    return !task.isStopped();
                 };
                 try {
-                    UpdateTransport.download(mirror ? MIRROR + url : url, dst, p);
-                } catch (Http.Cancelled e) {
-                    err = I18n.s(R.string.p34_module_cancelled);
-                    throw e;
+                    UpdateTransport.download(mirror ? MIRROR + url : url, dst, p, task);
                 } catch (Exception e) {
-                    if (cancelled) {
-                        err = I18n.s(R.string.p34_module_cancelled);
-                        throw e;
-                    }
-                    // 直连失败换镜像再试一次（国内网络下 GitHub 直连经常超时）
-                    UpdateTransport.download(MIRROR + url, dst, p);
+                    task.check();
+                    // Direct and mirror attempts share the same operation deadline.
+                    if (mirror) throw e;
+                    UpdateTransport.download(MIRROR + url, dst, p, task);
                 }
+                task.check();
                 ApkVerifier.verify(app, dst, size, digest);
-                verifiedSha256 = ApkVerifier.hash(dst);
+                task.check();
+                String hash = ApkVerifier.hash(dst);
+                task.check();
+                verifiedSha256 = hash;
                 verifiedSize = dst.length();
-            } catch (Http.Cancelled e) {
-                err = I18n.s(R.string.p34_module_cancelled);
             } catch (Throwable e) {
                 err = msg(e);
             } finally {
-                running = false;
+                if (task.isCancelled()) err = I18n.s(R.string.p34_module_cancelled);
+                if (!task.isCancelled() && task.isStopped()) err = I18n.s(R.string.update_network_deadline);
+                if (!err.isEmpty()) { verifiedSha256 = null; verifiedSize = 0; }
+                task.finish();
                 final boolean ok = err.isEmpty();
                 final String boundary = I18n.s(digest == null
                         ? R.string.update_security_signer_boundary : R.string.update_security_digest_boundary);
                 final String m = ok ? (I18n.s(R.string.p34_module_downloaded_size, mb(dst.length())) + boundary) : err;
                 final File out = ok ? dst : null;
-                MAIN.post(() -> cb.onDone(ok, m, out));
+                synchronized (FullPack.class) { if (active == task) active = null; }
+                MAIN.post(() -> { if (latest == task) cb.onDone(ok && !task.isCancelled(),
+                        task.isCancelled() ? I18n.s(R.string.p34_module_cancelled) : m,
+                        task.isCancelled() ? null : out); });
             }
         });
+        return task;
     }
 
     // ---------------------------------------------------------------- 安装

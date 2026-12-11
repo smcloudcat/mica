@@ -863,4 +863,6 @@
     <string name="extdl_share_cookies_sub">Off by default. When enabled, all downloads handed to the external downloader may include login cookies. This is not per-site consent. Takes effect after Save.</string>
     <string name="extdl_local_service_warning">A local port and connection test cannot verify service identity. Another local app may impersonate the downloader; cookies may grant account access. Takeover sends download URLs and referring pages. Only connect a service you trust. The token remains in the URL query for compatibility.</string>
     <string name="plugin_input_rejected">Plugin input could not be read or exceeded the size limit. Nothing was installed.</string>
+    <string name="update_network_deadline">Update operation timed out. Please retry.</string>
+    <string name="update_security_policy_boundary">\nSecurity: release metadata (including mirror digests) is not an independently signed manifest. APK package, strictly newer versionCode and current installed signer are checked before installation; new key rotation and same-version Lite/Full replacement are refused.</string>
 </resources>

@@ -42,7 +42,7 @@ public final class UpdateChecker {
             "https://ghproxy.net/" + API,
     };
 
-    /** 单个源的超时。总耗时上限约为「源数量 × 该值」，源失效时也不会卡太久。 */
+    /** Per-source connect cap; one 20-second task budget covers all sources and redirects. */
     private static final int TIMEOUT_MS = 6000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -98,15 +98,17 @@ public final class UpdateChecker {
         return first.contains("x86") ? "x86_64" : "arm64";
     }
 
-    public static void check(Context context, Callback cb) {
+    public static UpdateTask check(Context context, Callback cb) {
+        final UpdateTask task = new UpdateTask(20000);
         final Context app = context.getApplicationContext();
         final String current = currentVersion(app);
         AppExecutors.run(() -> {
             Result best = null;
             StringBuilder tried = new StringBuilder();
             for (String src : SOURCES) {
+                if (task.isStopped()) break;
                 try {
-                    Result r = fetch(src, current, app);
+                    Result r = fetch(src, current, app, task);
                     if (r != null && r.ok) {
                         r.source = src;
                         best = r;
@@ -118,6 +120,10 @@ public final class UpdateChecker {
                     tried.append(src).append("：").append(brief(e)).append('\n');
                 }
             }
+            if (task.isStopped()) {
+                best = null;
+                tried.append(I18n.s(R.string.update_network_deadline));
+            }
             if (best == null) {
                 Result fail = new Result();
                 fail.ok = false;
@@ -126,17 +132,20 @@ public final class UpdateChecker {
                 best = fail;
             }
             final Result out = best;
-            MAIN.post(() -> cb.onResult(out));
+            task.finish();
+            MAIN.post(() -> { if (!task.isCancelled()) cb.onResult(out); });
         });
+        return task;
     }
 
     // ---------------------------------------------------------------- 单个源
 
-    private static Result fetch(String source, String current, Context ctx) throws Exception {
-        HttpURLConnection conn = UpdateTransport.open(source, TIMEOUT_MS);
+    private static Result fetch(String source, String current, Context ctx, UpdateTask task) throws Exception {
+        HttpURLConnection conn = UpdateTransport.open(source, TIMEOUT_MS, task);
         try {
             int code = conn.getResponseCode();
-            String body = read(conn.getInputStream(), 512 * 1024);
+            String body = read(conn.getInputStream(), 512 * 1024, task);
+            task.check();
             Result r = new Result();
             r.currentVersion = current;
             if (code == 403 || code == 429) {
@@ -201,6 +210,7 @@ public final class UpdateChecker {
             r.ok = true;
             return r;
         } finally {
+            task.detach(conn);
             try {
                 conn.disconnect();
             } catch (Throwable e) {
@@ -209,15 +219,16 @@ public final class UpdateChecker {
         }
     }
 
-    private static String read(InputStream in, int limit) {
+    private static String read(InputStream in, int limit, UpdateTask task) {
         if (in == null) return null;
         try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) {
+                task.check();
+                if (bos.size() + n > limit) throw new java.io.IOException("Update metadata exceeds limit");
                 bos.write(buf, 0, n);
-                if (bos.size() >= limit) break;
             }
             return new String(bos.toByteArray(), "UTF-8");
         } catch (Throwable e) {

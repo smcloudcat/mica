@@ -75,18 +75,22 @@ public final class LiteSheet {
 
         card.addView(inner);
         holder.addView(card);
+        com.mica.browser.update.UpdateTask[] tasks = new com.mica.browser.update.UpdateTask[2];
+        s.onDismiss(() -> {
+            for (com.mica.browser.update.UpdateTask task : tasks) if (task != null) task.cancel();
+        });
         s.show();
 
-        UpdateChecker.check(a, r -> {
+        tasks[0] = UpdateChecker.check(a, r -> {
             if (!s.isShown()) return;
-            render(a, t, s, r, state, detail, track, ops, fill);
+            render(a, t, s, r, state, detail, track, ops, fill, tasks);
         });
     }
 
     /** 依据查询结果渲染按钮区。 */
     private static void render(MainActivity a, Theme t, Sheet s, UpdateChecker.Result r,
                                TextView state, TextView detail, LinearLayout track,
-                               LinearLayout ops, View fill) {
+                               LinearLayout ops, View fill, com.mica.browser.update.UpdateTask[] tasks) {
         ops.removeAllViews();
         track.setVisibility(View.GONE);
         if (!r.ok) {
@@ -96,9 +100,10 @@ public final class LiteSheet {
                 state.setText(I18n.s(R.string.p34_lite_checking));
                 detail.setText(I18n.s(R.string.p34_lite_connecting));
                 ops.removeAllViews();
-                UpdateChecker.check(a, r2 -> {
+                if (tasks[0] != null) tasks[0].cancel();
+                tasks[0] = UpdateChecker.check(a, r2 -> {
                     if (!s.isShown()) return;
-                    render(a, t, s, r2, state, detail, track, ops, fill);
+                    render(a, t, s, r2, state, detail, track, ops, fill, tasks);
                 });
             }, true);
             addButton(a, t, ops, I18n.s(R.string.p34_lite_release_page), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
@@ -138,11 +143,15 @@ public final class LiteSheet {
             track.setVisibility(View.VISIBLE);
             ops.removeAllViews();
             addButton(a, t, ops, I18n.s(R.string.p34_lite_cancel_download), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v2 -> {
-                FullPack.cancel();
+                if (tasks[1] != null) tasks[1].cancel();
             }, true);
-            FullPack.download(a, r, new FullPack.Callback() {
+            tasks[1] = FullPack.download(a, r, new FullPack.Callback() {
                 @Override
                 public void onProgress(long done, long total) {
+                    if (a.isFinishing() || a.isDestroyed()) {
+                        if (tasks[1] != null) tasks[1].cancel();
+                        return;
+                    }
                     if (!s.isShown()) return;
                     int pct = total > 0 ? (int) Math.min(99, done * 100 / total) : 0;
                     setBar(fill, pct);
@@ -152,7 +161,7 @@ public final class LiteSheet {
 
                 @Override
                 public void onDone(boolean ok, String msg, java.io.File apk) {
-                    if (!s.isShown()) return;
+                    if (a.isFinishing() || a.isDestroyed() || !s.isShown()) return;
                     setBar(fill, ok ? 100 : 0);
                     if (!ok) {
                         state.setText(I18n.s(R.string.p34_lite_download_failed));
@@ -161,7 +170,7 @@ public final class LiteSheet {
                         ops.removeAllViews();
                         addButton(a, t, ops, I18n.s(R.string.p34_lite_retry), 0xFFFFFFFF, t.accent, v2 -> {
                             if (!s.isShown()) return;
-                            render(a, t, s, r, state, detail, track, ops, fill);
+                            render(a, t, s, r, state, detail, track, ops, fill, tasks);
                         }, true);
                         addButton(a, t, ops, I18n.s(R.string.p34_lite_release_page), t.dark ? 0x1AFFFFFF : 0x0F000000,
                                 t.textPrimary, v2 -> {

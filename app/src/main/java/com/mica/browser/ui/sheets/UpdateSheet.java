@@ -134,9 +134,7 @@ public final class UpdateSheet {
         }), gap2);
         body.addView(ops2);
 
-        String boundary = "\n安全边界 / Security: release metadata (including mirror digests) is not an independently signed manifest. "
-                + "APK package, strictly newer versionCode and current installed signer are checked before installation; "
-                + "new key rotation and same-version Lite/Full replacement are refused.";
+        String boundary = I18n.s(R.string.update_security_policy_boundary);
         TextView hint = Ui.text(a, I18n.s(r.lite
                 ? R.string.p34_update_lite_hint : R.string.p34_update_install_hint) + boundary, 11.5f, t.textTertiary);
         hint.setLineSpacing(Ui.dp(a, 3), 1f);
@@ -152,11 +150,21 @@ public final class UpdateSheet {
             return;
         }
         s.dismiss();
-        a.toast(I18n.s(R.string.update_security_downloading));
-        com.mica.browser.update.FullPack.download(a, r, false, mirror,
+        final com.mica.browser.update.UpdateTask[] task = {null};
+        android.app.AlertDialog pending = new android.app.AlertDialog.Builder(a)
+                .setMessage(I18n.s(R.string.update_security_downloading))
+                .setNegativeButton(android.R.string.cancel, (dialog, which) -> {
+                    if (task[0] != null) task[0].cancel();
+                }).create();
+        pending.setOnCancelListener(dialog -> { if (task[0] != null) task[0].cancel(); });
+        pending.show();
+        task[0] = com.mica.browser.update.FullPack.download(a, r, false, mirror,
                 new com.mica.browser.update.FullPack.Callback() {
-            @Override public void onProgress(long done, long total) {}
+            @Override public void onProgress(long done, long total) {
+                if ((a.isFinishing() || a.isDestroyed()) && task[0] != null) task[0].cancel();
+            }
             @Override public void onDone(boolean ok, String message, java.io.File apk) {
+                pending.dismiss();
                 if (a.isFinishing() || a.isDestroyed()) return;
                 if (!ok) { a.toast(message); return; }
                 new android.app.AlertDialog.Builder(a)
