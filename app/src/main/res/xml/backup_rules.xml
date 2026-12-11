@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    API 29-30 (also valid on API 23+): no independently stored, reviewed safe
+    settings file exists. mica_prefs mixes settings with extdl tokens and plugin
+    values; mica.db mixes bookmarks with history and tab sessions. Do not include
+    either file, whole files/sharedpref trees, or downloaded rule caches.
+
+    Empty rules would enable default inclusion, NOT an empty allowlist. Explicit
+    exclusions implement the deny-all policy, in addition to allowBackup=false.
+    root also excludes WebView/app_* directories; cache/code_cache/no_backup are
+    excluded by the platform. No on-device data is changed by this policy.
+-->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="device_root" path="." />
+    <exclude domain="device_file" path="." />
+    <exclude domain="device_database" path="." />
+    <exclude domain="device_sharedpref" path="." />
+</full-backup-content>
