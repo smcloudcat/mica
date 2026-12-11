@@ -194,7 +194,26 @@ public final class ListSheet {
     }
 
     public static void showDownloads(MainActivity a, Theme t) {
-        Sheet s = new Sheet(a, t);
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        showDownloads(a, t, new Sheet(a, t), AppExecutors.io(), DownloadListSource.checkedMain(main::post),
+                new DownloadListSource(a.getApplicationContext()), () -> {
+                    // Preserve the system-downloads action, only after an explicit active-row tap.
+                    try {
+                        android.content.Intent intent = new android.content.Intent(
+                                DownloadManager.ACTION_VIEW_DOWNLOADS);
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                        a.startActivity(intent);
+                    } catch (RuntimeException error) {
+                        Logs.w("list", "Cannot open downloads", error);
+                        a.toast(I18n.s(R.string.list_downloads_open_failed));
+                    }
+                });
+    }
+
+    /** Shared production binding; tests supply only fake data and a non-launching click action. */
+    static Sheet showDownloads(Activity a, Theme t, Sheet s, java.util.concurrent.Executor worker,
+            java.util.concurrent.Executor main,
+            ListQueryOwner.Source<List<DownloadListSource.Item>> source, Runnable openDownloads) {
         s.title(I18n.s(R.string.menu_downloads));
         s.maxHeightRatio(0.84f);
         LinearLayout body = s.body();
@@ -211,12 +230,9 @@ public final class ListSheet {
         loading.setPadding(0, Ui.dpi(a, 40), 0, Ui.dpi(a, 40));
         body.addView(loading);
 
-        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         @SuppressWarnings("unchecked")
         ListQueryOwner<List<DownloadListSource.Item>>[] owner = new ListQueryOwner[1];
-        owner[0] = new ListQueryOwner<>(AppExecutors.io(),
-                DownloadListSource.checkedMain(main::post),
-                new DownloadListSource(a.getApplicationContext()),
+        owner[0] = new ListQueryOwner<>(worker, main, source,
                 () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
                         && s.overlayView().isAttachedToWindow(), items -> {
             body.removeAllViews();
@@ -247,16 +263,7 @@ public final class ListSheet {
                 View row = Widgets.row(a, t, Icons.DOWNLOAD, item.title,
                         statusText + (sizeText.isEmpty() ? "" : " · " + sizeText), null, v -> {
                     if (!owner[0].isActive()) return;
-                    // Preserve the existing system-downloads action, only after an explicit tap.
-                    try {
-                        android.content.Intent intent = new android.content.Intent(
-                                DownloadManager.ACTION_VIEW_DOWNLOADS);
-                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-                        a.startActivity(intent);
-                    } catch (RuntimeException error) {
-                        Logs.w("list", "Cannot open downloads", error);
-                        a.toast(I18n.s(R.string.list_downloads_open_failed));
-                    }
+                    openDownloads.run();
                 });
                 card.addView(row);
                 card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
@@ -278,6 +285,7 @@ public final class ListSheet {
         });
         s.show();
         owner[0].query(null);
+        return s;
     }
 
     public static void showActions(Activity a, Theme t, String[] items, ItemCallback cb) {
