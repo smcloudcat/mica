@@ -6,52 +6,103 @@ on:
   pull_request:
   workflow_dispatch:
 
+# PR builds never receive signing secrets or repository write permissions.
+permissions:
+  contents: read
+
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  quality:
+    name: JUnit and Lint (${{ matrix.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
-
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: full
+            gradle_args: ''
+          - mode: lite
+            gradle_args: '-Plite'
     steps:
       - uses: actions/checkout@v4
-
+      - name: CI 门禁负例回归（无需 Android SDK）
+        run: python3 .github/test_ci_verify.py
       - name: 设置 JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-
       - name: 配置 Gradle
         uses: gradle/actions/setup-gradle@v4
-
       - name: 授予 gradlew 执行权限
         run: chmod +x gradlew
-
-      # 纯逻辑单测，几十毫秒；先跑它，失败就不必等构建
-      - name: 单元测试
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
-      - name: 构建 Debug APK（双 ABI）
-        run: ./gradlew :app:assembleDebug --stacktrace
-
-      # 精简版：打包时排除内核（约 24MB → 约 3MB），每个 PR 都要验证它还能编出来
-      - name: 构建精简版 Debug APK
-        run: ./gradlew -Plite :app:assembleDebug --stacktrace
-
-      - name: 上传测试报告
+      - name: JUnit 单元测试
+        run: ./gradlew ${{ matrix.gradle_args }} :app:testDebugUnitTest --stacktrace
+      - name: Debug 和 Release Lint
+        run: ./gradlew ${{ matrix.gradle_args }} :app:lintDebug :app:lintRelease --stacktrace
+      # Gradle currently sets abortOnError=false, so successful task exit is insufficient.
+      - name: 强制 JUnit 零失败及 Lint 零 Error/Fatal
+        run: python3 .github/ci_verify.py reports
+      - name: 保留 JUnit 和 Lint 报告
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-report
-          path: app/build/reports/tests/testDebugUnitTest
-          if-no-files-found: ignore
+          name: mica-quality-${{ matrix.mode }}
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-*
+          if-no-files-found: warn
+          retention-days: 14
 
-      - name: 上传 Debug APK
+  build:
+    name: APK packaging (${{ matrix.mode }})
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: full
+            gradle_args: ''
+          - mode: lite
+            gradle_args: '-Plite'
+    steps:
+      - uses: actions/checkout@v4
+      - name: CI 门禁负例回归（无需 Android SDK）
+        run: python3 .github/test_ci_verify.py
+      - name: 设置 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: 授予 gradlew 执行权限
+        run: chmod +x gradlew
+      # Full/Lite are property modes, not Android flavors. Separate runners prevent overwrite.
+      - name: 构建双 ABI Debug 及未签名 Release（含 R8）
+        run: ./gradlew ${{ matrix.gradle_args }} :app:assembleDebug :app:assembleRelease --stacktrace
+      - name: 校验 APK 模式并归档 metadata、SHA256 和 R8 mapping
+        run: |
+          python3 .github/ci_verify.py archive --mode ${{ matrix.mode }} --build-type debug --apk-dir app/build/outputs/apk/debug --dest dist/debug
+          python3 .github/ci_verify.py archive --mode ${{ matrix.mode }} --build-type release --apk-dir app/build/outputs/apk/release --dest dist/release --mapping app/build/outputs/mapping/release
+      - name: 上传独立 Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: mica-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: mica-debug-${{ matrix.mode }}
+          path: dist/debug/
           if-no-files-found: error
+          retention-days: 14
+      - name: 上传独立未签名 Release APK 及 R8 证据
+        uses: actions/upload-artifact@v4
+        with:
+          name: mica-release-unsigned-${{ matrix.mode }}
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 14

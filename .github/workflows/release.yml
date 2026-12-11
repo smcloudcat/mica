@@ -14,14 +14,87 @@ permissions:
   contents: write
 
 jobs:
+  quality:
+    name: Release JUnit and Lint (${{ matrix.mode }})
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: full
+            gradle_args: ''
+          - mode: lite
+            gradle_args: '-Plite'
+    steps:
+      - name: 校验并限定发布标签
+        id: tag
+        env:
+          RAW_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          RAW="$RAW_TAG"
+          if [[ ! "$RAW" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?(\+[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::发布标签必须是安全的语义版本（如 v1.2.0）"
+            exit 1
+          fi
+          echo "ref=refs/tags/$RAW" >> "$GITHUB_OUTPUT"
+          echo "tag=$RAW" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${RAW#v}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.ref }}
+      - name: CI 门禁负例回归（无需 Android SDK）
+        run: python3 .github/test_ci_verify.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - name: JUnit 单元测试
+        run: ./gradlew ${{ matrix.gradle_args }} :app:testDebugUnitTest --stacktrace
+      - name: Debug 和 Release Lint
+        run: ./gradlew ${{ matrix.gradle_args }} :app:lintDebug :app:lintRelease --stacktrace
+      - name: 强制 JUnit 零失败及 Lint 零 Error/Fatal
+        run: python3 .github/ci_verify.py reports
+      - name: 保留质量报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mica-release-quality-${{ matrix.mode }}
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-*
+          if-no-files-found: warn
+          retention-days: 30
+
   release:
+    needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
     steps:
+      - name: 校验并限定发布标签
+        id: tag
+        env:
+          RAW_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          RAW="$RAW_TAG"
+          if [[ ! "$RAW" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?(\+[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::发布标签必须是安全的语义版本（如 v1.2.0）"
+            exit 1
+          fi
+          echo "ref=refs/tags/$RAW" >> "$GITHUB_OUTPUT"
+          echo "tag=$RAW" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${RAW#v}" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ steps.tag.outputs.ref }}
           fetch-depth: 0
 
       - name: 设置 JDK 21
@@ -57,12 +130,20 @@ jobs:
           MICA_KEY_PASSWORD: ${{ secrets.MICA_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
+      - name: 保留完整版 APK、metadata、SHA256 和 R8 mapping
+        run: python3 .github/ci_verify.py archive --mode full --build-type release --apk-dir app/build/outputs/apk/release --dest ci-dist/full --mapping app/build/outputs/mapping/release
+
+      - name: 上传完整版构建证据
+        uses: actions/upload-artifact@v4
+        with:
+          name: mica-release-full
+          path: ci-dist/full/
+          if-no-files-found: error
+          retention-days: 90
+
       - name: 归档完整版
         run: |
           set -e
-          RAW="${{ github.event.inputs.tag || github.ref_name }}"
-          VERSION="${RAW#v}"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           mkdir -p dist
           cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Mica-$VERSION-android-arm64.apk"
           cp app/build/outputs/apk/release/app-x86_64-release.apk  "dist/Mica-$VERSION-android-x86_64.apk"
@@ -76,15 +157,26 @@ jobs:
           MICA_KEY_PASSWORD: ${{ secrets.MICA_KEY_PASSWORD }}
         run: ./gradlew -Plite :app:assembleRelease --stacktrace
 
+      - name: 保留精简版 APK、metadata、SHA256 和 R8 mapping
+        run: python3 .github/ci_verify.py archive --mode lite --build-type release --apk-dir app/build/outputs/apk/release --dest ci-dist/lite --mapping app/build/outputs/mapping/release
+
+      - name: 上传精简版构建证据
+        uses: actions/upload-artifact@v4
+        with:
+          name: mica-release-lite
+          path: ci-dist/lite/
+          if-no-files-found: error
+          retention-days: 90
+
       - name: 归档精简版并校验体积
         run: |
           set -e
-          FULL=$(stat -c%s "dist/Mica-${{ env.VERSION }}-android-arm64.apk")
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Mica-Lite-${{ env.VERSION }}-android-arm64.apk"
-          cp app/build/outputs/apk/release/app-x86_64-release.apk  "dist/Mica-Lite-${{ env.VERSION }}-android-x86_64.apk"
-          LITE=$(stat -c%s "dist/Mica-Lite-${{ env.VERSION }}-android-arm64.apk")
+          FULL=$(stat -c%s "dist/Mica-$VERSION-android-arm64.apk")
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Mica-Lite-$VERSION-android-arm64.apk"
+          cp app/build/outputs/apk/release/app-x86_64-release.apk  "dist/Mica-Lite-$VERSION-android-x86_64.apk"
+          LITE=$(stat -c%s "dist/Mica-Lite-$VERSION-android-arm64.apk")
           # 精简版必须真的没有内核，否则 -Plite 的排除规则坏了，用户白下 24MB
-          if unzip -l "dist/Mica-Lite-${{ env.VERSION }}-android-arm64.apk" | grep -q libmihomo; then
+          if unzip -l "dist/Mica-Lite-$VERSION-android-arm64.apk" | grep -q libmihomo; then
             echo "::error::精简版里仍有 libmihomo.so，-Plite 排除规则失效"
             exit 1
           fi
@@ -111,7 +203,7 @@ jobs:
       - name: 创建 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          tag_name: ${{ steps.tag.outputs.tag }}
           name: Mica ${{ env.VERSION }}
           body_path: releases/v${{ env.VERSION }}.md
           fail_on_unmatched_files: true
