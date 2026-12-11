@@ -34,6 +34,96 @@ public final class PluginImportBudgetDeviceTest extends InstrumentationTestCase 
         super.tearDown();
     }
 
+    public void testSharedInputDeadlineRejectsZipWithoutReplacingOld() throws Exception {
+        installOld();
+        final long[] now = {0};
+        PluginImportBudget.Deadline deadline = new PluginImportBudget.Deadline(() -> now[0], 10);
+        byte[] bytes = PluginImportBudget.readInput(new ByteArrayInputStream(pluginZip(0, 3)), deadline);
+        now[0] = 10;
+        PluginStore.Result result = PluginStore.installZip(context, new ByteArrayInputStream(bytes), deadline);
+        assertFalse(result.ok);
+        assertTrue(result.message.contains("deadline exceeded"));
+        assertOld();
+    }
+
+    public void testZipDeadlineDuringExtractionCleansStageAndPreservesOld() throws Exception {
+        installOld();
+        File staging = new File(context.getFilesDir(), "plugins-staging");
+        final java.util.Set<String> existing = new java.util.HashSet<>();
+        String[] before = staging.list();
+        if (before != null) java.util.Collections.addAll(existing, before);
+        PluginImportBudget.Deadline deadline = new PluginImportBudget.Deadline(() -> {
+            File[] stages = staging.listFiles();
+            if (stages != null) for (File stage : stages) {
+                if (!existing.contains(stage.getName()) && new File(stage, "payload/main.js").isFile()) return 10;
+            }
+            return 0;
+        }, 10);
+        PluginStore.Result result = PluginStore.installZip(context,
+                new ByteArrayInputStream(pluginZip(0, 3)), deadline);
+        assertFalse(result.ok);
+        assertTrue(result.message.contains("deadline exceeded"));
+        java.util.Set<String> remaining = new java.util.HashSet<>();
+        String[] after = staging.list();
+        if (after != null) java.util.Collections.addAll(remaining, after);
+        assertEquals(existing, remaining);
+        assertOld();
+    }
+
+    public void testUserscriptDeadlineAfterStageWriteCleansStageAndPreservesOld() throws Exception {
+        installOld();
+        File staging = new File(context.getFilesDir(), "plugins-staging");
+        String[] before = staging.list();
+        final java.util.Set<String> existing = new java.util.HashSet<>();
+        if (before != null) java.util.Collections.addAll(existing, before);
+        PluginImportBudget.Deadline deadline = new PluginImportBudget.Deadline(() -> {
+            File[] stages = staging.listFiles();
+            if (stages != null) for (File stage : stages) {
+                if (!existing.contains(stage.getName()) && new File(stage, "payload/main.js").isFile()) return 10;
+            }
+            return 0;
+        }, 10);
+        PluginStore.Result result = PluginStore.installUserscript(context, "synthetic.user.js",
+                "// ==UserScript==\n// @name Synthetic\n// ==/UserScript==\nvoid 0;", deadline);
+        assertFalse(result.ok);
+        assertTrue(result.message.contains("deadline exceeded"));
+        String[] after = staging.list();
+        java.util.Set<String> remaining = new java.util.HashSet<>();
+        if (after != null) java.util.Collections.addAll(remaining, after);
+        assertEquals(existing, remaining);
+        assertOld();
+    }
+
+    public void testZipDeadlineAfterResourceValidationCleansStage() throws Exception {
+        installOld();
+        File staging = new File(context.getFilesDir(), "plugins-staging");
+        final java.util.Set<String> existing = new java.util.HashSet<>();
+        String[] before = staging.list();
+        if (before != null) java.util.Collections.addAll(existing, before);
+        // Input fixture has no version key; toJson writes it only after resource validation.
+        PluginImportBudget.Deadline deadline = new PluginImportBudget.Deadline(() -> {
+            File[] stages = staging.listFiles();
+            if (stages != null) for (File stage : stages) {
+                if (existing.contains(stage.getName())) continue;
+                File manifest = new File(stage, "payload/manifest.json");
+                if (manifest.isFile()) try {
+                    byte[] data = java.nio.file.Files.readAllBytes(manifest.toPath());
+                    if (new String(data, java.nio.charset.StandardCharsets.UTF_8).contains("\"version\"")) return 10;
+                } catch (IOException failure) { throw new AssertionError(failure); }
+            }
+            return 0;
+        }, 10);
+        PluginStore.Result result = PluginStore.installZip(context,
+                new ByteArrayInputStream(pluginZip(0, 3)), deadline);
+        assertFalse(result.ok);
+        assertTrue(result.message.contains("deadline exceeded"));
+        java.util.Set<String> remaining = new java.util.HashSet<>();
+        String[] after = staging.list();
+        if (after != null) java.util.Collections.addAll(remaining, after);
+        assertEquals(existing, remaining);
+        assertOld();
+    }
+
     public void testHighCompressionPayloadFailsAndCleansWholeStage() throws Exception {
         expectHelperFailure(zipEntries(1, PluginImportBudget.MAX_FILE_BYTES + 1));
     }

@@ -120,11 +120,17 @@ public final class PluginStore {
 
     /** Stage a ZIP for consent. This does NOT install or enable it; call commit/cancel. */
     public static Result installZip(Context c, InputStream in) {
+        return installZip(c, in, PluginImportBudget.deadline());
+    }
+
+    /** Reuse the caller's deadline when input has already been read/sniffed. */
+    public static Result installZip(Context c, InputStream in, PluginImportBudget.Deadline deadline) {
         File stage = null;
         boolean retained = false;
         try {
+            deadline.check();
             stage = newStage(c);
-            File payload = PluginImportBudget.stageZip(in, stage);
+            File payload = PluginImportBudget.stageZip(in, stage, deadline);
             File mf = new File(payload, "manifest.json");
             if (!mf.exists()) {
                 File[] kids = payload.listFiles();
@@ -137,43 +143,59 @@ public final class PluginStore {
                 }
             }
             if (!mf.exists()) return Result.fail(I18n.s(R.string.p34_module_manifest_missing));
-            PluginManifest m = PluginManifest.parse(readManifest(mf));
+            PluginManifest m;
+            try (InputStream manifest = new FileInputStream(mf)) {
+                m = PluginManifest.parse(PluginImportBudget.readManifest(manifest, deadline));
+            }
+            deadline.check();
             if (m.id.isEmpty()) m.id = "plugin-" + java.util.UUID.randomUUID();
             if (m.name.isEmpty()) m.name = m.id;
             if (m.js.isEmpty() && m.css.isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_manifest));
             if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_invalid_plugin_id));
-            PluginResource.validate(payload, m.js, m.css);
+            PluginResource.validate(payload, m.js, m.css, deadline);
             // Persist generated id/name as well as the exact metadata shown for consent.
             writeText(mf, m.toJson());
+            deadline.check();
             Result r = staged(stage, payload, m);
+            deadline.check();
             retained = true;
             return r;
         } catch (Throwable t) {
             return Result.fail(I18n.s(R.string.p34_module_install_failed, t));
         } finally {
-            try { in.close(); } catch (Throwable e) { Logs.d("plugin", "关闭插件包输入流失败", e); }
+            // Cleanup must not be held hostage by a provider stream's blocking close().
             if (!retained) deleteDir(stage);
+            try { in.close(); } catch (Throwable e) { Logs.d("plugin", "关闭插件包输入流失败", e); }
         }
     }
 
     /** Stage a userscript; callers must explicitly commit after consent. */
     public static Result installUserscript(Context c, String fileName, String text) {
+        return installUserscript(c, fileName, text, PluginImportBudget.deadline());
+    }
+
+    public static Result installUserscript(Context c, String fileName, String text,
+            PluginImportBudget.Deadline deadline) {
         File stage = null;
         boolean retained = false;
         try {
+            deadline.check();
             if (text == null) return Result.fail(I18n.s(R.string.p34_module_empty_script));
             PluginImportBudget.validateText(text);
             if (text.trim().isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_script));
             if (!text.contains("==UserScript==")) return Result.fail(I18n.s(R.string.p34_module_invalid_userscript));
             PluginManifest m = PluginManifest.parseUserscript(text, fileName);
+            deadline.check();
             if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_script_id_failed));
             stage = newStage(c);
             File payload = new File(stage, "payload");
             if (!payload.mkdir()) throw new java.io.IOException("Cannot create payload directory");
             writeText(new File(payload, "manifest.json"), m.toJson());
+            deadline.check();
             writeText(new File(payload, "main.js"), text);
-            PluginResource.validate(payload, m.js, m.css);
+            PluginResource.validate(payload, m.js, m.css, deadline);
             Result r = staged(stage, payload, m);
+            deadline.check();
             retained = true;
             return r;
         } catch (Throwable t) {

@@ -38,6 +38,15 @@ public final class PluginResource {
         resolve(root, css);
     }
 
+    static void validate(File root, String js, String css, PluginImportBudget.Deadline deadline)
+            throws IOException {
+        deadline.check();
+        resolve(root, js);
+        deadline.check();
+        resolve(root, css);
+        deadline.check();
+    }
+
     public static String read(File root, String reference) throws IOException {
         File resource = resolve(root, reference);
         if (resource == null) return "";

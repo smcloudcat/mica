@@ -56,6 +56,79 @@ public final class PluginImportBudgetTest {
         stage(unsafe.toByteArray(), false);
     }
 
+    @Test public void deadlineRegression() throws Exception {
+        FakeClock clock = new FakeClock();
+        PluginImportBudget.Deadline deadline = new PluginImportBudget.Deadline(clock, 10);
+        InputStream late = new ByteArrayInputStream(new byte[] {1}) {
+            @Override public synchronized int read(byte[] b, int off, int len) {
+                clock.now = 10;
+                return super.read(b, off, len);
+            }
+        };
+        reject(() -> PluginImportBudget.readInput(late, deadline)); // returning late must not succeed
+        check(clock.now == 10);
+        InputStream untouched = new InputStream() {
+            @Override public int read() { throw new AssertionError("Expired budget must not read"); }
+        };
+        reject(() -> PluginImportBudget.readInput(untouched, deadline));
+        clock.now = 0;
+        PluginImportBudget.Deadline eofDeadline = new PluginImportBudget.Deadline(clock, 10);
+        InputStream lateEof = new ByteArrayInputStream(new byte[0]) {
+            @Override public synchronized int read(byte[] b, int off, int len) {
+                clock.now = 10;
+                return -1;
+            }
+        };
+        reject(() -> PluginImportBudget.readInput(lateEof, eofDeadline));
+
+        clock.now = 0;
+        PluginImportBudget.Deadline fallbackDeadline = new PluginImportBudget.Deadline(clock, 10);
+        InputStream lateSingleRead = new InputStream() {
+            @Override public int read(byte[] b, int off, int len) { return 0; }
+            @Override public int read() { clock.now = 10; return 1; }
+        };
+        reject(() -> PluginImportBudget.readInput(lateSingleRead, fallbackDeadline));
+
+        clock.now = 0;
+        PluginImportBudget.Deadline shared = new PluginImportBudget.Deadline(clock, 10);
+        PluginImportBudget.readInput(new ByteArrayInputStream(new byte[] {1}), shared);
+        clock.now = 9;
+        PluginImportBudget.readText(new ByteArrayInputStream(new byte[] {2}), shared);
+        clock.now = 10;
+        reject(() -> PluginImportBudget.readText(new ByteArrayInputStream(new byte[0]), shared));
+
+        File root = Files.createTempDirectory("plugin-deadline-test-").toFile();
+        try {
+            File old = new File(root, "old.js");
+            Files.write(old.toPath(), new byte[] {42});
+            File stage = new File(root, "stage");
+            check(stage.mkdir());
+            check(new File(stage, "metadata").createNewFile());
+            clock.now = 0;
+            PluginImportBudget.Deadline extraction = new PluginImportBudget.Deadline(clock, 10);
+            InputStream slowZip = new ByteArrayInputStream(zip(1, 128, false)) {
+                @Override public synchronized int read(byte[] b, int off, int len) {
+                    clock.now = 10;
+                    return super.read(b, off, len);
+                }
+            };
+            reject(() -> PluginImportBudget.stageZip(slowZip, stage, extraction));
+            check(!stage.exists());
+            check(Arrays.equals(new byte[] {42}, Files.readAllBytes(old.toPath())));
+
+            // Resource checks consume the existing operation's budget, not a fresh one.
+            final long[] ticks = {0};
+            PluginImportBudget.Deadline resources = new PluginImportBudget.Deadline(() -> ticks[0]++, 3);
+            reject(() -> PluginResource.validate(root, "old.js", "old.js", resources));
+            check(Arrays.equals(new byte[] {42}, Files.readAllBytes(old.toPath())));
+        } finally { delete(root); }
+    }
+
+    private static final class FakeClock implements PluginImportBudget.Clock {
+        long now;
+        @Override public long nanoTime() { return now; }
+    }
+
     private static byte[] zip(int entries, int size, boolean directory) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {

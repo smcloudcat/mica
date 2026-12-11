@@ -532,8 +532,9 @@ public class MainActivity extends Activity
         }
     }
 
-    private static byte[] readAll(java.io.InputStream in) throws java.io.IOException {
-        return com.mica.browser.plugin.PluginImportBudget.readInput(in);
+    private static byte[] readAll(java.io.InputStream in,
+            com.mica.browser.plugin.PluginImportBudget.Deadline deadline) throws java.io.IOException {
+        return com.mica.browser.plugin.PluginImportBudget.readInput(in, deadline);
     }
 
     /** 取文件选择器里的文件名（用来给脚本起名）。 */
@@ -561,18 +562,20 @@ public class MainActivity extends Activity
         final String displayName = displayNameOf(uri);
         AppExecutors.run(() -> {
             PluginStore.Result r = null;
+            final com.mica.browser.plugin.PluginImportBudget.Deadline deadline =
+                    com.mica.browser.plugin.PluginImportBudget.deadline();
             try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in != null) {
-                    byte[] data = readAll(in);
+                    byte[] data = readAll(in, deadline);
                     boolean zip = data.length > 1 && data[0] == 'P' && data[1] == 'K';
                     if (zip) {
                         r = PluginStore.installZip(this,
-                                new java.io.ByteArrayInputStream(data));
+                                new java.io.ByteArrayInputStream(data), deadline);
                     } else {
                         // 不是 zip 就当成油猴脚本（.user.js）安装
                         r = PluginStore.installUserscript(this, displayName,
                                 com.mica.browser.plugin.PluginImportBudget.readText(
-                                        new java.io.ByteArrayInputStream(data)));
+                                        new java.io.ByteArrayInputStream(data), deadline), deadline);
                     }
                 }
             } catch (java.io.IOException e) {
