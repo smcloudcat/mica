@@ -70,6 +70,12 @@ public final class PluginEngine {
                 String style = read(p.cssFile());
                 if (!style.isEmpty()) css.append(style).append('\n');
                 String code = read(p.jsFile());
+                if (p.builtin() && "builtin-video-speed".equals(p.id())) {
+                    // 旧安装保留原脚本；只替换内置倍速提示的已知字面量，保留其余用户改动。
+                    String speed = JSONObject.quote(com.mica.browser.i18n.I18n.s(
+                            com.mica.browser.R.string.p34_module_speed_prefix));
+                    code = code.replace("'倍速 '", speed).replace("'Speed '", speed);
+                }
                 if (!code.isEmpty()) {
                     String token = bridge == null ? "" : bridge.tokenFor(p.id());
                     code = apiShim(p.manifest, token) + shim + code;

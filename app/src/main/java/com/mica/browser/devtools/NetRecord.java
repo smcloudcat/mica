@@ -1,5 +1,8 @@
 package com.mica.browser.devtools;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -64,7 +67,7 @@ public final class NetRecord {
         String ref = requestHeaders.get("Referer");
         if (ref == null) ref = requestHeaders.get("referer");
         if (ref != null && !ref.isEmpty()) return ref;
-        return mainFrame ? "地址栏 / 页面跳转" : "未知";
+        return mainFrame ? I18n.s(R.string.p34_module_address_navigation) : I18n.s(R.string.p34_module_unknown);
     }
 
     /** 资源类型的中文说法，对应浏览器「发起者类型」。 */
@@ -73,31 +76,31 @@ public final class NetRecord {
         if (t == null) t = "";
         switch (t) {
             case "document":
-                return "文档";
+                return I18n.s(R.string.p34_module_document);
             case "script":
-                return "脚本";
+                return I18n.s(R.string.p34_module_script);
             case "stylesheet":
             case "css":
-                return "样式表";
+                return I18n.s(R.string.p34_module_stylesheet);
             case "img":
             case "image":
-                return "图片";
+                return I18n.s(R.string.p34_module_image);
             case "xmlhttprequest":
                 return "XHR";
             case "fetch":
                 return "Fetch";
             case "font":
-                return "字体";
+                return I18n.s(R.string.p34_module_font);
             case "media":
             case "video":
             case "audio":
-                return "媒体";
+                return I18n.s(R.string.p34_module_media);
             case "beacon":
                 return "Beacon";
             case "iframe":
-                return "子框架";
+                return I18n.s(R.string.p34_module_subframe);
             case "":
-                if (mainFrame) return "文档";
+                if (mainFrame) return I18n.s(R.string.p34_module_document);
                 return guessByExt();
             default:
                 return t;
@@ -108,17 +111,17 @@ public final class NetRecord {
         String u = url.toLowerCase(Locale.ROOT);
         int q = u.indexOf('?');
         if (q > 0) u = u.substring(0, q);
-        if (u.endsWith(".js") || u.endsWith(".mjs")) return "脚本";
-        if (u.endsWith(".css")) return "样式表";
+        if (u.endsWith(".js") || u.endsWith(".mjs")) return I18n.s(R.string.p34_module_script);
+        if (u.endsWith(".css")) return I18n.s(R.string.p34_module_stylesheet);
         if (u.endsWith(".png") || u.endsWith(".jpg") || u.endsWith(".jpeg")
                 || u.endsWith(".gif") || u.endsWith(".webp") || u.endsWith(".svg")
-                || u.endsWith(".ico") || u.endsWith(".avif")) return "图片";
+                || u.endsWith(".ico") || u.endsWith(".avif")) return I18n.s(R.string.p34_module_image);
         if (u.endsWith(".woff") || u.endsWith(".woff2") || u.endsWith(".ttf")
-                || u.endsWith(".otf")) return "字体";
+                || u.endsWith(".otf")) return I18n.s(R.string.p34_module_font);
         if (u.endsWith(".mp4") || u.endsWith(".m3u8") || u.endsWith(".mp3")
-                || u.endsWith(".webm")) return "媒体";
+                || u.endsWith(".webm")) return I18n.s(R.string.p34_module_media);
         if (u.endsWith(".json")) return "XHR";
-        return "其他";
+        return I18n.s(R.string.p34_module_other);
     }
 
     public String statusText() {

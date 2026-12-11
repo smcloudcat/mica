@@ -7,6 +7,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.proxy.MihomoCore;
 import com.mica.browser.ui.IconView;
 import com.mica.browser.ui.Icons;
@@ -30,25 +32,22 @@ public final class LiteSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("精简版");
-        s.subtitle("当前安装包不含代理内核 · 需要加密协议时再下载完整版");
+        s.title(I18n.s(R.string.p34_lite_title));
+        s.subtitle(I18n.s(R.string.p34_lite_subtitle));
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 24));
 
         body.addView(hero(a, t));
         body.addView(Widgets.label(a, t,
-                "· 精简版省掉 64 MB 内核二进制，安装包从约 24 MB 降到约 8 MB\n"
-                        + "· HTTP / SOCKS5 节点仍可直接使用（WebView 原生代理，不需要内核）\n"
-                        + "· SS / VMess / VLESS / Trojan / Hysteria2 需要完整版\n"
-                        + "· 完整版覆盖安装，书签、历史、订阅、设置全部保留"));
+                I18n.s(R.string.p34_lite_features)));
 
         LinearLayout holder = Ui.column(a);
         holder.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 14), Ui.dpi(a, 16), 0);
         body.addView(holder);
 
-        TextView state = Ui.boldText(a, "正在查询最新版本…", 13f, t.textPrimary);
-        TextView detail = Ui.text(a, "连接 GitHub Releases", 11.5f, t.textTertiary);
+        TextView state = Ui.boldText(a, I18n.s(R.string.p34_lite_checking), 13f, t.textPrimary);
+        TextView detail = Ui.text(a, I18n.s(R.string.p34_lite_connecting), 11.5f, t.textTertiary);
         detail.setPadding(0, Ui.dpi(a, 4), 0, 0);
 
         LinearLayout card = Widgets.card(a, t);
@@ -91,18 +90,18 @@ public final class LiteSheet {
         ops.removeAllViews();
         track.setVisibility(View.GONE);
         if (!r.ok) {
-            state.setText("没能查到最新版本");
-            detail.setText("所有查询源都失败，可以稍后重试或直接去发布页");
-            addButton(a, t, ops, "重试", 0xFFFFFFFF, t.accent, v -> {
-                state.setText("正在查询最新版本…");
-                detail.setText("连接 GitHub Releases");
+            state.setText(I18n.s(R.string.p34_lite_check_failed));
+            detail.setText(I18n.s(R.string.p34_lite_sources_failed));
+            addButton(a, t, ops, I18n.s(R.string.p34_lite_retry), 0xFFFFFFFF, t.accent, v -> {
+                state.setText(I18n.s(R.string.p34_lite_checking));
+                detail.setText(I18n.s(R.string.p34_lite_connecting));
                 ops.removeAllViews();
                 UpdateChecker.check(a, r2 -> {
                     if (!s.isShown()) return;
                     render(a, t, s, r2, state, detail, track, ops, fill);
                 });
             }, true);
-            addButton(a, t, ops, "打开发布页", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
+            addButton(a, t, ops, I18n.s(R.string.p34_lite_release_page), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
                     v -> {
                         s.dismiss();
                         a.postDelayed(() -> a.loadUrlInNewTab(UpdateChecker.RELEASE_PAGE), 130);
@@ -110,9 +109,9 @@ public final class LiteSheet {
             return;
         }
         if (r.fullApkUrl == null || r.fullApkUrl.isEmpty()) {
-            state.setText("最新发布还没提供完整版安装包");
-            detail.setText(r.tag + " 里没有本机架构（" + UpdateChecker.abiSuffix() + "）的完整版");
-            addButton(a, t, ops, "打开发布页", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
+            state.setText(I18n.s(R.string.p34_lite_no_full_apk));
+            detail.setText(I18n.s(R.string.p34_lite_missing_abi, r.tag, UpdateChecker.abiSuffix()));
+            addButton(a, t, ops, I18n.s(R.string.p34_lite_release_page), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
                     v -> {
                         s.dismiss();
                         a.postDelayed(() -> a.loadUrlInNewTab(r.pageUrl), 130);
@@ -120,20 +119,20 @@ public final class LiteSheet {
             return;
         }
 
-        state.setText("完整版 " + r.tag + (r.fullApkSize > 0 ? " · " + FullPack.mb(r.fullApkSize) : ""));
-        detail.setText("覆盖安装后内核自动就位，数据保留");
+        state.setText(I18n.s(R.string.p34_lite_full_version, r.tag, r.fullApkSize > 0 ? " · " + FullPack.mb(r.fullApkSize) : ""));
+        detail.setText(I18n.s(R.string.p34_lite_upgrade_hint));
 
-        addButton(a, t, ops, "下载并安装", 0xFFFFFFFF, t.accent, v -> {
+        addButton(a, t, ops, I18n.s(R.string.p34_lite_download_install), 0xFFFFFFFF, t.accent, v -> {
             if (!FullPack.canInstall(a)) {
-                a.toast("请先允许本应用安装应用");
+                a.toast(I18n.s(R.string.p34_lite_allow_install));
                 FullPack.openInstallPermission(a);
                 return;
             }
-            state.setText("正在下载完整版…");
+            state.setText(I18n.s(R.string.p34_lite_downloading));
             detail.setText("0%");
             track.setVisibility(View.VISIBLE);
             ops.removeAllViews();
-            addButton(a, t, ops, "取消下载", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v2 -> {
+            addButton(a, t, ops, I18n.s(R.string.p34_lite_cancel_download), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v2 -> {
                 FullPack.cancel();
             }, true);
             FullPack.download(a, r, new FullPack.Callback() {
@@ -142,7 +141,7 @@ public final class LiteSheet {
                     if (!s.isShown()) return;
                     int pct = total > 0 ? (int) Math.min(99, done * 100 / total) : 0;
                     setBar(fill, pct);
-                    state.setText("正在下载完整版… " + pct + "%");
+                    state.setText(I18n.s(R.string.p34_lite_download_progress, pct));
                     detail.setText(FullPack.mb(done) + (total > 0 ? " / " + FullPack.mb(total) : ""));
                 }
 
@@ -151,34 +150,34 @@ public final class LiteSheet {
                     if (!s.isShown()) return;
                     setBar(fill, ok ? 100 : 0);
                     if (!ok) {
-                        state.setText("下载失败");
-                        detail.setText(msg == null || msg.isEmpty() ? "网络异常，可换镜像再试" : msg);
+                        state.setText(I18n.s(R.string.p34_lite_download_failed));
+                        detail.setText(msg == null || msg.isEmpty() ? I18n.s(R.string.p34_lite_network_error) : msg);
                         track.setVisibility(View.GONE);
                         ops.removeAllViews();
-                        addButton(a, t, ops, "重试", 0xFFFFFFFF, t.accent, v2 -> {
+                        addButton(a, t, ops, I18n.s(R.string.p34_lite_retry), 0xFFFFFFFF, t.accent, v2 -> {
                             if (!s.isShown()) return;
                             render(a, t, s, r, state, detail, track, ops, fill);
                         }, true);
-                        addButton(a, t, ops, "打开发布页", t.dark ? 0x1AFFFFFF : 0x0F000000,
+                        addButton(a, t, ops, I18n.s(R.string.p34_lite_release_page), t.dark ? 0x1AFFFFFF : 0x0F000000,
                                 t.textPrimary, v2 -> {
                                     s.dismiss();
                                     a.postDelayed(() -> a.loadUrlInNewTab(r.pageUrl), 130);
                                 }, false);
                         return;
                     }
-                    state.setText("下载完成，准备安装");
+                    state.setText(I18n.s(R.string.p34_lite_download_done));
                     detail.setText(msg);
                     track.setVisibility(View.GONE);
                     ops.removeAllViews();
                     if (!FullPack.canInstall(a)) {
-                        detail.setText("需要「安装未知应用」权限才能继续");
-                        addButton(a, t, ops, "去授权", 0xFFFFFFFF, t.accent,
+                        detail.setText(I18n.s(R.string.p34_lite_permission_required));
+                        addButton(a, t, ops, I18n.s(R.string.p34_lite_grant_permission), 0xFFFFFFFF, t.accent,
                                 v2 -> FullPack.openInstallPermission(a), true);
-                        addButton(a, t, ops, "稍后安装", t.dark ? 0x1AFFFFFF : 0x0F000000,
+                        addButton(a, t, ops, I18n.s(R.string.p34_lite_install_later), t.dark ? 0x1AFFFFFF : 0x0F000000,
                                 t.textPrimary, v2 -> s.dismiss(), false);
                         return;
                     }
-                    addButton(a, t, ops, "立即安装", 0xFFFFFFFF, t.accent, v2 -> {
+                    addButton(a, t, ops, I18n.s(R.string.p34_lite_install_now), 0xFFFFFFFF, t.accent, v2 -> {
                         s.dismiss();
                         a.postDelayed(() -> FullPack.install(a, apk), 130);
                     }, true);
@@ -225,9 +224,8 @@ public final class LiteSheet {
         ilp.rightMargin = Ui.dpi(a, 12);
         head.addView(ic, ilp);
         LinearLayout col = Ui.column(a);
-        col.addView(Ui.boldText(a, "精简版 · 没有内置内核", 16f, 0xFFFFFFFF));
-        col.addView(Ui.text(a, "已装 v" + UpdateChecker.currentVersion(a)
-                + " · 浏览器功能完整，代理协议受限", 11.5f, 0xCCFFFFFF));
+        col.addView(Ui.boldText(a, I18n.s(R.string.p34_lite_hero_title), 16f, 0xFFFFFFFF));
+        col.addView(Ui.text(a, I18n.s(R.string.p34_lite_installed_version, UpdateChecker.currentVersion(a)), 11.5f, 0xCCFFFFFF));
         head.addView(col, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         card.addView(head);
         return card;
@@ -252,11 +250,11 @@ public final class LiteSheet {
         ilp.rightMargin = Ui.dpi(a, 10);
         row.addView(ic, ilp);
         LinearLayout col = Ui.column(a);
-        col.addView(Ui.boldText(a, "精简版不含内核", 13f, 0xFFFFFFFF));
-        col.addView(Ui.text(a, "SS / VMess / VLESS / Trojan 需要完整版，点此下载",
+        col.addView(Ui.boldText(a, I18n.s(R.string.p34_lite_banner_title), 13f, 0xFFFFFFFF));
+        col.addView(Ui.text(a, I18n.s(R.string.p34_lite_banner_hint),
                 11f, 0xCCFFFFFF));
         row.addView(col, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView go = Ui.boldText(a, "下载", 12f, 0xFFFFFFFF);
+        TextView go = Ui.boldText(a, I18n.s(R.string.p34_lite_download), 12f, 0xFFFFFFFF);
         go.setGravity(Gravity.CENTER);
         go.setPadding(Ui.dpi(a, 12), Ui.dpi(a, 7), Ui.dpi(a, 12), Ui.dpi(a, 7));
         go.setBackground(Ui.round(0x33FFFFFF, Ui.dpi(a, 14)));

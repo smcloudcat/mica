@@ -75,28 +75,56 @@ public class PluginPermissionsTest {
         Set<String> p = new LinkedHashSet<>(
                 Arrays.asList(PluginPermissions.LOG, PluginPermissions.STORE, PluginPermissions.TOAST));
         assertEquals("读写插件配置 · 弹原生提示 · 写开发者日志",
-                PluginPermissions.summary(p));
+                PluginPermissions.summary(p, com.mica.browser.i18n.TestStrings.ZH));
     }
 
     @Test
     public void 空权限摘要给明确说法() {
-        assertEquals("无需额外权限", PluginPermissions.summary(Collections.emptySet()));
-        assertEquals("无需额外权限", PluginPermissions.summary(null));
+        assertEquals("无需额外权限", PluginPermissions.summary(Collections.emptySet(), com.mica.browser.i18n.TestStrings.ZH));
+        assertEquals("无需额外权限", PluginPermissions.summary(null, com.mica.browser.i18n.TestStrings.ZH));
     }
 
     @Test
     public void 权限都有中文标签与解释() {
         for (String perm : PluginPermissions.ALL) {
-            assertFalse(PluginPermissions.label(perm).isEmpty());
-            assertFalse(PluginPermissions.detail(perm).isEmpty());
+            assertFalse(PluginPermissions.label(perm, com.mica.browser.i18n.TestStrings.ZH).isEmpty());
+            assertFalse(PluginPermissions.detail(perm, com.mica.browser.i18n.TestStrings.ZH).isEmpty());
             // 标签不能直接暴露英文 id，读起来才知道是什么
-            assertFalse(PluginPermissions.label(perm).equals(perm));
+            assertFalse(PluginPermissions.label(perm, com.mica.browser.i18n.TestStrings.ZH).equals(perm));
         }
     }
 
     @Test
+    public void english_permissions_keep_order_and_explain_defaults() {
+        Set<String> p = new LinkedHashSet<>(Arrays.asList(
+                PluginPermissions.LOG, PluginPermissions.STORE, PluginPermissions.TOAST));
+        assertEquals("Read and write plugin settings · Show native toast messages · Write developer logs",
+                PluginPermissions.summary(p, com.mica.browser.i18n.TestStrings.EN));
+        assertEquals("No extra permissions required",
+                PluginPermissions.summary(Collections.emptySet(), com.mica.browser.i18n.TestStrings.EN));
+        for (String permission : PluginPermissions.ALL) {
+            assertFalse(PluginPermissions.label(permission, com.mica.browser.i18n.TestStrings.EN).isEmpty());
+            assertFalse(PluginPermissions.detail(permission, com.mica.browser.i18n.TestStrings.EN).isEmpty());
+        }
+        assertTrue(PluginPermissions.declarationNote(false, com.mica.browser.i18n.TestStrings.EN)
+                .contains("granted by default"));
+        assertEquals("Permissions declared in manifest",
+                PluginPermissions.declarationNote(true, com.mica.browser.i18n.TestStrings.EN));
+    }
+
+    @Test
+    public void test_strings_decode_android_newlines_and_apostrophes() {
+        String help = com.mica.browser.i18n.TestStrings.EN.apply(
+                com.mica.browser.R.string.p34_plugins_api_help);
+        assertTrue(help.contains("Scripts can call Mica:\nMica.log"));
+        assertTrue(help.contains("plugin's own settings"));
+        assertFalse(help.contains("\\n"));
+        assertFalse(help.contains("\\'"));
+    }
+
+    @Test
     public void 未声明时要有醒目提示() {
-        assertTrue(PluginPermissions.declarationNote(false).contains("未声明"));
-        assertTrue(PluginPermissions.declarationNote(true).contains("声明"));
+        assertTrue(PluginPermissions.declarationNote(false, com.mica.browser.i18n.TestStrings.ZH).contains("未声明"));
+        assertTrue(PluginPermissions.declarationNote(true, com.mica.browser.i18n.TestStrings.ZH).contains("声明"));
     }
 }

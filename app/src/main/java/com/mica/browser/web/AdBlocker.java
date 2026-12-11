@@ -1,5 +1,8 @@
 package com.mica.browser.web;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.webkit.WebView;
@@ -181,7 +184,7 @@ public final class AdBlocker {
         final Context app = context.getApplicationContext();
         AppExecutors.run(() -> {
             String body = null;
-            String err = "所有规则源都不可达";
+            String err = I18n.s(R.string.p34_module_rules_unreachable);
             for (String src : RULE_SOURCES) {
                 try {
                     String t = Http.getText(src, 6000, 4 * 1024 * 1024);
@@ -203,13 +206,13 @@ public final class AdBlocker {
             test.parse(builtinText);
             test.parse(body);
             if (test.blockCount() <= 0) {
-                AppExecutors.main(() -> cb.onResult(false, rules.blockCount(), "规则内容无法解析"));
+                AppExecutors.main(() -> cb.onResult(false, rules.blockCount(), I18n.s(R.string.p34_module_rules_parse_failed)));
                 return;
             }
             boolean saved = writeFile(new File(dir(app), EXTRA_FILE), body);
             if (saved) rules = test;
             final int n = test.blockCount();
-            AppExecutors.main(() -> cb.onResult(saved, n, saved ? "已更新" : "写入失败"));
+            AppExecutors.main(() -> cb.onResult(saved, n, saved ? I18n.s(R.string.p34_module_updated) : I18n.s(R.string.p34_module_write_failed)));
         });
     }
 
@@ -328,12 +331,12 @@ public final class AdBlocker {
     public static List<String> summary(Context c) {
         AdRules r = rules;
         List<String> out = new ArrayList<>();
-        out.add("拦截规则 " + r.blockCount() + " 条");
-        out.add("例外规则 " + r.allowCount() + " 条");
-        out.add("隐藏规则 " + r.hideCount() + " 条");
-        out.add("跳过（不支持）" + r.skippedCount() + " 条");
+        out.add(I18n.s(R.string.p34_module_block_rules, r.blockCount()));
+        out.add(I18n.s(R.string.p34_module_allow_rules, r.allowCount()));
+        out.add(I18n.s(R.string.p34_module_hide_rules, r.hideCount()));
+        out.add(I18n.s(R.string.p34_module_skipped_rules, r.skippedCount()));
         String extra = extraRulesInfo(c);
-        out.add(extra.isEmpty() ? "第三方规则：未安装" : "第三方规则：" + extra);
+        out.add(extra.isEmpty() ? I18n.s(R.string.p34_module_extra_rules_missing) : I18n.s(R.string.p34_module_extra_rules, extra));
         return out;
     }
 }

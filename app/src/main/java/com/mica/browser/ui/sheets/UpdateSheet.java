@@ -12,6 +12,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.ui.IconView;
 import com.mica.browser.ui.Icons;
 import com.mica.browser.ui.Sheet;
@@ -30,9 +32,9 @@ public final class UpdateSheet {
 
     public static void show(MainActivity a, Theme t, UpdateChecker.Result r) {
         Sheet s = new Sheet(a, t);
-        s.title(r.ok && r.newer ? "发现新版本" : "检查更新");
-        s.subtitle("当前 v" + r.currentVersion + (r.lite ? "（精简版）" : "")
-                + (r.ok ? " · 最新 " + r.tag : " · 查询失败"));
+        s.title(I18n.s(r.ok && r.newer ? R.string.p34_update_new_version : R.string.p34_update_title));
+        s.subtitle(I18n.s(r.ok ? R.string.p34_update_subtitle_ok : R.string.p34_update_subtitle_failed,
+                r.currentVersion, r.lite ? I18n.s(R.string.p34_update_lite_suffix) : "", r.tag));
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -41,7 +43,7 @@ public final class UpdateSheet {
         head.addView(brandRow(a, t, r));
 
         if (!r.ok) {
-            TextView err = Ui.text(a, r.error == null ? "未知错误" : r.error, 11f, t.textSecondary);
+            TextView err = Ui.text(a, r.error == null ? I18n.s(R.string.p34_update_unknown_error) : r.error, 11f, t.textSecondary);
             err.setTypeface(android.graphics.Typeface.MONOSPACE);
             err.setLineSpacing(Ui.dp(a, 2.5f), 1f);
             err.setTextIsSelectable(true);
@@ -49,7 +51,7 @@ public final class UpdateSheet {
             head.addView(err);
             LinearLayout ops = Ui.row(a);
             ops.setPadding(0, Ui.dpi(a, 12), 0, 0);
-            ops.addView(pill(a, t, "重试", 0xFFFFFFFF, t.accent, v -> {
+            ops.addView(pill(a, t, I18n.s(R.string.p34_update_retry), 0xFFFFFFFF, t.accent, v -> {
                 s.dismiss();
                 a.postDelayed(a::checkUpdate, 130);
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -60,10 +62,9 @@ public final class UpdateSheet {
         }
 
         TextView versions = Ui.text(a,
-                "当前    v" + r.currentVersion + "\n"
-                        + "最新    " + r.tag + (r.newer ? "" : "（已是最新）") + "\n"
-                        + "发布    " + shortTime(r.publishedAt) + "\n"
-                        + "查询源  " + sourceLabel(r.source), 12f, t.textSecondary);
+                I18n.s(R.string.p34_update_versions, r.currentVersion, r.tag,
+                        r.newer ? "" : I18n.s(R.string.p34_update_latest_suffix),
+                        shortTime(r.publishedAt), sourceLabel(r.source)), 12f, t.textSecondary);
         versions.setLineSpacing(Ui.dp(a, 3.5f), 1f);
         versions.setPadding(0, Ui.dpi(a, 12), 0, 0);
         head.addView(versions);
@@ -71,14 +72,13 @@ public final class UpdateSheet {
 
         if (!r.newer) {
             LinearLayout tip = card(a, t);
-            TextView tv = Ui.text(a, "当前已是最新版本。如果刚发布不久还没看到，可以过几分钟再查，"
-                    + "或到发布页手动确认。", 12f, t.textSecondary);
+            TextView tv = Ui.text(a, I18n.s(R.string.p34_update_up_to_date_hint), 12f, t.textSecondary);
             tv.setLineSpacing(Ui.dp(a, 3), 1f);
             tip.addView(tv);
             body.addView(tip);
             LinearLayout ops = Ui.row(a);
             ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 12), Ui.dpi(a, 16), 0);
-            ops.addView(pill(a, t, "打开发布页", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+            ops.addView(pill(a, t, I18n.s(R.string.p34_update_release_page), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
                 s.dismiss();
                 a.postDelayed(() -> a.loadUrlInNewTab(UpdateChecker.RELEASE_PAGE), 130);
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -86,7 +86,7 @@ public final class UpdateSheet {
                 LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
                 gap.leftMargin = Ui.dpi(a, 8);
-                ops.addView(pill(a, t, "下载完整版", 0xFFFFFFFF, t.accent, v -> {
+                ops.addView(pill(a, t, I18n.s(R.string.p34_update_full_download), 0xFFFFFFFF, t.accent, v -> {
                     s.dismiss();
                     a.postDelayed(a::openLite, 130);
                 }), gap);
@@ -96,7 +96,7 @@ public final class UpdateSheet {
             return;
         }
 
-        body.addView(Widgets.sectionTitle(a, t, "更新说明", "复制",
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_update_notes), I18n.s(R.string.p34_update_copy),
                 v -> copy(a, r.notes == null ? "" : r.notes)));
         LinearLayout noteCard = card(a, t);
         TextView notes = Ui.text(a, trimNotes(r.notes), 11f, t.textSecondary);
@@ -107,41 +107,38 @@ public final class UpdateSheet {
         body.addView(noteCard);
 
         body.addView(Widgets.sectionTitle(a, t,
-                "下载 " + (r.apkName == null ? "" : r.apkName)
-                        + (r.apkSize > 0 ? " · " + mb(r.apkSize) : ""), null, null));
+                I18n.s(R.string.p34_update_download_file, r.apkName == null ? "" : r.apkName,
+                        r.apkSize > 0 ? " · " + mb(r.apkSize) : ""), null, null));
 
         LinearLayout ops = Ui.row(a);
         ops.setPadding(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), 0);
-        ops.addView(pill(a, t, "下载 " + UpdateChecker.abiSuffix() + " 安装包",
+        ops.addView(pill(a, t, I18n.s(R.string.p34_update_download_apk, UpdateChecker.abiSuffix()),
                 0xFFFFFFFF, t.accent, v -> openApk(a, s, r, false)),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         gap.leftMargin = Ui.dpi(a, 8);
-        ops.addView(pill(a, t, "镜像下载", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
+        ops.addView(pill(a, t, I18n.s(R.string.p34_update_mirror_download), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
                 v -> openApk(a, s, r, true)), gap);
         body.addView(ops);
 
         LinearLayout ops2 = Ui.row(a);
         ops2.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 10), Ui.dpi(a, 16), 0);
-        ops2.addView(pill(a, t, "打开发布页", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        ops2.addView(pill(a, t, I18n.s(R.string.p34_update_release_page), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             s.dismiss();
             a.postDelayed(() -> a.loadUrlInNewTab(r.pageUrl), 130);
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams gap2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         gap2.leftMargin = Ui.dpi(a, 8);
-        ops2.addView(pill(a, t, "复制下载链接", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        ops2.addView(pill(a, t, I18n.s(R.string.p34_update_copy_link), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             copy(a, r.apkUrl == null ? "" : r.apkUrl);
-            a.toast("链接已复制");
+            a.toast(I18n.s(R.string.p34_update_link_copied));
         }), gap2);
         body.addView(ops2);
 
-        TextView hint = Ui.text(a, r.lite
-                ? "精简版只会下载精简版更新包（约 8 MB）；要用 SS / VMess 等协议，"
-                + "请到「精简版」面板下载完整版覆盖安装。"
-                : "下载完成后从通知栏或菜单「下载」里点开安装；"
-                + "签名与当前版本一致，可以直接覆盖升级。", 11.5f, t.textTertiary);
+        TextView hint = Ui.text(a, I18n.s(r.lite
+                ? R.string.p34_update_lite_hint : R.string.p34_update_install_hint), 11.5f, t.textTertiary);
         hint.setLineSpacing(Ui.dp(a, 3), 1f);
         hint.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 12), Ui.dpi(a, 18), 0);
         body.addView(hint);
@@ -151,7 +148,7 @@ public final class UpdateSheet {
 
     private static void openApk(MainActivity a, Sheet s, UpdateChecker.Result r, boolean mirror) {
         if (r.apkUrl == null || r.apkUrl.isEmpty()) {
-            a.toast("这个版本没有可用的安装包");
+            a.toast(I18n.s(R.string.p34_update_no_apk));
             return;
         }
         String url = mirror ? MIRROR + r.apkUrl : r.apkUrl;
@@ -177,8 +174,8 @@ public final class UpdateSheet {
 
         LinearLayout names = Ui.column(a);
         names.addView(Ui.boldText(a,
-                r.name == null || r.name.isEmpty() ? "Mica 浏览器" : r.name, 15f, t.textPrimary));
-        names.addView(Ui.text(a, "Mica 浏览器 · " + (r.tag == null ? "" : r.tag),
+                r.name == null || r.name.isEmpty() ? I18n.s(R.string.p34_update_brand) : r.name, 15f, t.textPrimary));
+        names.addView(Ui.text(a, I18n.s(R.string.p34_update_brand_version, r.tag == null ? "" : r.tag),
                 11.5f, t.textTertiary));
         row.addView(names);
         return row;
@@ -209,17 +206,17 @@ public final class UpdateSheet {
 
     private static String sourceLabel(String src) {
         if (src == null) return "";
-        if (src.startsWith("https://api.github.com")) return "GitHub 直连";
-        if (src.contains("kkgithub")) return "镜像 · kkgithub";
-        if (src.contains("gh-proxy")) return "镜像 · gh-proxy";
-        if (src.contains("ghfast")) return "镜像 · ghfast";
-        if (src.contains("ghproxy")) return "镜像 · ghproxy";
-        if (src.contains("llkk")) return "镜像 · llkk";
-        return "镜像";
+        if (src.startsWith("https://api.github.com")) return I18n.s(R.string.p34_update_github_direct);
+        if (src.contains("kkgithub")) return I18n.s(R.string.p34_update_named_mirror, "kkgithub");
+        if (src.contains("gh-proxy")) return I18n.s(R.string.p34_update_named_mirror, "gh-proxy");
+        if (src.contains("ghfast")) return I18n.s(R.string.p34_update_named_mirror, "ghfast");
+        if (src.contains("ghproxy")) return I18n.s(R.string.p34_update_named_mirror, "ghproxy");
+        if (src.contains("llkk")) return I18n.s(R.string.p34_update_named_mirror, "llkk");
+        return I18n.s(R.string.p34_update_mirror);
     }
 
     private static String shortTime(String iso) {
-        if (iso == null || iso.length() < 10) return "未知";
+        if (iso == null || iso.length() < 10) return I18n.s(R.string.p34_update_unknown);
         return iso.substring(0, 10);
     }
 
@@ -228,9 +225,9 @@ public final class UpdateSheet {
     }
 
     private static String trimNotes(String notes) {
-        if (notes == null || notes.trim().isEmpty()) return "这个版本没有填写更新说明。";
+        if (notes == null || notes.trim().isEmpty()) return I18n.s(R.string.p34_update_no_notes);
         String s = notes.replace(String.valueOf((char) 13), "");
-        return s.length() > 2400 ? s.substring(0, 2400) + "\n…（完整说明见发布页）" : s;
+        return s.length() > 2400 ? I18n.s(R.string.p34_update_notes_truncated, s.substring(0, 2400)) : s;
     }
 
     private static void copy(Context c, String text) {

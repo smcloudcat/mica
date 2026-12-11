@@ -8,7 +8,9 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
 import com.mica.browser.data.Prefs;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.ui.Icons;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
@@ -23,7 +25,7 @@ public final class NightSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("网页夜间");
+        s.title(I18n.s(R.string.menu_night));
         s.subtitle(statusText(a));
 
         LinearLayout body = s.body();
@@ -42,11 +44,15 @@ public final class NightSheet {
 
         LinearLayout inner = Ui.column(a);
         inner.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 14), Ui.dpi(a, 20), Ui.dpi(a, 16));
-        inner.addView(Ui.text(a, "何时变暗", 14f, t.textPrimary));
+        inner.addView(Ui.text(a, I18n.s(R.string.night_when), 14f, t.textPrimary));
 
         LinearLayout chips = Ui.row(a);
         chips.setPadding(0, Ui.dpi(a, 12), 0, 0);
-        String[] labels = {"跟随系统", "总是开启", "定时", "关闭"};
+        String[] labels = {
+                I18n.s(R.string.common_follow_system),
+                I18n.s(R.string.night_always),
+                I18n.s(R.string.night_mode_schedule),
+                I18n.s(R.string.night_mode_off)};
         int[] values = {Prefs.NIGHT_SYSTEM, Prefs.NIGHT_ALWAYS, Prefs.NIGHT_SCHEDULE, Prefs.NIGHT_OFF};
         for (int i = 0; i < labels.length; i++) {
             final int v = values[i];
@@ -73,23 +79,24 @@ public final class NightSheet {
             LinearLayout card2 = Widgets.card(a, t);
             card2.setLayoutParams(copyOf(clp));
             body.addView(card2);
-            card2.addView(hourRow(a, t, "开始时间", Prefs.nightStartHour(a), v -> {
+            card2.addView(hourRow(a, t, I18n.s(R.string.night_start), Prefs.nightStartHour(a), v -> {
                 Prefs.setNightStartHour(a, v);
                 a.applyWebSettings();
                 a.reload();
             }));
             card2.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
-            card2.addView(hourRow(a, t, "结束时间", Prefs.nightEndHour(a), v -> {
+            card2.addView(hourRow(a, t, I18n.s(R.string.night_end), Prefs.nightEndHour(a), v -> {
                 Prefs.setNightEndHour(a, v);
                 a.applyWebSettings();
                 a.reload();
             }));
             LinearLayout tl = Ui.column(a);
             tl.setPadding(Ui.dpi(a, 20), 0, Ui.dpi(a, 20), Ui.dpi(a, 14));
-            tl.addView(Ui.text(a, "当前区间 " + NightMode.scheduleLabel(a)
-                    + (NightMode.inSchedule(
+            boolean live = NightMode.inSchedule(
                     java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY),
-                    Prefs.nightStartHour(a), Prefs.nightEndHour(a)) ? " · 已生效" : " · 未生效"),
+                    Prefs.nightStartHour(a), Prefs.nightEndHour(a));
+            tl.addView(Ui.text(a, I18n.s(live ? R.string.night_range_on
+                            : R.string.night_range_off, NightMode.scheduleLabel(a)),
                     11.5f, t.textTertiary));
             card2.addView(tl);
         }
@@ -98,8 +105,8 @@ public final class NightSheet {
         LinearLayout card3 = Widgets.card(a, t);
         card3.setLayoutParams(copyOf(clp));
         body.addView(card3);
-        card3.addView(switchRow(a, t, Icons.BOLT, "强制反色兜底",
-                "站点本身不支持深色时，用反色把页面压暗；已是深色的站点自动跳过",
+        card3.addView(switchRow(a, t, Icons.BOLT, I18n.s(R.string.night_force),
+                I18n.s(R.string.night_force_sub),
                 Prefs.nightForceInvert(a), v -> {
                     Prefs.setNightForceInvert(a, v);
                     a.applyWebSettings();
@@ -108,10 +115,7 @@ public final class NightSheet {
 
         LinearLayout tip = Ui.column(a);
         tip.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 4), Ui.dpi(a, 20), Ui.dpi(a, 16));
-        tip.addView(Ui.text(a,
-                "说明：系统级算法暗化只在应用本身处于深色主题时生效，"
-                        + "所以浅色主题下需要靠反色兜底。图片和视频会被二次反色还原，不会变色。",
-                11.5f, t.textTertiary));
+        tip.addView(Ui.text(a, I18n.s(R.string.night_note), 11.5f, t.textTertiary));
         body.addView(tip);
 
         s.show();
@@ -120,20 +124,21 @@ public final class NightSheet {
     // ---------------------------------------------------------------- 辅助
 
     private static String statusText(MainActivity a) {
-        return NightMode.active(a) ? "当前已生效" : "当前未生效";
+        return NightMode.active(a) ? I18n.s(R.string.night_status_on)
+                : I18n.s(R.string.night_status_off);
     }
 
     private static String modeHint(MainActivity a, int mode) {
         switch (mode) {
             case Prefs.NIGHT_ALWAYS:
-                return "打开任何网页都会尝试压暗。";
+                return I18n.s(R.string.night_hint_always);
             case Prefs.NIGHT_SCHEDULE:
-                return "只在设定时段内生效，适合睡前固定关灯。";
+                return I18n.s(R.string.night_hint_schedule);
             case Prefs.NIGHT_OFF:
-                return "完全关闭，网页按站点自身配色显示。";
+                return I18n.s(R.string.night_hint_off);
             case Prefs.NIGHT_SYSTEM:
             default:
-                return "跟随系统深色模式；系统是浅色时网页也保持原色。";
+                return I18n.s(R.string.night_hint_system);
         }
     }
 

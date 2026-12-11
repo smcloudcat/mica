@@ -1,0 +1,160 @@
+diff --git a/android/hev/htproxy/TProxyService.java b/android/hev/htproxy/TProxyService.java
+index 13432ef..41c0097 100644
+--- a/android/hev/htproxy/TProxyService.java
++++ b/android/hev/htproxy/TProxyService.java
+@@ -23,5 +23,8 @@ public final class TProxyService {
+ 
+     public static native boolean TProxyIsRunning();
+ 
++    /** WorkBuddy integration: initialized forwarding tasks, not thread liveness. */
++    public static native boolean TProxyIsReady();
++
+     public static native long[] TProxyGetStats();
+ }
+diff --git a/src/hev-jni.c b/src/hev-jni.c
+index 6639837..a616aa5 100644
+--- a/src/hev-jni.c
++++ b/src/hev-jni.c
+@@ -19,6 +19,7 @@
+ #include <string.h>
+ 
+ #include "hev-main.h"
++#include "hev-socks5-tunnel.h"
+ 
+ #include "hev-jni.h"
+ 
+@@ -54,6 +55,7 @@ static jboolean native_start_service (JNIEnv *env, jobject thiz,
+                                       jstring conig_path, jint fd);
+ static jboolean native_stop_service (JNIEnv *env, jobject thiz);
+ static jboolean native_is_running (JNIEnv *env, jobject thiz);
++static jboolean native_is_ready (JNIEnv *env, jobject thiz);
+ static jlongArray native_get_stats (JNIEnv *env, jobject thiz);
+ 
+ static JNINativeMethod native_methods[] = {
+@@ -61,6 +63,7 @@ static JNINativeMethod native_methods[] = {
+       (void *)native_start_service },
+     { "TProxyStopService", "()Z", (void *)native_stop_service },
+     { "TProxyIsRunning", "()Z", (void *)native_is_running },
++    { "TProxyIsReady", "()Z", (void *)native_is_ready },
+     { "TProxyGetStats", "()[J", (void *)native_get_stats },
+ };
+ 
+@@ -128,7 +131,9 @@ native_start_service (JNIEnv *env, jobject thiz, jstring config_path, jint fd)
+         goto exit;
+ 
+     if (thread_joinable) {
+-        pthread_join (work_thread, NULL);
++        /* A failed join is not proof that the borrowed FD is no longer in use. */
++        if (pthread_join (work_thread, NULL) != 0)
++            goto exit;
+         thread_joinable = 0;
+     }
+ 
+@@ -147,6 +152,8 @@ native_start_service (JNIEnv *env, jobject thiz, jstring config_path, jint fd)
+         goto exit;
+     }
+ 
++    /* Reset stale early-stop state before publishing the new worker. */
++    hev_socks5_tunnel_prepare ();
+     atomic_store_explicit (&is_running, 1, memory_order_release);
+     res = pthread_create (&work_thread, NULL, thread_handler, tdata);
+     if (res != 0) {
+@@ -178,6 +185,8 @@ native_stop_service (JNIEnv *env, jobject thiz)
+     if (atomic_load_explicit (&is_running, memory_order_acquire))
+         hev_socks5_tunnel_quit ();
+     res = pthread_join (work_thread, NULL);
++    if (res != 0)
++        goto exit;
+ 
+     thread_joinable = 0;
+     atomic_store_explicit (&is_running, 0, memory_order_release);
+@@ -191,6 +200,13 @@ native_is_running (JNIEnv *env, jobject thiz)
+                                                                       JNI_FALSE;
+ }
+ 
++static jboolean
++native_is_ready (JNIEnv *env, jobject thiz)
++{
++    return atomic_load_explicit (&is_running, memory_order_acquire) &&
++                   hev_socks5_tunnel_is_ready () ? JNI_TRUE : JNI_FALSE;
++}
++
+ static jlongArray
+ native_get_stats (JNIEnv *env, jobject thiz)
+ {
+diff --git a/src/hev-socks5-tunnel.c b/src/hev-socks5-tunnel.c
+index 2f0d54d..664a5a8 100644
+--- a/src/hev-socks5-tunnel.c
++++ b/src/hev-socks5-tunnel.c
+@@ -53,6 +53,8 @@ enum
+ };
+ 
+ static int run;
++/* WorkBuddy integration: forwarding readiness, distinct from thread liveness. */
++static atomic_int forwarding_ready;
+ static atomic_int tsync;
+ 
+ static int tun_fd = -1;
+@@ -734,6 +736,22 @@ mapped_dns_fini (void)
+     }
+ }
+ 
++void
++hev_socks5_tunnel_prepare (void)
++{
++    /* Called by JNI only after the previous worker has been joined. */
++    atomic_store_explicit (&forwarding_ready, 0, memory_order_release);
++    atomic_fetch_and (&tsync, ~SYNC_STOP);
++}
++
++int
++hev_socks5_tunnel_is_ready (void)
++{
++    int sync = atomic_load_explicit (&tsync, memory_order_acquire);
++    return atomic_load_explicit (&forwarding_ready, memory_order_acquire) &&
++           !(sync & (SYNC_WAIT | SYNC_SENT | SYNC_STOP));
++}
++
+ int
+ hev_socks5_tunnel_init (int tun_fd)
+ {
+@@ -782,6 +800,7 @@ void
+ hev_socks5_tunnel_fini (void)
+ {
+     LOG_D ("socks5 tunnel fini");
++    atomic_store_explicit (&forwarding_ready, 0, memory_order_release);
+ 
+ retry:
+     if (atomic_fetch_and (&tsync, ~(SYNC_SEND | SYNC_SENT)) & SYNC_WAIT) {
+@@ -820,7 +839,10 @@ hev_socks5_tunnel_run (void)
+     hev_task_run (task_lwip_timer, lwip_timer_task_entry, NULL);
+ 
+     WRITE_ONCE (run, 1);
++    /* TUN, lwIP, event pipe and all forwarding tasks are initialized/queued. */
++    atomic_store_explicit (&forwarding_ready, 1, memory_order_release);
+     hev_task_system_run ();
++    atomic_store_explicit (&forwarding_ready, 0, memory_order_release);
+ 
+     return 0;
+ }
+@@ -831,6 +853,7 @@ hev_socks5_tunnel_stop (void)
+     int res;
+ 
+     LOG_D ("socks5 tunnel stop");
++    atomic_store_explicit (&forwarding_ready, 0, memory_order_release);
+ 
+ retry:
+     res = atomic_fetch_or (&tsync, SYNC_WAIT);
+diff --git a/src/hev-socks5-tunnel.h b/src/hev-socks5-tunnel.h
+index 3086329..75fd6d1 100644
+--- a/src/hev-socks5-tunnel.h
++++ b/src/hev-socks5-tunnel.h
+@@ -12,6 +12,8 @@
+ 
+ #include "hev-list.h"
+ 
++void hev_socks5_tunnel_prepare (void);
++int hev_socks5_tunnel_is_ready (void);
+ int hev_socks5_tunnel_init (int tun_fd);
+ void hev_socks5_tunnel_fini (void);
+ 

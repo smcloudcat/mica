@@ -1,5 +1,8 @@
 package com.mica.browser.app;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
@@ -60,7 +63,7 @@ public final class IntentRouter {
             i.addCategory(Intent.CATEGORY_BROWSABLE);
             activity.startActivity(i);
         } catch (Exception e) {
-            host.toast("无法打开该链接");
+            host.toast(I18n.s(R.string.p34_module_link_failed));
         }
     }
 }

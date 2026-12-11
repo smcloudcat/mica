@@ -104,7 +104,10 @@ public final class Widgets {
             iconWrap.setLayoutParams(lp);
         }
         LinearLayout text = Ui.column(c);
-        TextView tv = Ui.ellipsize(Ui.text(c, title, 15f, t.textPrimary));
+        TextView tv = Ui.text(c, title, 15f, t.textPrimary);
+        tv.setSingleLine(false);
+        tv.setMaxLines(2);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(tv);
         if (subtitle != null && !subtitle.isEmpty()) {
             // 副标题给两行：英文普遍比中文长 1.5–2 倍，单行会在句尾把关键信息切掉

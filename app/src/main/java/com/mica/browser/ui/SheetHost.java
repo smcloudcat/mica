@@ -1,5 +1,8 @@
 package com.mica.browser.ui;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.MainActivity;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.ui.sheets.AdBlockSheet;
@@ -130,7 +133,7 @@ public final class SheetHost {
     public void openCert() {
         BrowserTab t = host.current();
         if (t == null || t.isHome || t.url == null || t.url.isEmpty()) {
-            host.toast("先打开一个网站");
+            host.toast(I18n.s(R.string.p34_module_open_site_first));
             return;
         }
         CertSheet.show(activity, host.theme(), t.url, t.mixedBlocked);
@@ -142,10 +145,10 @@ public final class SheetHost {
 
     /** 检查更新：多源查询（直连 + 多个镜像），结果用 UpdateSheet 展示。 */
     public void checkUpdate() {
-        host.toast("正在检查更新…");
+        host.toast(I18n.s(R.string.p34_module_checking_update));
         UpdateChecker.check(activity, r -> {
             if (!host.alive()) return;
-            if (!r.ok) host.toast("所有查询源都失败");
+            if (!r.ok) host.toast(I18n.s(R.string.p34_module_all_sources_failed));
             UpdateSheet.show(activity, host.theme(), r);
         });
     }

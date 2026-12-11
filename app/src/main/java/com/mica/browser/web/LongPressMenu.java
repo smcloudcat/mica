@@ -1,6 +1,11 @@
 package com.mica.browser.web;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.webkit.WebView;
+
+import java.util.function.IntFunction;
 
 /**
  * 长按命中类型 → 动作菜单项。
@@ -23,11 +28,15 @@ final class LongPressMenu {
 
     /** 菜单文案；不支持的类型返回 null。 */
     static String[] items(int hitType) {
+        return items(hitType, I18n::s);
+    }
+
+    static String[] items(int hitType, IntFunction<String> text) {
         switch (kindOf(hitType)) {
             case LINK:
-                return new String[]{"在新标签打开", "复制链接", "下载链接"};
+                return new String[]{text.apply(R.string.p34_module_open_new_tab), text.apply(R.string.p34_module_copy_link), text.apply(R.string.p34_module_download_link)};
             case IMAGE:
-                return new String[]{"查看图片", "复制图片地址", "下载图片"};
+                return new String[]{text.apply(R.string.p34_module_view_image), text.apply(R.string.p34_module_copy_image_url), text.apply(R.string.p34_module_download_image)};
             default:
                 return null;
         }

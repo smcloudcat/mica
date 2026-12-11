@@ -17,10 +17,28 @@ import org.junit.Test;
  */
 public class LongPressMenuTest {
 
+    private static String[] items(int type) {
+        return LongPressMenu.items(type, com.mica.browser.i18n.TestStrings.ZH);
+    }
+
+    @Test
+    public void english_labels_keep_link_and_image_actions_aligned() {
+        String[] links = LongPressMenu.items(WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                com.mica.browser.i18n.TestStrings.EN);
+        org.junit.Assert.assertArrayEquals(
+                new String[]{"Open in new tab", "Copy link", "Download link"}, links);
+        String[] images = LongPressMenu.items(WebView.HitTestResult.IMAGE_TYPE,
+                com.mica.browser.i18n.TestStrings.EN);
+        org.junit.Assert.assertArrayEquals(
+                new String[]{"View image", "Copy image address", "Download image"}, images);
+        assertEquals(links.length, LongPressMenu.actions(WebView.HitTestResult.SRC_ANCHOR_TYPE).length);
+        assertEquals(images.length, LongPressMenu.actions(WebView.HitTestResult.IMAGE_TYPE).length);
+    }
+
     @Test
     public void 链接_三个动作() {
         int type = WebView.HitTestResult.SRC_ANCHOR_TYPE;
-        String[] items = LongPressMenu.items(type);
+        String[] items = items(type);
         String[] actions = LongPressMenu.actions(type);
         assertNotNull(items);
         assertEquals("在新标签打开", items[0]);
@@ -32,15 +50,15 @@ public class LongPressMenuTest {
     @Test
     public void 图片链接_按链接处理() {
         int type = WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
-        String[] items = LongPressMenu.items(type);
-        assertEquals(LongPressMenu.items(WebView.HitTestResult.SRC_ANCHOR_TYPE).length, items.length);
+        String[] items = items(type);
+        assertEquals(items(WebView.HitTestResult.SRC_ANCHOR_TYPE).length, items.length);
         assertEquals(1, LongPressMenu.kindOf(type));
     }
 
     @Test
     public void 图片_查看而不是新开标签() {
         int type = WebView.HitTestResult.IMAGE_TYPE;
-        String[] items = LongPressMenu.items(type);
+        String[] items = items(type);
         String[] actions = LongPressMenu.actions(type);
         assertEquals("查看图片", items[0]);
         assertEquals(LongPressMenu.ACT_VIEW, actions[0]);
@@ -49,9 +67,9 @@ public class LongPressMenuTest {
 
     @Test
     public void 其他命中_没有菜单() {
-        assertNull(LongPressMenu.items(WebView.HitTestResult.UNKNOWN_TYPE));
-        assertNull(LongPressMenu.items(WebView.HitTestResult.ANCHOR_TYPE));
-        assertNull(LongPressMenu.items(WebView.HitTestResult.EDIT_TEXT_TYPE));
+        assertNull(items(WebView.HitTestResult.UNKNOWN_TYPE));
+        assertNull(items(WebView.HitTestResult.ANCHOR_TYPE));
+        assertNull(items(WebView.HitTestResult.EDIT_TEXT_TYPE));
         assertNull(LongPressMenu.actions(WebView.HitTestResult.UNKNOWN_TYPE));
     }
 
@@ -63,7 +81,7 @@ public class LongPressMenuTest {
                 WebView.HitTestResult.IMAGE_TYPE,
         };
         for (int type : types) {
-            String[] items = LongPressMenu.items(type);
+            String[] items = items(type);
             String[] actions = LongPressMenu.actions(type);
             assertNotNull(actions);
             assertEquals(items.length, actions.length);

@@ -24,6 +24,8 @@ import com.mica.browser.browser.TabManager;
 import com.mica.browser.ui.ChromeController;
 import com.mica.browser.ui.SheetHost;
 import com.mica.browser.net.DnsCoordinator;
+import com.mica.browser.net.TunCoordinator;
+import com.mica.browser.ui.sheets.TunSheet;
 import com.mica.browser.net.ProxyCoordinator;
 import com.mica.browser.data.Db;
 import com.mica.browser.data.Prefs;
@@ -59,6 +61,8 @@ public class MainActivity extends Activity
     private FrameLayout root;
     private FrameLayout contentHost;
     private HomeView home;
+    /** buildUi 时的 locale 标签；运行期发现变化就重绑自绘文案。 */
+    private String boundLocaleTag = "";
     private com.mica.browser.ui.ErrorView errorView;
 
     private TabManager tabManager;
@@ -72,6 +76,7 @@ public class MainActivity extends Activity
     private static final int REQ_PLUGIN = 0x44;
     private IntentRouter intentRouter;
     private DnsCoordinator dns;
+    private TunCoordinator tun;
     private ProxyCoordinator proxy;
 
     // ---------------------------------------------------------------- 生命周期
@@ -99,8 +104,16 @@ public class MainActivity extends Activity
         sheets = new SheetHost(this, this);
         intentRouter = new IntentRouter(this, this);
         dns = new DnsCoordinator(this, this);
+        tun = new TunCoordinator(this, this::toast);
         proxy = new ProxyCoordinator(this, this);
         buildUi();
+        boundLocaleTag = I18n.localeTag();
+        // 个别 ROM 先把 en 塞给进程、几秒后才纠正成系统语言；自绘文案不会自己变，
+        // 启动后按由近到远复查几次，发现 locale 变了就重绑（开销仅三个 TextView）。
+        android.os.Handler localeH = new android.os.Handler(getMainLooper());
+        for (long delay : new long[]{600L, 1800L, 4000L}) {
+            localeH.postDelayed(this::syncLocaleTexts, delay);
+        }
         // 优先恢复上次的标签；没有记录才开新标签页
         boolean restored = restoreTabs();
         if (!restored) newTab(false);
@@ -451,7 +464,15 @@ public class MainActivity extends Activity
         }
     }
 
+    public void openTun() {
+        TunSheet.show(this, theme, tun);
+    }
+
     public void openDns() {
+        if (TunCoordinator.isActive()) {
+            toast(I18n.s(R.string.tun_dns_conflict));
+            return;
+        }
         sheets.openDns();
     }
 
@@ -572,7 +593,7 @@ public class MainActivity extends Activity
                         () -> {
                             PluginStore.setEnabled(this, p.id(), true);
                             PluginEngine.clearCache();
-                            toast(I18n.s(R.string.toast_plugin_installed, p.manifest.name));
+                            toast(I18n.s(R.string.toast_plugin_installed, p.displayName()));
                             reload();
                             openPlugins();
                         },
@@ -676,6 +697,10 @@ public class MainActivity extends Activity
     // ---------------------------------------------------------------- DNS
 
     public void startDnsService(String id, String mode, String ip, String doh, String label) {
+        if (TunCoordinator.isActive()) {
+            toast(I18n.s(R.string.tun_dns_conflict));
+            return;
+        }
         dns.start(id, mode, ip, doh, label);
     }
 
@@ -903,6 +928,7 @@ public class MainActivity extends Activity
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (tun.onActivityResult(requestCode, resultCode)) return;
         if (dns.onActivityResult(requestCode, resultCode)) return;
         if (requestCode == REQ_PLUGIN) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -925,9 +951,29 @@ public class MainActivity extends Activity
     @Override
     protected void onResume() {
         super.onResume();
+        syncLocaleTexts();
         updateHomeStatus();
         for (BrowserTab t : tabManager.all()) if (t.web != null) t.web.onResume();
         sheets.dismiss();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        syncLocaleTexts();
+    }
+
+    /**
+     * 若运行期 locale 变了（系统语言切换、或 ROM 启动后补发正确配置），
+     * 把已写死的自绘文案重绑一遍；没有变化时什么也不做。
+     */
+    private void syncLocaleTexts() {
+        String now = I18n.localeTag();
+        if (now.equals(boundLocaleTag)) return;
+        boundLocaleTag = now;
+        I18n.init(this);
+        if (home != null) home.refreshTexts();
+        if (chrome != null) chrome.updateAddressDisplay();
     }
 
     @Override
@@ -940,6 +986,8 @@ public class MainActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        if (tun != null) tun.destroy();
+        if (dns != null) dns.destroy();
         for (BrowserTab t : tabManager.all()) if (t.web != null) t.web.destroy();
         tabManager.all().clear();
         super.onDestroy();

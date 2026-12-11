@@ -55,7 +55,27 @@ public final class I18n {
     }
 
     public static boolean english() {
-        return EN.equals(lang);
+        Resources r = res;
+        if (r == null) r = fallback();
+        return r != null && isEnglish(r.getConfiguration().getLocales().get(0));
+    }
+
+    public static String localeTag() {
+        Resources r = res;
+        if (r == null) r = fallback();
+        return r == null ? Locale.getDefault().toLanguageTag()
+                : r.getConfiguration().getLocales().get(0).toLanguageTag();
+    }
+
+    static boolean isEnglish(Locale locale) {
+        return locale != null && "en".equals(locale.getLanguage());
+    }
+
+    /** 使用 Android 的语言相关复数规则，而不是拼接 record(s)。 */
+    public static String quantity(int id, int count, Object... args) {
+        Resources r = res;
+        if (r == null) r = fallback();
+        return r == null ? "" : r.getQuantityString(id, count, args);
     }
 
     /** 换语言并立刻重算资源；界面重建由调用方负责（这里不碰 Activity）。 */

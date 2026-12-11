@@ -33,7 +33,10 @@ public class I18nTest {
     }
 
     @Test
-    public void 判断是否英文只认en() {
-        assertTrue(I18n.EN.equals("en"));
+    public void 英文判断使用实际资源Locale而非偏好标签() {
+        assertTrue(I18n.isEnglish(Locale.ENGLISH));
+        assertTrue(I18n.isEnglish(Locale.US));
+        org.junit.Assert.assertFalse(I18n.isEnglish(Locale.SIMPLIFIED_CHINESE));
+        org.junit.Assert.assertFalse(I18n.isEnglish(null));
     }
 }

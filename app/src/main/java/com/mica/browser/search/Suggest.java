@@ -1,7 +1,12 @@
 package com.mica.browser.search;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.function.IntFunction;
 
 /**
  * 地址栏输入建议的排序逻辑（纯函数，便于单测）。
@@ -48,6 +53,11 @@ public final class Suggest {
 
     public static List<Item> build(String query, String engineLabel, List<Entry> pool,
                                    int limit, int bookmarkType) {
+        return build(query, engineLabel, pool, limit, bookmarkType, I18n::s);
+    }
+
+    public static List<Item> build(String query, String engineLabel, List<Entry> pool,
+                                   int limit, int bookmarkType, IntFunction<String> text) {
         List<Item> out = new ArrayList<>();
         String q = query == null ? "" : query.trim();
         if (q.isEmpty()) return out;
@@ -55,8 +65,8 @@ public final class Suggest {
 
         // 不是在输网址，就先给一条「搜索」
         if (!SearchEngines.looksLikeUrl(q)) {
-            String label = engineLabel == null || engineLabel.isEmpty() ? "搜索" : engineLabel;
-            out.add(new Item(TYPE_SEARCH, "用 " + label + " 搜索「" + q + "」", ""));
+            String label = engineLabel == null || engineLabel.isEmpty() ? text.apply(R.string.p34_module_search) : engineLabel;
+            out.add(new Item(TYPE_SEARCH, String.format(Locale.ROOT, text.apply(R.string.p34_module_search_with), label, q), ""));
         }
 
         List<Scored> hits = new ArrayList<>();

@@ -7,6 +7,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.plugin.Plugin;
 import com.mica.browser.plugin.PluginPermissions;
 import com.mica.browser.ui.Sheet;
@@ -29,21 +31,21 @@ public final class PluginConsentSheet {
 
     public static void show(MainActivity a, Theme t, Plugin p, Runnable onInstall, Runnable onCancel) {
         Sheet s = new Sheet(a, t);
-        s.title("安装插件");
+        s.title(I18n.s(R.string.p34_consent_title));
         s.maxHeightRatio(0.85f);
         LinearLayout body = s.body();
         body.setPadding(Ui.dpi(a, 22), Ui.dpi(a, 4), Ui.dpi(a, 22), Ui.dpi(a, 18));
 
         LinearLayout head = Ui.column(a);
-        head.addView(Ui.boldText(a, p.manifest.name, 16f, t.textPrimary));
+        head.addView(Ui.boldText(a, p.displayName(), 16f, t.textPrimary));
         String sub = "v" + p.manifest.version + " · " + p.sourceLabel()
-                + (p.manifest.author == null || p.manifest.author.isEmpty()
-                ? "" : " · " + p.manifest.author);
+                + (p.displayAuthor() == null || p.displayAuthor().isEmpty()
+                ? "" : " · " + p.displayAuthor());
         TextView subTv = Ui.text(a, sub, 11.5f, t.textTertiary);
         subTv.setPadding(0, Ui.dpi(a, 4), 0, 0);
         head.addView(subTv);
-        if (p.manifest.description != null && !p.manifest.description.isEmpty()) {
-            TextView desc = Ui.text(a, p.manifest.description, 12.5f, t.textSecondary);
+        if (p.displayDescription() != null && !p.displayDescription().isEmpty()) {
+            TextView desc = Ui.text(a, p.displayDescription(), 12.5f, t.textSecondary);
             desc.setLineSpacing(Ui.dp(a, 3), 1f);
             desc.setPadding(0, Ui.dpi(a, 10), 0, 0);
             head.addView(desc);
@@ -51,7 +53,7 @@ public final class PluginConsentSheet {
         body.addView(head);
 
         // ---------------- 权限
-        body.addView(Widgets.sectionTitle(a, t, "这个插件会得到", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_consent_permissions), null, null));
         LinearLayout card = Widgets.card(a, t);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -65,7 +67,7 @@ public final class PluginConsentSheet {
         if (perms.isEmpty()) {
             LinearLayout row = Ui.column(a);
             row.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 14), Ui.dpi(a, 16), Ui.dpi(a, 14));
-            row.addView(Ui.text(a, "无需额外权限", 13f, t.textPrimary));
+            row.addView(Ui.text(a, I18n.s(R.string.p34_consent_no_permissions), 13f, t.textPrimary));
             card.addView(row);
             first = false;
         } else {
@@ -85,8 +87,8 @@ public final class PluginConsentSheet {
         }
 
         TextView note = Ui.text(a,
-                PluginPermissions.declarationNote(p.manifest.permissionsDeclared())
-                        + "\n插件脚本与网页脚本在同一环境里运行，只安装你信得过的来源。",
+                I18n.s(R.string.p34_consent_safety_note,
+                        PluginPermissions.declarationNote(p.manifest.permissionsDeclared())),
                 11f, t.textTertiary);
         note.setLineSpacing(Ui.dp(a, 3), 1f);
         note.setPadding(0, Ui.dpi(a, 12), 0, 0);
@@ -95,14 +97,14 @@ public final class PluginConsentSheet {
         // ---------------- 操作
         LinearLayout actions = Ui.row(a);
         actions.setPadding(0, Ui.dpi(a, 18), 0, 0);
-        TextView cancel = pill(a, t, "取消", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary);
+        TextView cancel = pill(a, t, I18n.s(R.string.p34_consent_cancel), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary);
         cancel.setOnClickListener(v -> {
             s.dismiss();
             if (onCancel != null) onCancel.run();
         });
         actions.addView(cancel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView ok = pill(a, t, "安装并启用", t.accent, 0xFFFFFFFF);
+        TextView ok = pill(a, t, I18n.s(R.string.p34_consent_install_enable), t.accent, 0xFFFFFFFF);
         ok.setOnClickListener(v -> {
             s.dismiss();
             if (onInstall != null) onInstall.run();

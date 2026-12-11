@@ -8,7 +8,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
 import com.mica.browser.data.Prefs;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.ui.IconView;
 import com.mica.browser.ui.Icons;
 import com.mica.browser.ui.Sheet;
@@ -28,8 +30,8 @@ public final class AdBlockSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("广告拦截");
-        s.subtitle(AdBlocker.ruleCount() + " 条规则生效");
+        s.title(I18n.s(R.string.adblock_title));
+        s.subtitle(I18n.s(R.string.adblock_sub_count, AdBlocker.ruleCount()));
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -42,10 +44,10 @@ public final class AdBlockSheet {
         LinearLayout card1 = Widgets.card(a, t);
         card1.setLayoutParams(copyOf(clp));
         body.addView(card1);
-        card1.addView(switchRow(a, t, Icons.SHIELD, "启用广告拦截",
-                "拦截广告、统计脚本与常见追踪", Prefs.adblock(a), v -> {
+        card1.addView(switchRow(a, t, Icons.SHIELD, I18n.s(R.string.adblock_enable),
+                I18n.s(R.string.adblock_enable_sub), Prefs.adblock(a), v -> {
                     Prefs.setAdblock(a, v);
-                    a.toast(v ? "广告拦截已开启" : "广告拦截已关闭");
+                    a.toast(v ? I18n.s(R.string.adblock_toast_on) : I18n.s(R.string.adblock_toast_off));
                     rebuild(a, t, s);
                 }));
 
@@ -56,34 +58,37 @@ public final class AdBlockSheet {
             LinearLayout card2 = Widgets.card(a, t);
             card2.setLayoutParams(copyOf(clp));
             body.addView(card2);
-            card2.addView(switchRow(a, t, Icons.GLOBE, "本站不过滤",
-                    allowed ? host + " 已在白名单（广告全部放行）" : "对 " + host + " 放行全部广告",
+            card2.addView(switchRow(a, t, Icons.GLOBE, I18n.s(R.string.adblock_site),
+                    allowed ? I18n.s(R.string.adblock_site_allowed, host)
+                            : I18n.s(R.string.adblock_site_allow, host),
                     allowed, v -> {
                         AdBlocker.toggleSite(a, host);
-                        a.toast(v ? "已对 " + host + " 关闭拦截" : "已恢复对 " + host + " 的拦截");
+                        a.toast(v ? I18n.s(R.string.adblock_site_toast_off, host)
+                                : I18n.s(R.string.adblock_site_toast_on, host));
                         a.reload();
                         rebuild(a, t, s);
                     }));
         }
 
         // ---------------- 规则
-        body.addView(Widgets.sectionTitle(a, t, "规则", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.adblock_rules), null, null));
         LinearLayout card3 = Widgets.card(a, t);
         card3.setLayoutParams(copyOf(clp));
         body.addView(card3);
 
         AdRules r = AdBlocker.rules();
-        card3.addView(infoRow(a, t, Icons.INFO, "规则构成",
-                "拦截 " + r.blockCount() + " · 例外 " + r.allowCount()
-                        + " · 隐藏 " + r.hideCount()));
+        card3.addView(infoRow(a, t, Icons.INFO, I18n.s(R.string.adblock_rules_title),
+                I18n.s(R.string.adblock_rules_counts,
+                        r.blockCount(), r.allowCount(), r.hideCount())));
         card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
 
         String extra = AdBlocker.extraRulesInfo(a);
-        LinearLayout updateRow = Widgets.row(a, t, Icons.REFRESH, "更新第三方规则",
-                extra.isEmpty() ? "未安装，点击拉取 EasyList China" : extra, null, v -> {
-                    a.toast("正在下载规则…");
+        LinearLayout updateRow = Widgets.row(a, t, Icons.REFRESH, I18n.s(R.string.adblock_update),
+                extra.isEmpty() ? I18n.s(R.string.adblock_update_none) : extra, null, v -> {
+                    a.toast(I18n.s(R.string.adblock_updating));
                     AdBlocker.updateRules(a, (ok, count, msg) -> {
-                        a.toast(ok ? "规则已更新，共 " + count + " 条" : "更新失败：" + msg);
+                        a.toast(ok ? I18n.s(R.string.adblock_update_ok, count)
+                                : I18n.s(R.string.adblock_update_fail, msg));
                         if (ok) {
                             a.reload();
                             rebuild(a, t, s);
@@ -94,10 +99,10 @@ public final class AdBlockSheet {
 
         // ---------------- 白名单
         List<String> allow = splitAllow(a);
-        body.addView(Widgets.sectionTitle(a, t, "站点白名单",
-                allow.isEmpty() ? null : "全部清除", v -> {
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.adblock_allow),
+                allow.isEmpty() ? null : I18n.s(R.string.adblock_clear), v -> {
                     AdBlocker.clearAllowList(a);
-                    a.toast("白名单已清空");
+                    a.toast(I18n.s(R.string.adblock_cleared));
                     a.reload();
                     rebuild(a, t, s);
                 }));
@@ -107,18 +112,18 @@ public final class AdBlockSheet {
         if (allow.isEmpty()) {
             LinearLayout empty = Ui.column(a);
             empty.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 18), Ui.dpi(a, 20), Ui.dpi(a, 18));
-            empty.addView(Ui.text(a, "还没有放行的站点", 13f, t.textSecondary));
-            empty.addView(Ui.text(a, "在任意页面打开这个面板，开启「本站不过滤」即可加入",
+            empty.addView(Ui.text(a, I18n.s(R.string.adblock_empty_title), 13f, t.textSecondary));
+            empty.addView(Ui.text(a, I18n.s(R.string.adblock_empty_sub),
                     11.5f, t.textTertiary));
             card4.addView(empty);
         } else {
             for (int i = 0; i < allow.size(); i++) {
                 if (i > 0) card4.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
                 final String h = allow.get(i);
-                card4.addView(Widgets.row(a, t, Icons.GLOBE, h, "点击移出白名单",
+                card4.addView(Widgets.row(a, t, Icons.GLOBE, h, I18n.s(R.string.adblock_remove),
                         removeIcon(a, t), v -> {
                             AdBlocker.toggleSite(a, h);
-                            a.toast("已恢复对 " + h + " 的拦截");
+                            a.toast(I18n.s(R.string.adblock_site_toast_on, h));
                             a.reload();
                             rebuild(a, t, s);
                         }));

@@ -1,5 +1,8 @@
 package com.mica.browser.web;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import android.net.Uri;
 
@@ -73,11 +76,11 @@ public final class CertInfo {
             host = u.getHost();
             if (u.getPort() > 0) port = u.getPort();
         } catch (Throwable t) {
-            r.error = "地址解析失败";
+            r.error = I18n.s(R.string.p34_module_address_parse_failed);
             return r;
         }
         if (host == null || host.isEmpty()) {
-            r.error = "地址里没有主机名";
+            r.error = I18n.s(R.string.p34_module_no_hostname);
             return r;
         }
         r.host = host;
@@ -108,7 +111,7 @@ public final class CertInfo {
                     if (c instanceof X509Certificate) r.chain.add(node((X509Certificate) c));
                 }
             }
-            if (r.chain.isEmpty()) r.error = "没有读到证书";
+            if (r.chain.isEmpty()) r.error = I18n.s(R.string.p34_module_no_certificate);
         } catch (Throwable t) {
             r.error = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : "：" + t.getMessage());
         } finally {

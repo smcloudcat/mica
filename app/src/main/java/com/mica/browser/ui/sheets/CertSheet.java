@@ -10,6 +10,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.ui.Icons;
 import com.mica.browser.ui.Sheet;
@@ -37,6 +39,7 @@ public final class CertSheet {
 
     private static CertInfo.Result cached;
     private static String cachedUrl;
+    private static String cachedLocale;
 
     private CertSheet(MainActivity a, Theme t, String url, int blocked) {
         this.a = a;
@@ -44,7 +47,7 @@ public final class CertSheet {
         this.url = url;
         this.blocked = blocked;
         sheet = new Sheet(a, t);
-        sheet.title("站点信息");
+        sheet.title(I18n.s(R.string.menu_site_info));
         sheet.maxHeightRatio(0.9f);
         content = sheet.body();
         content.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -66,11 +69,12 @@ public final class CertSheet {
             return;
         }
 
-        CertInfo.Result r = cachedUrl != null && cachedUrl.equals(url) ? cached : null;
+        CertInfo.Result r = cachedUrl != null && cachedUrl.equals(url)
+                && I18n.localeTag().equals(cachedLocale) ? cached : null;
         if (r == null) {
             LinearLayout card = card();
             TextView tv = mono(card);
-            tv.setText("正在握手读取证书链…");
+            tv.setText(I18n.s(R.string.cert_handshake));
             tv.setTextColor(t.textTertiary);
             content.addView(card);
             load();
@@ -79,37 +83,40 @@ public final class CertSheet {
         if (!r.ok()) {
             LinearLayout card = card();
             TextView tv = mono(card);
-            tv.setText("读取失败：" + r.error
-                    + "\n\n常见原因：站点只在代理/内网可达、端口不是 443、或网络暂时不通。");
+            tv.setText(I18n.s(R.string.cert_read_fail, r.error));
             tv.setTextColor(t.textTertiary);
             content.addView(card);
             content.addView(actions());
             return;
         }
 
-        content.addView(section("连接"));
+        content.addView(section(I18n.s(R.string.cert_sec_conn)));
         LinearLayout conn = card();
         TextView ctv = mono(conn);
-        ctv.setText("协议      " + r.protocol + "\n"
-                + "加密套件  " + r.cipher + "\n"
-                + "证书数量  " + r.chain.size() + " 张");
+        ctv.setText(I18n.s(R.string.cert_conn_block,
+                r.protocol, r.cipher, r.chain.size()));
         content.addView(conn);
 
         for (int i = 0; i < r.chain.size(); i++) {
             CertInfo.Node n = r.chain.get(i);
-            content.addView(section(i == 0 ? "服务器证书" : (i == 1 ? "中间证书" : "证书 " + (i + 1))));
+            content.addView(section(i == 0 ? I18n.s(R.string.cert_sec_server)
+                    : (i == 1 ? I18n.s(R.string.cert_sec_intermediate)
+                    : I18n.s(R.string.cert_sec_chain, i + 1))));
             LinearLayout card = card();
             TextView tv = mono(card);
             StringBuilder sb = new StringBuilder();
-            sb.append("主体      ").append(n.subject).append('\n');
-            sb.append("颁发者    ").append(n.issuer).append('\n');
-            sb.append("有效期    ").append(n.notBefore).append("  →  ").append(n.notAfter)
-                    .append(n.expired ? "   （已过期）" : "").append('\n');
-            sb.append("公钥      ").append(n.keyAlg).append('\n');
-            sb.append("签名算法  ").append(n.sigAlg).append('\n');
-            sb.append("序列号    ").append(n.serial).append('\n');
-            if (!n.san.isEmpty()) sb.append("SAN       ").append(n.san).append('\n');
-            sb.append("SHA-256   ").append(n.sha256);
+            sb.append(I18n.s(R.string.cert_f_subject, n.subject)).append('\n');
+            sb.append(I18n.s(R.string.cert_f_issuer, n.issuer)).append('\n');
+            sb.append(I18n.s(R.string.cert_f_valid, n.notBefore, n.notAfter))
+                    .append(n.expired ? I18n.s(R.string.cert_expired) : "")
+                    .append('\n');
+            sb.append(I18n.s(R.string.cert_f_key, n.keyAlg)).append('\n');
+            sb.append(I18n.s(R.string.cert_f_sig, n.sigAlg)).append('\n');
+            sb.append(I18n.s(R.string.cert_f_serial, n.serial)).append('\n');
+            if (!n.san.isEmpty()) {
+                sb.append(I18n.s(R.string.cert_f_san, n.san)).append('\n');
+            }
+            sb.append(I18n.s(R.string.cert_f_sha256, n.sha256));
             tv.setText(sb.toString());
             tv.setTextColor(t.textSecondary);
             if (n.expired) tv.setTextColor(0xFFE0575B);
@@ -118,7 +125,7 @@ public final class CertSheet {
 
         LinearLayout tip = card();
         tip.setBackground(Ui.round(t.dark ? 0x14FFFFFF : 0x0C000000, Ui.dpi(a, 14)));
-        TextView tv = Ui.text(a, "证书由 Mica 直连站点抓取。如果正在使用代理，看到的可能是代理自己的证书。",
+        TextView tv = Ui.text(a, I18n.s(R.string.cert_tip),
                 11f, t.textTertiary);
         tv.setLineSpacing(Ui.dp(a, 3), 1f);
         tip.setPadding(Ui.dpi(a, 14), Ui.dpi(a, 12), Ui.dpi(a, 14), Ui.dpi(a, 12));
@@ -135,7 +142,7 @@ public final class CertSheet {
      */
     private View security() {
         LinearLayout wrap = Ui.column(a);
-        wrap.addView(section("连接安全"));
+        wrap.addView(section(I18n.s(R.string.cert_sec_security)));
         String host = SiteSecurity.hostOf(url);
         boolean https = SiteSecurity.isHttps(url);
         boolean allowed = host != null && Prefs.mixedAllowed(a, host);
@@ -149,11 +156,10 @@ public final class CertSheet {
 
         if (!https) {
             tv.setTextColor(0xFFC08A3E);
-            tv.setText("此页面以明文 HTTP 加载，传输途中的内容可能被查看或篡改。\n"
-                    + "登录、支付类页面请勿在这种连接下使用。");
+            tv.setText(I18n.s(R.string.cert_plain));
             LinearLayout ops = Ui.row(a);
             ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 10), Ui.dpi(a, 16), 0);
-            ops.addView(pill("升级到 HTTPS", 0xFFFFFFFF, t.accent, v -> {
+            ops.addView(pill(I18n.s(R.string.cert_upgrade), 0xFFFFFFFF, t.accent, v -> {
                 String up = SiteSecurity.upgradeToHttps(url);
                 sheet.dismiss();
                 a.loadUrl(up);
@@ -163,18 +169,17 @@ public final class CertSheet {
         }
 
         tv.setText(blocked > 0
-                ? "本页有 " + blocked + " 项 http 子资源被拦截（脚本、样式、图片等）。\n"
-                    + "如果页面显示不正常，可以对本站临时放行。"
-                : "本页未发现被拦截的不安全内容。\n"
-                    + "HTTPS 页面里的 http 子资源默认一律拦截。");
+                ? I18n.s(R.string.cert_mixed_blocked, blocked)
+                : I18n.s(R.string.cert_mixed_clean));
 
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
                 .checked(allowed)
-                .label("允许不安全内容");
+                .label(I18n.s(R.string.cert_allow));
         tg.setOnClickListener(v -> applyMixed(tg, host));
-        LinearLayout row = Widgets.row(a, t, Icons.WARNING, "允许不安全内容",
-                allowed ? "已对本站放行，刷新后生效" : "默认拦截，仅本站可临时放行", tg, null);
+        LinearLayout row = Widgets.row(a, t, Icons.WARNING, I18n.s(R.string.cert_allow),
+                allowed ? I18n.s(R.string.cert_allow_on)
+                        : I18n.s(R.string.cert_allow_off), tg, null);
         row.setOnClickListener(v -> applyMixed(tg, host));
         Ui.addRipple(row, Ui.round(0x00000000, Ui.dpi(a, 14)),
                 t.dark ? 0x18FFFFFF : 0x0D000000);
@@ -187,18 +192,21 @@ public final class CertSheet {
         boolean now = !tg.isChecked();
         tg.set(now);
         Prefs.setMixedAllowed(a, host, now);
-        a.toast(now ? "已对本站放行不安全内容，正在刷新" : "已恢复拦截不安全内容，正在刷新");
+        a.toast(now ? I18n.s(R.string.cert_allow_toast_on)
+                : I18n.s(R.string.cert_allow_toast_off));
         sheet.dismiss();
         a.reload();
     }
 
     private void load() {
         final String target = url;
+        final String locale = I18n.localeTag();
         AppExecutors.run(() -> {
             CertInfo.Result r = CertInfo.fetch(target);
             a.runOnUiThread(() -> {
                 cached = r;
                 cachedUrl = target;
+                cachedLocale = locale;
                 if (sheet.isShown()) build();
             });
         });
@@ -218,7 +226,8 @@ public final class CertSheet {
         }
         TextView name = Ui.boldText(a, host, 13.5f, t.textPrimary);
         col.addView(name);
-        TextView sub = Ui.text(a, url.startsWith("https") ? "HTTPS · TLS" : "非 HTTPS", 11f, t.textTertiary);
+        TextView sub = Ui.text(a, url.startsWith("https") ? "HTTPS · TLS" : I18n.s(R.string.cert_not_https),
+                11f, t.textTertiary);
         sub.setPadding(0, Ui.dpi(a, 3), 0, 0);
         col.addView(sub);
         return col;
@@ -227,16 +236,17 @@ public final class CertSheet {
     private LinearLayout actions() {
         LinearLayout ops = Ui.row(a);
         ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 12), Ui.dpi(a, 16), 0);
-        ops.addView(pill("复制详情", 0xFFFFFFFF, t.accent, v -> {
+        ops.addView(pill(I18n.s(R.string.cert_copy), 0xFFFFFFFF, t.accent, v -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                     a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(android.content.ClipData.newPlainText("cert", dump()));
-            a.toast("证书详情已复制");
+            a.toast(I18n.s(R.string.cert_copied));
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         g.leftMargin = Ui.dpi(a, 8);
-        ops.addView(pill("重新读取", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        ops.addView(pill(I18n.s(R.string.cert_reload), t.dark ? 0x1AFFFFFF : 0x0F000000,
+                t.textPrimary, v -> {
             cached = null;
             cachedUrl = null;
             build();

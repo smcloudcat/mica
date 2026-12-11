@@ -17,6 +17,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.data.Db;
 import com.mica.browser.search.SearchEngines;
 import com.mica.browser.ui.IconView;
@@ -50,7 +52,7 @@ public final class ListSheet {
 
     private static void showList(MainActivity a, Theme t, boolean history, String initialFilter) {
         Sheet s = new Sheet(a, t);
-        s.title(history ? "历史记录" : "书签");
+        s.title(history ? I18n.s(R.string.list_history_title) : I18n.s(R.string.menu_bookmarks));
         s.maxHeightRatio(0.86f);
 
         LinearLayout body = s.body();
@@ -72,7 +74,8 @@ public final class ListSheet {
         searchWrap.addView(si, new LinearLayout.LayoutParams(Ui.dpi(a, 17), Ui.dpi(a, 17)));
         EditText q = new EditText(a);
         q.setBackground(null);
-        q.setHint(history ? "搜索历史记录" : "搜索书签");
+        q.setHint(history ? I18n.s(R.string.list_search_history)
+                : I18n.s(R.string.list_search_bookmarks));
         q.setSingleLine(true);
         q.setTextSize(14f);
         q.setTextColor(t.textPrimary);
@@ -98,7 +101,8 @@ public final class ListSheet {
                 IconView ic = new IconView(a, history ? Icons.CLOCK : Icons.STAR, t.textTertiary);
                 ic.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 30), Ui.dpi(a, 30)));
                 empty.addView(ic);
-                TextView tv = Ui.text(a, history ? "暂无历史记录" : "暂无书签", 13f, t.textSecondary);
+                TextView tv = Ui.text(a, history ? I18n.s(R.string.list_empty_history)
+                        : I18n.s(R.string.list_empty_bookmarks), 13f, t.textSecondary);
                 tv.setPadding(0, Ui.dpi(a, 10), 0, 0);
                 empty.addView(tv);
                 listWrap.addView(empty);
@@ -121,7 +125,9 @@ public final class ListSheet {
                             a.postDelayed(() -> a.loadUrl(url), 200);
                         });
                 row.setOnLongClickListener(v -> {
-                    showActions(a, t, new String[]{history ? "删除这条记录" : "删除书签", "复制链接"}, idx -> {
+                    showActions(a, t, new String[]{history ? I18n.s(R.string.list_delete_record)
+                            : I18n.s(R.string.list_delete_bookmark),
+                            I18n.s(R.string.list_copy_link)}, idx -> {
                         if (idx == 0) {
                             if (history) Db.get(a).deleteHistory(url);
                             else Db.get(a).removeBookmark(url);
@@ -134,7 +140,7 @@ public final class ListSheet {
                             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                                     a.getSystemService(Context.CLIPBOARD_SERVICE);
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url));
-                            a.toast("已复制");
+                            a.toast(I18n.s(R.string.common_copied));
                         }
                     });
                     return true;
@@ -159,10 +165,12 @@ public final class ListSheet {
         });
 
         if (history) {
-            TextView clear = Ui.text(a, "清除全部历史", 12.5f, t.danger);
+            TextView clear = Ui.text(a, I18n.s(R.string.list_clear_all), 12.5f, t.danger);
             clear.setGravity(Gravity.CENTER);
             clear.setPadding(0, Ui.dpi(a, 16), 0, Ui.dpi(a, 8));
-            clear.setOnClickListener(v -> PromptSheet.confirm(a, t, "清除历史", "将删除全部浏览记录，不可恢复。", "清除", () -> {
+            clear.setOnClickListener(v -> PromptSheet.confirm(a, t, I18n.s(R.string.list_clear_title),
+                    I18n.s(R.string.list_clear_body),
+                    I18n.s(R.string.common_clear), () -> {
                 Db.get(a).clearHistory();
                 s.dismiss();
                 a.postDelayed(() -> showHistory(a, t), 200);
@@ -174,7 +182,7 @@ public final class ListSheet {
 
     public static void showDownloads(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("下载");
+        s.title(I18n.s(R.string.menu_downloads));
         s.maxHeightRatio(0.84f);
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -199,9 +207,14 @@ public final class ListSheet {
                 long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
                 int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
                 final long id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID));
-                String statusText = status == DownloadManager.STATUS_SUCCESSFUL ? "已完成"
-                        : status == DownloadManager.STATUS_RUNNING ? (total > 0 ? (done * 100 / total) + "%" : "下载中")
-                        : status == DownloadManager.STATUS_FAILED ? "失败" : "等待中";
+                String statusText = status == DownloadManager.STATUS_SUCCESSFUL
+                        ? I18n.s(R.string.list_dl_done)
+                        : status == DownloadManager.STATUS_RUNNING
+                        ? (total > 0 ? (done * 100 / total) + "%"
+                        : I18n.s(R.string.list_dl_running))
+                        : status == DownloadManager.STATUS_FAILED
+                        ? I18n.s(R.string.list_dl_failed)
+                        : I18n.s(R.string.list_dl_pending);
                 String sizeText = total > 0 ? human(total) : "";
                 View row = Widgets.row(a, t, Icons.DOWNLOAD, title,
                         statusText + (sizeText.isEmpty() ? "" : " · " + sizeText), null, v -> {
@@ -229,7 +242,7 @@ public final class ListSheet {
             IconView ic = new IconView(a, Icons.DOWNLOAD, t.textTertiary);
             ic.setLayoutParams(new LinearLayout.LayoutParams(Ui.dpi(a, 30), Ui.dpi(a, 30)));
             empty.addView(ic);
-            TextView tv = Ui.text(a, "暂无下载记录", 13f, t.textSecondary);
+            TextView tv = Ui.text(a, I18n.s(R.string.list_empty_downloads), 13f, t.textSecondary);
             tv.setPadding(0, Ui.dpi(a, 10), 0, 0);
             empty.addView(tv);
             body.addView(empty);
@@ -241,7 +254,7 @@ public final class ListSheet {
 
     public static void showActions(Activity a, Theme t, String[] items, ItemCallback cb) {
         Sheet s = new Sheet(a, t);
-        s.title("操作");
+        s.title(I18n.s(R.string.list_actions));
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 16));
         LinearLayout card = Widgets.card(a, t);

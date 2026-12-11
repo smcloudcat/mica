@@ -30,7 +30,10 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# ---- 5. 降噪 ----
+# ---- 5. JNI registration: native FindClass/RegisterNatives use literal names ----
+-keep class hev.htproxy.TProxyService { *; }
+
+# ---- 6. 降噪 ----
 -dontusemixedcaseclassnames
 -dontnote android.net.http.**
 -dontnote org.apache.http.**

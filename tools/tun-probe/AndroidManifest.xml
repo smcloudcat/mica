@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.mica.tunprobe">
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="TUN isolated probe" android:debuggable="true" android:allowBackup="false" android:hasCode="true" />
+    <instrumentation android:name="com.mica.tunprobe.ProbeInstrumentation" android:targetPackage="com.mica.tunprobe" android:label="Four nonce echo probes" android:functionalTest="true" />
+</manifest>

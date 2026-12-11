@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -61,13 +64,13 @@ public final class ProxyUpdater {
      */
     public static void update(Context c, boolean force, Callback cb) {
         if (busy) {
-            if (cb != null) cb.onDone(0, 0, "订阅正在更新中");
+            if (cb != null) cb.onDone(0, 0, I18n.s(R.string.p34_network_subs_updating));
             return;
         }
         final Context app = c.getApplicationContext();
         final List<ProxyStore.Sub> subs = ProxyStore.subs(app);
         if (subs.isEmpty()) {
-            if (cb != null) cb.onDone(0, 0, "还没有订阅");
+            if (cb != null) cb.onDone(0, 0, I18n.s(R.string.p34_network_no_subs));
             return;
         }
         busy = true;
@@ -83,7 +86,7 @@ public final class ProxyUpdater {
                     String text = SubscriptionFetcher.fetchText(sub.url, "");
                     ClashParser.Result r = ClashParser.parse(text, sub.name);
                     if (r.entries.isEmpty()) {
-                        errors.add(sub.name + "：" + (r.error.isEmpty() ? "未解析到节点" : r.error));
+                        errors.add(sub.name + "：" + (r.error.isEmpty() ? I18n.s(R.string.p34_network_no_nodes) : r.error));
                         continue;
                     }
                     Set<String> before = ids(ProxyStore.entries(app), sub.name);
@@ -106,13 +109,13 @@ public final class ProxyUpdater {
             final int ch = changed;
             final String msg;
             if (updated == 0 && errors.isEmpty()) {
-                msg = force ? "订阅均为空地址" : "订阅都是最新的";
+                msg = force ? I18n.s(R.string.p34_network_sub_empty_urls) : I18n.s(R.string.p34_network_subs_current);
             } else if (errors.isEmpty()) {
-                msg = "已更新 " + updated + " 个订阅" + (changed > 0 ? "（节点有变化）" : "（无变化）");
+                msg = I18n.s(R.string.p34_network_subs_updated, updated, I18n.s(changed > 0 ? R.string.p34_network_nodes_changed : R.string.p34_network_nodes_unchanged));
             } else if (updated == 0) {
-                msg = "更新失败：" + errors.get(0);
+                msg = I18n.s(R.string.p34_network_update_failed, errors.get(0));
             } else {
-                msg = "已更新 " + updated + " 个，" + errors.size() + " 个失败：" + errors.get(0);
+                msg = I18n.s(R.string.p34_network_update_partial, updated, errors.size(), errors.get(0));
             }
             busy = false;
             MAIN.post(() -> {

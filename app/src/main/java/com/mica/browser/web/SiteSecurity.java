@@ -1,10 +1,16 @@
 package com.mica.browser.web;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.content.Context;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 
 import com.mica.browser.data.Prefs;
+
+import java.util.Locale;
+import java.util.function.IntFunction;
 
 /**
  * 站点连接安全策略。
@@ -99,8 +105,13 @@ public final class SiteSecurity {
 
     /** 地址栏提示语；返回 null 表示不需要提示。 */
     public static String warningFor(String url, int mixedBlocked) {
-        if (isHttp(url)) return "此页面未加密";
-        if (isHttps(url) && mixedBlocked > 0) return "已拦截 " + mixedBlocked + " 项不安全内容";
+        return warningFor(url, mixedBlocked, I18n::s);
+    }
+
+    public static String warningFor(String url, int mixedBlocked, IntFunction<String> text) {
+        if (isHttp(url)) return text.apply(R.string.p34_module_unencrypted_page);
+        if (isHttps(url) && mixedBlocked > 0) return String.format(Locale.ROOT,
+                text.apply(R.string.p34_module_blocked_insecure), mixedBlocked);
         return null;
     }
 

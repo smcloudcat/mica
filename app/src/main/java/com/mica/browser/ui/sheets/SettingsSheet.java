@@ -215,14 +215,27 @@ public final class SettingsSheet {
             s.dismiss();
             a.postDelayed(a::openProxy, 130);
         }));
+        card4.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
+        card4.addView(Widgets.row(a, t, Icons.SHIELD, I18n.s(R.string.tun_title),
+                com.mica.browser.net.TunCoordinator.statusText(), chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(a::openTun, 130);
+                }));
+        card4.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
+        card4.addView(Widgets.row(a, t, Icons.REFRESH, I18n.s(R.string.sync_title),
+                I18n.s(R.string.sync_entry), chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(() -> SyncSheet.show(a, t), 130);
+                }));
 
         // ---------------- 隐私
         body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.settings_section_privacy), null, null));
         LinearLayout card5 = Widgets.card(a, t);
         card5.setLayoutParams(copyOf(clp));
         body.addView(card5);
+        int historyCount = Db.get(a).historyCount();
         card5.addView(Widgets.row(a, t, Icons.TRASH, I18n.s(R.string.settings_clear_history),
-                I18n.s(R.string.settings_history_count, Db.get(a).history(1, null).size()),
+                I18n.quantity(R.plurals.settings_history_count, historyCount, historyCount),
                 null, v -> PromptSheet.confirm(a, t, I18n.s(R.string.settings_clear_history_title),
                         I18n.s(R.string.settings_clear_history_msg),
                         I18n.s(R.string.settings_clear), () -> {
@@ -309,6 +322,12 @@ public final class SettingsSheet {
                     a.toast(I18n.s(v ? R.string.settings_update_auto_on : R.string.settings_update_auto_off));
                 }));
         card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+        card6.addView(Widgets.row(a, t, Icons.DOWNLOAD, I18n.s(R.string.extdl_settings_entry),
+                extdlSummary(a), chevron(a, t), v -> {
+                    s.dismiss();
+                    a.postDelayed(() -> ExternalDownloadSheet.show(a, t), 130);
+                }));
+        card6.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
         card6.addView(Widgets.row(a, t, Icons.STAR, I18n.s(R.string.settings_license), "MIT License",
                 chevron(a, t), v -> {
                     s.dismiss();
@@ -323,6 +342,14 @@ public final class SettingsSheet {
                 }));
 
         s.show();
+    }
+
+    /** 外部下载器入口的副标题：开没开 + 当前目标端口。 */
+    private static String extdlSummary(MainActivity a) {
+        boolean on = com.mica.browser.download.ExternalDownloader.enabled(a);
+        int port = com.mica.browser.download.ExternalDownloader.port(a);
+        return I18n.s(on ? R.string.extdl_summary_on : R.string.extdl_summary_off,
+                String.valueOf(port));
     }
 
     /** 夜间入口的副标题：模式 + 当前是否生效。 */

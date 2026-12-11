@@ -1,5 +1,8 @@
 package com.mica.browser.update;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import com.mica.browser.app.AppExecutors;
 import android.app.Activity;
@@ -80,11 +83,11 @@ public final class FullPack {
      */
     public static void download(final Context ctx, final UpdateChecker.Result r, final Callback cb) {
         if (r == null || r.fullApkUrl == null || r.fullApkUrl.isEmpty()) {
-            MAIN.post(() -> cb.onDone(false, "没有找到完整版安装包", null));
+            MAIN.post(() -> cb.onDone(false, I18n.s(R.string.p34_module_full_apk_missing), null));
             return;
         }
         if (running) {
-            MAIN.post(() -> cb.onDone(false, "已经有一个下载在进行", null));
+            MAIN.post(() -> cb.onDone(false, I18n.s(R.string.p34_module_download_busy), null));
             return;
         }
         running = true;
@@ -96,7 +99,7 @@ public final class FullPack {
         if (r.fullApkSize > 0 && dst.exists() && dst.length() == r.fullApkSize) {
             running = false;
             final File cached = dst;
-            MAIN.post(() -> cb.onDone(true, "已使用上次下载的安装包", cached));
+            MAIN.post(() -> cb.onDone(true, I18n.s(R.string.p34_module_cached_apk), cached));
             return;
         }
         // 大文件下载走 bulk：几十秒起步，进 IO 池会让期间所有网页资源加载排队
@@ -117,24 +120,24 @@ public final class FullPack {
                 try {
                     Http.download(r.fullApkUrl, dst, 8000, p);
                 } catch (Http.Cancelled e) {
-                    err = "已取消";
+                    err = I18n.s(R.string.p34_module_cancelled);
                     throw e;
                 } catch (Exception e) {
                     if (cancelled) {
-                        err = "已取消";
+                        err = I18n.s(R.string.p34_module_cancelled);
                         throw e;
                     }
                     // 直连失败换镜像再试一次（国内网络下 GitHub 直连经常超时）
                     Http.download(MIRROR + r.fullApkUrl, dst, 8000, p);
                 }
             } catch (Http.Cancelled e) {
-                err = "已取消";
+                err = I18n.s(R.string.p34_module_cancelled);
             } catch (Throwable e) {
                 err = msg(e);
             } finally {
                 running = false;
                 final boolean ok = err.isEmpty();
-                final String m = ok ? ("已下载 " + mb(dst.length())) : err;
+                final String m = ok ? (I18n.s(R.string.p34_module_downloaded_size, mb(dst.length()))) : err;
                 final File out = ok ? dst : null;
                 MAIN.post(() -> cb.onDone(ok, m, out));
             }
@@ -166,7 +169,7 @@ public final class FullPack {
                 a.startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS));
             } catch (Throwable e2) {
                 Logs.w("fullpack", "打开安装来源安全设置页失败，改用提示文案", e2);
-                Toast.makeText(a, "请到系统设置里允许本应用安装应用", Toast.LENGTH_LONG).show();
+                Toast.makeText(a, I18n.s(R.string.p34_module_allow_install), Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -174,7 +177,7 @@ public final class FullPack {
     /** 拉起系统安装器（覆盖安装，签名与 applicationId 一致）。 */
     public static void install(Activity a, File apk) {
         if (apk == null || !apk.exists() || apk.length() <= 0) {
-            Toast.makeText(a, "安装包不存在", Toast.LENGTH_SHORT).show();
+            Toast.makeText(a, I18n.s(R.string.p34_module_apk_missing), Toast.LENGTH_SHORT).show();
             return;
         }
         try {
@@ -184,7 +187,7 @@ public final class FullPack {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             a.startActivity(i);
         } catch (Throwable e) {
-            Toast.makeText(a, "无法启动安装器：" + msg(e), Toast.LENGTH_LONG).show();
+            Toast.makeText(a, I18n.s(R.string.p34_module_installer_failed, msg(e)), Toast.LENGTH_LONG).show();
         }
     }
 

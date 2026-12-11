@@ -1,5 +1,8 @@
 package com.mica.browser.plugin;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -7,6 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.IntFunction;
 
 /**
  * 插件权限表。
@@ -76,13 +80,17 @@ public final class PluginPermissions {
 
     /** UI 上一行短说明。 */
     public static String label(String perm) {
+        return label(perm, I18n::s);
+    }
+
+    public static String label(String perm, IntFunction<String> text) {
         switch (perm == null ? "" : perm) {
             case STORE:
-                return "读写插件配置";
+                return text.apply(R.string.p34_module_permission_store);
             case TOAST:
-                return "弹原生提示";
+                return text.apply(R.string.p34_module_permission_toast);
             case LOG:
-                return "写开发者日志";
+                return text.apply(R.string.p34_module_permission_log);
             default:
                 return perm == null ? "" : perm;
         }
@@ -90,13 +98,17 @@ public final class PluginPermissions {
 
     /** UI 上长一点的解释。 */
     public static String detail(String perm) {
+        return detail(perm, I18n::s);
+    }
+
+    public static String detail(String perm, IntFunction<String> text) {
         switch (perm == null ? "" : perm) {
             case STORE:
-                return "把配置存在本机，按插件隔离，其他插件和网页都读不到";
+                return text.apply(R.string.p34_module_permission_store_detail);
             case TOAST:
-                return "在页面下方弹出原生提示条";
+                return text.apply(R.string.p34_module_permission_toast_detail);
             case LOG:
-                return "把日志写进开发者面板，方便排查";
+                return text.apply(R.string.p34_module_permission_log_detail);
             default:
                 return "";
         }
@@ -104,19 +116,27 @@ public final class PluginPermissions {
 
     /** 一组权限的中文摘要，例如「读写插件配置 · 弹原生提示」。 */
     public static String summary(Set<String> perms) {
-        if (perms == null || perms.isEmpty()) return "无需额外权限";
+        return summary(perms, I18n::s);
+    }
+
+    public static String summary(Set<String> perms, IntFunction<String> text) {
+        if (perms == null || perms.isEmpty()) return text.apply(R.string.p34_module_no_extra_permissions);
         List<String> parts = new ArrayList<>();
         for (String p : ALL) {
-            if (perms.contains(p)) parts.add(label(p));
+            if (perms.contains(p)) parts.add(label(p, text));
         }
         // 兜底：normalize 已经过滤了未知项，理论上不会走到这里
-        if (parts.isEmpty()) return "无需额外权限";
+        if (parts.isEmpty()) return text.apply(R.string.p34_module_no_extra_permissions);
         return join(parts);
     }
 
     /** 未声明权限的插件在列表里要明说，避免用户以为它「没有权限」。 */
     public static String declarationNote(boolean declared) {
-        return declared ? "已在清单里声明权限" : "清单未声明权限，按默认授予「写日志 + 弹提示」";
+        return declarationNote(declared, I18n::s);
+    }
+
+    public static String declarationNote(boolean declared, IntFunction<String> text) {
+        return declared ? text.apply(R.string.p34_module_permissions_declared) : text.apply(R.string.p34_module_permissions_default);
     }
 
     static String join(List<String> parts) {

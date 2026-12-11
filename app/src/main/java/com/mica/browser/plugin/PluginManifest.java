@@ -1,5 +1,8 @@
 package com.mica.browser.plugin;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -106,6 +109,11 @@ public final class PluginManifest {
      * @match 直接按 glob 用；@include 若是正则则粗粒度转成 glob。
      */
     public static PluginManifest parseUserscript(String text, String fallbackName) {
+        return parseUserscript(text, fallbackName, I18n::s);
+    }
+
+    static PluginManifest parseUserscript(String text, String fallbackName,
+                                          java.util.function.IntFunction<String> strings) {
         PluginManifest m = new PluginManifest();
         m.userscript = true;
         m.js = "main.js";
@@ -158,11 +166,11 @@ public final class PluginManifest {
             }
         }
         if (m.name.isEmpty()) {
-            m.name = fallbackName == null || fallbackName.isEmpty() ? "油猴脚本" : fallbackName;
+            m.name = fallbackName == null || fallbackName.isEmpty() ? strings.apply(R.string.p34_module_userscript) : fallbackName;
         }
         if (m.matches.isEmpty()) m.matches.add("*://*/*");
         m.id = "us-" + Integer.toHexString(m.name.hashCode());
-        if (m.description.isEmpty()) m.description = "油猴脚本";
+        if (m.description.isEmpty()) m.description = strings.apply(R.string.p34_module_userscript);
         if (m.author.isEmpty()) m.author = "user";
         return m;
     }

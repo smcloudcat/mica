@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.content.Context;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -86,7 +89,7 @@ public final class ProxyBrain {
     /** 并发测速；内核在线走代理链路，否则退回 TCP。 */
     public static void testAll(final List<ProxyEntry> list, final SpeedCallback cb) {
         if (list == null || list.isEmpty()) {
-            if (cb != null) cb.onDone(0, 0, null, "没有可测速的节点");
+            if (cb != null) cb.onDone(0, 0, null, I18n.s(R.string.p34_network_no_test_nodes));
             return;
         }
         final List<ProxyEntry> targets = new ArrayList<>(list);
@@ -121,10 +124,10 @@ public final class ProxyBrain {
             final ProxyEntry fBest = best;
             String msg;
             if (okCount == 0) {
-                msg = "全部节点不可用";
+                msg = I18n.s(R.string.p34_network_all_unavailable);
             } else {
-                msg = "已测速 " + targets.size() + " 个，可用 " + okCount + " 个"
-                        + (best == null ? "" : "，最快 " + best.name + " · " + best.latencyMs + " ms");
+                msg = best == null ? I18n.s(R.string.p34_network_test_summary, targets.size(), okCount)
+                        : I18n.s(R.string.p34_network_test_best, targets.size(), okCount, best.name, best.latencyMs);
             }
             final String fm = msg;
             MAIN.post(() -> {
@@ -146,7 +149,7 @@ public final class ProxyBrain {
                 MAIN.post(() -> {
                     if (cb != null) {
                         cb.onDone(tested, ok, target, done
-                                ? "已测速 " + tested + " 个，切换到最快：" + target.name + " · " + target.latencyMs + " ms"
+                                ? I18n.s(R.string.p34_network_picked_fastest, tested, target.name, target.latencyMs)
                                 : msg);
                     }
                 });
@@ -279,7 +282,7 @@ public final class ProxyBrain {
             Listener l = listener;
             if (l != null && !switchedRecently) {
                 switchedRecently = true;
-                MAIN.post(() -> l.onAllDead("当前网络不可用或全部节点失效"));
+                MAIN.post(() -> l.onAllDead(I18n.s(R.string.p34_network_network_unavailable)));
             }
             return;
         }

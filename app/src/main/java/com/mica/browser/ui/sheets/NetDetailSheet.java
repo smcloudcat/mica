@@ -12,6 +12,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.devtools.NetProbe;
 import com.mica.browser.devtools.NetRecord;
 import com.mica.browser.ui.Sheet;
@@ -29,7 +31,7 @@ public final class NetDetailSheet {
     public static void show(MainActivity a, Theme t, NetRecord r) {
         if (r == null) return;
         Sheet s = new Sheet(a, t);
-        s.title("请求详情");
+        s.title(I18n.s(R.string.p34_net_title));
         s.subtitle(r.method + " · " + r.typeText());
 
         LinearLayout body = s.body();
@@ -38,14 +40,12 @@ public final class NetDetailSheet {
         // ---------------- 概览
         LinearLayout head = card(a, t);
         TextView overview = mono(a, t, 11.5f);
-        overview.setText("方法    " + r.method + "\n"
-                + "状态    " + r.statusText() + (r.respMessage != null ? " " + r.respMessage : "")
-                + (r.headOnly ? "（HEAD 探测）" : "") + "\n"
-                + "类型    " + r.typeText() + "\n"
-                + "耗时    " + r.durationText() + "\n"
-                + "大小    " + r.sizeText()
-                + (r.protocol != null && !r.protocol.isEmpty() ? "  ·  " + r.protocol : "") + "\n"
-                + "时间    " + r.timeText() + (r.mainFrame ? "  ·  主文档" : ""));
+        overview.setText(I18n.s(R.string.p34_net_overview,
+                r.method, r.statusText(), r.respMessage != null ? " " + r.respMessage : "",
+                r.headOnly ? I18n.s(R.string.p34_net_head_probe) : "", r.typeText(),
+                r.durationText(), r.sizeText(),
+                r.protocol != null && !r.protocol.isEmpty() ? "  ·  " + r.protocol : "",
+                r.timeText(), r.mainFrame ? I18n.s(R.string.p34_net_main_document) : ""));
         head.addView(overview);
 
         head.addView(label(a, t, "URL", 10));
@@ -54,28 +54,27 @@ public final class NetDetailSheet {
         url.setText(r.url);
         head.addView(url);
 
-        head.addView(label(a, t, "发起者", 10));
+        head.addView(label(a, t, I18n.s(R.string.p34_net_initiator), 10));
         TextView init = mono(a, t, 11f);
         init.setText(r.initiatorText());
         head.addView(init);
         body.addView(head);
 
         // ---------------- 请求标头
-        body.addView(Widgets.sectionTitle(a, t, "请求标头", "复制",
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_net_request_headers), I18n.s(R.string.p34_net_copy),
                 v -> copy(a, headersText(r.requestHeaders))));
         LinearLayout reqCard = card(a, t);
         TextView reqHeaders = mono(a, t, 10.5f);
-        reqHeaders.setText(r.requestHeaders.isEmpty() ? "（WebView 没有提供请求头）"
+        reqHeaders.setText(r.requestHeaders.isEmpty() ? I18n.s(R.string.p34_net_no_request_headers)
                 : headersText(r.requestHeaders));
         reqCard.addView(reqHeaders);
         body.addView(reqCard);
 
         // ---------------- 响应
-        body.addView(Widgets.sectionTitle(a, t, "响应标头", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_net_response_headers), null, null));
         LinearLayout respCard = card(a, t);
         TextView respNote = Ui.text(a,
-                "以下响应由本面板另发一次只读请求取得（GET + Range 或 HEAD），"
-                        + "不是 WebView 那次请求的原始响应，状态行可能不同。",
+                I18n.s(R.string.p34_net_response_note),
                 10.5f, t.textTertiary);
         respNote.setLineSpacing(Ui.dp(a, 2.5f), 1f);
         respNote.setPadding(0, 0, 0, Ui.dpi(a, 8));
@@ -84,7 +83,7 @@ public final class NetDetailSheet {
         respCard.addView(respHeaders);
         body.addView(respCard);
 
-        body.addView(Widgets.sectionTitle(a, t, "响应预览", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_net_response_preview), null, null));
         LinearLayout previewCard = card(a, t);
         TextView preview = mono(a, t, 10.5f);
         previewCard.addView(preview);
@@ -92,12 +91,12 @@ public final class NetDetailSheet {
 
         LinearLayout ops = Ui.row(a);
         ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 12), Ui.dpi(a, 16), 0);
-        ops.addView(pill(a, t, "复制 URL", 0xFFFFFFFF, t.accent, v -> copy(a, r.url)),
+        ops.addView(pill(a, t, I18n.s(R.string.p34_net_copy_url), 0xFFFFFFFF, t.accent, v -> copy(a, r.url)),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         gap.leftMargin = Ui.dpi(a, 8);
-        ops.addView(pill(a, t, "重新读取", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        ops.addView(pill(a, t, I18n.s(R.string.p34_net_reload), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             r.probed = false;
             r.probing = false;
             load(a, s, t, r, respHeaders, preview);
@@ -106,13 +105,13 @@ public final class NetDetailSheet {
 
         LinearLayout ops2 = Ui.row(a);
         ops2.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 10), Ui.dpi(a, 16), 0);
-        ops2.addView(pill(a, t, "复制响应头", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
+        ops2.addView(pill(a, t, I18n.s(R.string.p34_net_copy_response_headers), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
                 v -> copy(a, r.respHeaders == null ? "" : headersText(r.respHeaders))),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams gap2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         gap2.leftMargin = Ui.dpi(a, 8);
-        ops2.addView(pill(a, t, "复制响应体", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
+        ops2.addView(pill(a, t, I18n.s(R.string.p34_net_copy_response_body), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
                 v -> copy(a, r.preview == null ? "" : r.preview)), gap2);
         body.addView(ops2);
 
@@ -124,27 +123,26 @@ public final class NetDetailSheet {
     private static void load(MainActivity a, Sheet s, Theme t, NetRecord r,
                              TextView headers, TextView preview) {
         headers.setTextColor(t.textTertiary);
-        headers.setText("正在读取响应头…");
+        headers.setText(I18n.s(R.string.p34_net_loading_headers));
         preview.setTextColor(t.textTertiary);
-        preview.setText("正在读取响应体…");
+        preview.setText(I18n.s(R.string.p34_net_loading_body));
         NetProbe.load(a, r, rec -> {
             if (rec.probeError != null) {
                 headers.setTextColor(t.textTertiary);
                 headers.setText(rec.probeError);
                 preview.setTextColor(t.textTertiary);
-                preview.setText("没有取到响应内容。");
+                preview.setText(I18n.s(R.string.p34_net_no_response));
                 return;
             }
             headers.setTextColor(t.textSecondary);
             headers.setText(rec.respHeaders == null || rec.respHeaders.isEmpty()
-                    ? "（没有响应头）" : headersText(rec.respHeaders));
+                    ? I18n.s(R.string.p34_net_no_response_headers) : headersText(rec.respHeaders));
             if (rec.previewBinary) {
                 preview.setTextColor(t.textTertiary);
-                preview.setText("二进制内容（" + rec.respMime + "，" + rec.sizeText()
-                        + "），为节省流量不展示正文。");
+                preview.setText(I18n.s(R.string.p34_net_binary_content, rec.respMime, rec.sizeText()));
             } else if (rec.preview == null || rec.preview.isEmpty()) {
                 preview.setTextColor(t.textTertiary);
-                preview.setText("响应体为空。");
+                preview.setText(I18n.s(R.string.p34_net_empty_body));
             } else {
                 preview.setTextColor(t.textSecondary);
                 preview.setText(rec.preview);

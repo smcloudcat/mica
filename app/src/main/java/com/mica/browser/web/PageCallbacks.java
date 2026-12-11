@@ -1,5 +1,8 @@
 package com.mica.browser.web;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
@@ -120,7 +123,7 @@ public final class PageCallbacks implements BrowserHost {
     public void onPageError(BrowserTab tab, String url, int code, String desc) {
         if (tab == null) return;
         // 别让标签页卡片显示内核的默认标题「网页无法打开」
-        tab.title = "页面加载失败";
+        tab.title = I18n.s(R.string.p34_module_page_failed);
         if (tab != host.current()) return;
         host.showErrorPage(url, code, desc);
         host.chrome().setRefreshIcon(Icons.REFRESH);
@@ -166,8 +169,73 @@ public final class PageCallbacks implements BrowserHost {
 
     @Override
     public void onDownload(String url, String userAgent, String contentDisposition, String mime, long size) {
+        String guess = android.webkit.URLUtil.guessFileName(url, contentDisposition, mime);
+        if (tryExternal(url, userAgent, mime, guess)) return;
+        enqueueSystemDownload(url, userAgent, mime, guess);
+    }
+
+    /**
+     * 尝试把下载交给外部下载器（Felldl 等）。返回 {@code true} 表示已经接管，
+     * 调用方不要再派给系统下载器。
+     *
+     * <p>接管是增强而非替代：任何一步失败都要回落，所以这里只做「发起」，真正的
+     * 结果判断和回落都在后台线程里完成。</p>
+     */
+    private boolean tryExternal(String url, String userAgent, String mime, String fileName) {
+        if (!com.mica.browser.download.ExternalDownloader.shouldTakeOver(act, url)) return false;
+        if (!com.mica.browser.download.ExternalDownloader.claimDispatch(url,
+                android.os.SystemClock.elapsedRealtime())) return true; // 重复回调，静默吞掉
+
+        // Cookie 必须在主线程从 WebView 取，后台线程只拿成品字符串
+        String cookie = "";
         try {
-            String fileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mime);
+            String c = android.webkit.CookieManager.getInstance().getCookie(url);
+            if (c != null) cookie = c;
+        } catch (Throwable e) {
+            // 新增日志用英文：中文硬编码预算（I18nBurndownTest）卡得很紧
+            Logs.d("download", "cookie unavailable for download, dispatching without it", e);
+        }
+
+        com.mica.browser.download.ExternalDownloader.Request req =
+                new com.mica.browser.download.ExternalDownloader.Request(url);
+        req.userAgent = userAgent;
+        req.fileName = fileName;
+        req.cookie = cookie;
+        req.referer = url;
+
+        com.mica.browser.app.AppExecutors.io().execute(() -> {
+            String id;
+            try {
+                id = com.mica.browser.download.ExternalDownloader.submit(act, req);
+            } catch (Throwable t) {
+                Logs.d("download", "external downloader rejected, falling back to system: " + url, t);
+                com.mica.browser.download.ExternalDownloader.forgetDispatch(url);
+                com.mica.browser.app.AppExecutors.main(() -> {
+                    if (act.isDestroyed()) return;
+                    host.toast(I18n.s(R.string.extdl_fallback, brief(t)));
+                    enqueueSystemDownload(url, userAgent, mime, fileName);
+                });
+                return;
+            }
+            Logs.d("download", "handed off to external downloader: " + url + " id=" + id);
+            com.mica.browser.app.AppExecutors.main(() -> {
+                if (act.isDestroyed()) return;
+                host.toast(I18n.s(R.string.extdl_handed_off, fileName));
+            });
+        });
+        return true;
+    }
+
+    /** 外部下载器的失败原因可能很长，提示里只留一句。 */
+    private static String brief(Throwable t) {
+        String m = t == null ? null : t.getMessage();
+        if (m == null || m.trim().isEmpty()) return t == null ? "?" : t.getClass().getSimpleName();
+        String s = m.trim().replaceAll("\\s+", " ");
+        return s.length() > 80 ? s.substring(0, 80) : s;
+    }
+
+    private void enqueueSystemDownload(String url, String userAgent, String mime, String fileName) {
+        try {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
             req.setMimeType(mime);
             req.addRequestHeader("User-Agent", userAgent);
@@ -177,10 +245,10 @@ public final class PageCallbacks implements BrowserHost {
             DownloadManager dm = (DownloadManager) act.getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm == null) return;
             dm.enqueue(req);
-            host.toast("开始下载: " + fileName);
+            host.toast(I18n.s(R.string.p34_module_download_started, fileName));
         } catch (Exception e) {
             Logs.w("download", "系统下载器派发失败：" + url, e);
-            host.toast("下载失败: " + e.getMessage());
+            host.toast(I18n.s(R.string.p34_module_download_failed, e.getMessage()));
         }
     }
 
@@ -192,10 +260,10 @@ public final class PageCallbacks implements BrowserHost {
         fileCallback = cb;
         try {
             Intent intent = params.createIntent();
-            act.startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_FILE);
+            act.startActivityForResult(Intent.createChooser(intent, I18n.s(R.string.p34_module_choose_file)), REQ_FILE);
         } catch (ActivityNotFoundException e) {
             fileCallback = null;
-            host.toast("没有可用的文件选择器");
+            host.toast(I18n.s(R.string.p34_module_no_file_picker));
         }
     }
 
@@ -237,7 +305,7 @@ public final class PageCallbacks implements BrowserHost {
                 case LongPressMenu.ACT_COPY:
                     ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
                     if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("url", extra));
-                    host.toast("已复制");
+                    host.toast(I18n.s(R.string.p34_module_copied));
                     break;
                 case LongPressMenu.ACT_DOWNLOAD:
                     onDownload(extra, "", "", null, 0);

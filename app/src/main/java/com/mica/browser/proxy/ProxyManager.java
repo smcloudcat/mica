@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
@@ -42,7 +45,7 @@ public final class ProxyManager {
 
     public static void apply(Context ctx, ProxyEntry entry, Callback cb) {
         if (!supported()) {
-            cb.onDone(false, "当前 WebView 内核不支持应用级代理（需 Android 10+ / WebView 78+）");
+            cb.onDone(false, I18n.s(R.string.p34_network_unsupported_webview));
             return;
         }
         if (entry == null) {
@@ -50,7 +53,7 @@ public final class ProxyManager {
             return;
         }
         if (!entry.directlyUsable()) {
-            cb.onDone(false, entry.displayType() + " 节点需要专属协议内核，暂无法直接接管 WebView 流量");
+            cb.onDone(false, I18n.s(R.string.p34_network_requires_core, entry.displayType()));
             return;
         }
         ProxyConfig config = new ProxyConfig.Builder()
@@ -66,7 +69,7 @@ public final class ProxyManager {
             MihomoCore.stop();
             ProxyBrain.stopWatchdog();
             ProxyStore.setSelected(ctx, entry.id());
-            cb.onDone(true, "已启用 " + entry.displayType() + " 代理 " + entry.server + ":" + entry.port);
+            cb.onDone(true, I18n.s(R.string.p34_network_proxy_enabled, entry.displayType(), entry.server, entry.port));
         }));
     }
 
@@ -81,7 +84,7 @@ public final class ProxyManager {
      */
     public static void applyLocalActive(Context ctx, int port, ProxyEntry activeEntry, String persistId, Callback cb) {
         if (!supported()) {
-            cb.onDone(false, "当前 WebView 内核不支持应用级代理（需 Android 10+ / WebView 78+）");
+            cb.onDone(false, I18n.s(R.string.p34_network_unsupported_webview));
             return;
         }
         ProxyConfig config = new ProxyConfig.Builder()
@@ -97,14 +100,14 @@ public final class ProxyManager {
             ProxyStore.setSelected(ctx, persistId == null ? "" : persistId);
             if (Prefs.failover(ctx)) ProxyBrain.startWatchdog();
             else ProxyBrain.stopWatchdog();
-            cb.onDone(true, "已通过内置内核启用 " + (activeEntry == null ? "代理" : activeEntry.displayType())
-                    + (activeEntry == null ? "" : " · " + activeEntry.name));
+            cb.onDone(true, activeEntry == null ? I18n.s(R.string.p34_network_core_proxy_enabled)
+                    : I18n.s(R.string.p34_network_core_node_enabled, activeEntry.displayType(), activeEntry.name));
         }));
     }
 
     public static void clear(Context ctx, Callback cb) {
         if (!supported()) {
-            cb.onDone(false, "当前环境不支持应用级代理");
+            cb.onDone(false, I18n.s(R.string.p34_network_unsupported_proxy));
             return;
         }
         ProxyConfig config = new ProxyConfig.Builder().build();
@@ -115,14 +118,14 @@ public final class ProxyManager {
             MihomoCore.stop();
             ProxyBrain.stopWatchdog();
             ProxyStore.setSelected(ctx, "");
-            cb.onDone(true, "已关闭代理，流量直连");
+            cb.onDone(true, I18n.s(R.string.p34_network_proxy_off));
         }));
     }
 
     /** TCP 连接测试（适用于任意节点，判断服务器端口是否可达）。 */
     public static void testLatency(ProxyEntry e, LatencyCallback cb) {
         if (e == null || e.server == null || e.server.isEmpty() || e.port <= 0) {
-            MAIN.post(() -> cb.onResult(e, -1, "地址无效"));
+            MAIN.post(() -> cb.onResult(e, -1, I18n.s(R.string.p34_network_invalid_address)));
             return;
         }
         e.testing = true;

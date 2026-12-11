@@ -1,5 +1,8 @@
 package com.mica.browser.net;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -55,7 +58,7 @@ public final class Http {
     /** 用户主动取消。 */
     public static final class Cancelled extends Exception {
         public Cancelled() {
-            super("已取消");
+            super(I18n.s(R.string.p34_module_cancelled));
         }
     }
 
@@ -96,11 +99,11 @@ public final class Http {
                 }
             }
             if (total > 0 && done != total) {
-                throw new IllegalStateException("下载不完整：" + done + "/" + total);
+                throw new IllegalStateException(I18n.s(R.string.p34_module_incomplete_download, done, total));
             }
-            if (done <= 0) throw new IllegalStateException("下载内容为空");
+            if (done <= 0) throw new IllegalStateException(I18n.s(R.string.p34_module_empty_download));
             if (dst.exists() && !dst.delete()) dst = new java.io.File(dst.getAbsolutePath() + "1");
-            if (!tmp.renameTo(dst)) throw new IllegalStateException("无法保存安装包");
+            if (!tmp.renameTo(dst)) throw new IllegalStateException(I18n.s(R.string.p34_module_save_apk_failed));
             return done;
         } catch (Throwable t) {
             if (tmp.exists()) tmp.delete();

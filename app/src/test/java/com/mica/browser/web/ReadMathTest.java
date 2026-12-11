@@ -13,6 +13,10 @@ import org.junit.Test;
  */
 public class ReadMathTest {
 
+    private static String wordLabel(int cjk, int latin) {
+        return ReadMath.wordLabel(cjk, latin, false, com.mica.browser.i18n.TestStrings.ZH);
+    }
+
     // ---------------------------------------------------------------- 字数
 
     @Test
@@ -91,19 +95,28 @@ public class ReadMathTest {
 
     @Test
     public void 字数标签_未过万() {
-        assertEquals("9999字 · 约 25 分钟", ReadMath.wordLabel(9999, 0));
-        assertEquals("3200字 · 约 8 分钟", ReadMath.wordLabel(3200, 0));
+        assertEquals("9999字 · 约 25 分钟", wordLabel(9999, 0));
+        assertEquals("3200字 · 约 8 分钟", wordLabel(3200, 0));
     }
 
     @Test
     public void 字数标签_过万用万为单位() {
-        assertEquals("1 万字 · 约 25 分钟", ReadMath.wordLabel(10000, 0));
-        assertEquals("1.2 万字 · 约 30 分钟", ReadMath.wordLabel(12000, 0));
+        assertEquals("1 万字 · 约 25 分钟", wordLabel(10000, 0));
+        assertEquals("1.2 万字 · 约 30 分钟", wordLabel(12000, 0));
     }
 
     @Test
     public void 字数标签_空内容不显示() {
-        assertEquals("", ReadMath.wordLabel(0, 0));
+        assertEquals("", wordLabel(0, 0));
+    }
+
+    @Test
+    public void english_reading_label_keeps_word_count_and_duration() {
+        assertEquals("3200 words · about 8 min",
+                ReadMath.wordLabel(3200, 0, true, com.mica.browser.i18n.TestStrings.EN));
+        assertEquals("12000 words · about 30 min",
+                ReadMath.wordLabel(12000, 0, true, com.mica.browser.i18n.TestStrings.EN));
+        assertEquals("", ReadMath.wordLabel(0, 0, true, com.mica.browser.i18n.TestStrings.EN));
     }
 
     // ---------------------------------------------------------------- 字号

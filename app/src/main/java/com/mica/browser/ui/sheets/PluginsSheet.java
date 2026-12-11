@@ -9,6 +9,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.plugin.Plugin;
 import com.mica.browser.plugin.PluginEngine;
@@ -29,9 +31,9 @@ public final class PluginsSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("插件");
+        s.title(I18n.s(R.string.p34_plugins_title));
         s.maxHeightRatio(0.9f);
-        s.subtitle("插件包（manifest.json + JS/CSS）和油猴脚本（.user.js）都会随页面自动注入，效果类似电脑浏览器的扩展");
+        s.subtitle(I18n.s(R.string.p34_plugins_subtitle));
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 22));
@@ -58,41 +60,40 @@ public final class PluginsSheet {
         ilp.rightMargin = Ui.dpi(a, 12);
         head.addView(ic, ilp);
         LinearLayout col = Ui.column(a);
-        col.addView(Ui.boldText(a, "已安装 " + plugins.size() + " 个插件", 16f, 0xFFFFFFFF));
+        col.addView(Ui.boldText(a, I18n.s(R.string.p34_plugins_count, plugins.size()), 16f, 0xFFFFFFFF));
         String sub = pageUrl.isEmpty()
-                ? "打开网页后插件会自动生效"
-                : ("当前页面命中 " + hit + " 个 · " + shortUrl(pageUrl));
+                ? I18n.s(R.string.p34_plugins_auto_apply)
+                : I18n.s(R.string.p34_plugins_page_matches, hit, shortUrl(pageUrl));
         col.addView(Ui.ellipsize(Ui.text(a, sub, 11.5f, 0xCCFFFFFF)));
         head.addView(col, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         status.addView(head);
 
         LinearLayout actions = Ui.row(a);
         actions.setPadding(0, Ui.dpi(a, 14), 0, 0);
-        actions.addView(pill(a, t, "＋ 安装插件 / 油猴脚本", 0xFFFFFFFF, t.accent, v -> {
+        actions.addView(pill(a, t, I18n.s(R.string.p34_plugins_install), 0xFFFFFFFF, t.accent, v -> {
             s.dismiss();
             a.postDelayed(a::installPluginPackage, 160);
         }));
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gap.leftMargin = Ui.dpi(a, 10);
-        actions.addView(pill(a, t, "重载当前页", 0x33FFFFFF, 0xFFFFFFFF, v -> {
+        actions.addView(pill(a, t, I18n.s(R.string.p34_plugins_reload), 0x33FFFFFF, 0xFFFFFFFF, v -> {
             s.dismiss();
             a.postDelayed(() -> {
                 a.reload();
-                a.toast("已重新加载，插件将重新注入");
+                a.toast(I18n.s(R.string.p34_plugins_reloaded));
             }, 160);
         }), gap);
         status.addView(actions);
         body.addView(status);
 
         // 列表
-        body.addView(Widgets.sectionTitle(a, t, "已安装", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_plugins_installed), null, null));
         if (plugins.isEmpty()) {
             LinearLayout empty = Widgets.card(a, t);
             margin(empty, 16, 0, 16, 0);
             empty.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 16), Ui.dpi(a, 18), Ui.dpi(a, 16));
-            empty.addView(Ui.text(a, "还没有插件。点上面的「安装插件 / 油猴脚本」选一个 .zip"
-                    + "（manifest.json + main.js），或者直接选 .user.js 油猴脚本。", 12.5f, t.textSecondary));
+            empty.addView(Ui.text(a, I18n.s(R.string.p34_plugins_empty), 12.5f, t.textSecondary));
             body.addView(empty);
         } else {
             LinearLayout card = Widgets.card(a, t);
@@ -106,14 +107,14 @@ public final class PluginsSheet {
         }
 
         // 写法说明
-        body.addView(Widgets.sectionTitle(a, t, "插件怎么写", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_plugins_authoring), null, null));
         LinearLayout doc = Widgets.card(a, t);
         margin(doc, 16, 0, 16, 0);
         doc.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 14), Ui.dpi(a, 18), Ui.dpi(a, 14));
         String code = "manifest.json\n"
                 + "{\n"
                 + "  \"id\": \"my-plugin\",\n"
-                + "  \"name\": \"我的插件\",\n"
+                + "  \"name\": \"" + I18n.s(R.string.sx_plugins_example_name) + "\",\n"
                 + "  \"version\": \"1.0\",\n"
                 + "  \"matches\": [\"*://*/*\"],\n"
                 + "  \"run_at\": \"end\",\n"
@@ -126,12 +127,7 @@ public final class PluginsSheet {
         tv.setLineSpacing(Ui.dp(a, 2.5f), 1f);
         tv.setTextIsSelectable(true);
         doc.addView(tv);
-        TextView tip = Ui.text(a, "脚本里可以调用 Mica：\n"
-                + "Mica.log(level, msg) · Mica.toast(msg) · Mica.url() · Mica.title()\n"
-                + "Mica.store(key, value) / Mica.load(key) 存插件自己的配置\n\n"
-                + "permissions 可选 store / toast / log。没写时只给 log + toast；"
-                + "store 存的是按插件隔离的本机配置，必须声明才会生效。"
-                + "插件之间读不到彼此的数据，网页脚本也调不了这些接口。",
+        TextView tip = Ui.text(a, I18n.s(R.string.p34_plugins_api_help),
                 11f, t.textTertiary);
         tip.setPadding(0, Ui.dpi(a, 10), 0, 0);
         tip.setLineSpacing(Ui.dp(a, 3), 1f);
@@ -145,7 +141,7 @@ public final class PluginsSheet {
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
                 .checked(p.enabled)
-                .label((p.enabled ? "停用 " : "启用 ") + p.manifest.name);
+                .label(I18n.s(p.enabled ? R.string.p34_plugins_disable_named : R.string.p34_plugins_enable_named, p.displayName()));
 
         // 不用 Widgets.row：它的副标题是单行省略，权限那一行会被截掉，
         // 而「这个插件能干什么」正是这个面板最该说清楚的东西
@@ -163,20 +159,20 @@ public final class PluginsSheet {
         row.addView(iconWrap, ilp);
 
         LinearLayout col = Ui.column(a);
-        col.addView(Ui.ellipsize(Ui.text(a, p.manifest.name, 15f, t.textPrimary)));
+        col.addView(Ui.ellipsize(Ui.text(a, p.displayName(), 15f, t.textPrimary)));
         TextView meta = Ui.ellipsize(Ui.text(a, p.subtitle(), 11.5f, t.textTertiary));
         meta.setPadding(0, Ui.dpi(a, 2), 0, 0);
         col.addView(meta);
 
-        TextView perm = Ui.text(a, "权限：" + p.permissionSummary()
-                + (p.manifest.permissionsDeclared() ? "" : "（清单未声明）"),
+        TextView perm = Ui.text(a, I18n.s(p.manifest.permissionsDeclared() ? R.string.p34_plugins_permissions
+                        : R.string.p34_plugins_permissions_undeclared, p.permissionSummary()),
                 11.5f, t.textSecondary);
         perm.setPadding(0, Ui.dpi(a, 3), 0, 0);
         perm.setLineSpacing(Ui.dp(a, 1.5f), 1f);
         col.addView(perm);
 
-        if (p.manifest.description != null && !p.manifest.description.isEmpty()) {
-            TextView desc = Ui.text(a, p.manifest.description, 11.5f, t.textTertiary);
+        if (p.displayDescription() != null && !p.displayDescription().isEmpty()) {
+            TextView desc = Ui.text(a, p.displayDescription(), 11.5f, t.textTertiary);
             desc.setPadding(0, Ui.dpi(a, 4), 0, 0);
             desc.setMaxLines(2);
             desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -193,7 +189,7 @@ public final class PluginsSheet {
             p.enabled = next;
             PluginStore.setEnabled(a, p.id(), next);
             PluginEngine.clearCache();
-            a.toast(next ? "已启用 " + p.manifest.name : "已停用 " + p.manifest.name);
+            a.toast(I18n.s(next ? R.string.p34_plugins_enabled_named : R.string.p34_plugins_disabled_named, p.displayName()));
             if (next) a.reload();
         });
         row.setOnLongClickListener(v -> {
@@ -206,13 +202,12 @@ public final class PluginsSheet {
     }
 
     private static void confirmDelete(MainActivity a, Theme t, Sheet old, Plugin p) {
-        String msg = p.builtin()
-                ? "「" + p.manifest.name + "」是内置插件，不能删除。要停用它吗？"
-                : "删除「" + p.manifest.name + "」？插件目录会一起删掉。";
+        String msg = I18n.s(p.builtin() ? R.string.p34_plugins_confirm_disable_builtin
+                : R.string.p34_plugins_confirm_delete, p.displayName());
         old.dismiss();
         a.postDelayed(() -> {
             Sheet c = new Sheet(a, t);
-            c.title(p.builtin() ? "停用插件" : "删除插件");
+            c.title(p.builtin() ? I18n.s(R.string.p34_plugins_disable_title) : I18n.s(R.string.p34_plugins_delete_title));
             LinearLayout body = c.body();
             body.setPadding(Ui.dpi(a, 22), Ui.dpi(a, 4), Ui.dpi(a, 22), Ui.dpi(a, 10));
             TextView tv = Ui.text(a, msg, 13.5f, t.textSecondary);
@@ -221,13 +216,13 @@ public final class PluginsSheet {
 
             LinearLayout actions = Ui.row(a);
             actions.setPadding(0, Ui.dpi(a, 18), 0, Ui.dpi(a, 8));
-            TextView cancel = pill(a, t, "取消", t.dark ? 0x1AFFFFFF : 0x0F000000,
+            TextView cancel = pill(a, t, I18n.s(R.string.p34_plugins_cancel), t.dark ? 0x1AFFFFFF : 0x0F000000,
                     t.textPrimary, v -> c.dismiss());
             cancel.setGravity(Gravity.CENTER);
             actions.addView(cancel, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-            TextView ok = pill(a, t, p.builtin() ? "停用" : "删除", 0xFFFF5B5B, 0xFFFFFFFF, v -> {
+            TextView ok = pill(a, t, p.builtin() ? I18n.s(R.string.p34_plugins_disable) : I18n.s(R.string.p34_plugins_delete), 0xFFFF5B5B, 0xFFFFFFFF, v -> {
                 PluginStore.Result r = PluginStore.delete(a, p);
                 a.toast(r.message);
                 c.dismiss();

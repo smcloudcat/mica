@@ -55,6 +55,9 @@ public class HomeView extends FrameLayout {
     private final AuroraView aurora;
     private final LinearLayout content;
     private final TextView statusLine;
+    private TextView taglineView;
+    private TextView hintView;
+    private TextView tipView;
     private LinearLayout grid;
     private Listener listener;
     private int gridCols;
@@ -112,6 +115,7 @@ public class HomeView extends FrameLayout {
         TextView tag = Ui.text(a, I18n.s(R.string.home_tagline), 11.5f, t.textTertiary);
         tag.setLetterSpacing(0.18f);
         tag.setPadding(0, Ui.dpi(a, 1), 0, 0);
+        taglineView = tag;
         nameCol.addView(tag);
         logoRow.addView(nameCol);
         content.addView(logoRow);
@@ -141,6 +145,7 @@ public class HomeView extends FrameLayout {
         srow.addView(si, new LinearLayout.LayoutParams(Ui.dpi(a, 24), Ui.dpi(a, 24)));
         TextView hint = Ui.text(a, I18n.s(R.string.home_search_hint), 15f, t.textTertiary);
         hint.setPadding(Ui.dpi(a, 11), 0, 0, 0);
+        hintView = hint;
         srow.addView(hint, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         IconView si2 = new IconView(a, Icons.BOLT, t.accent);
         A11y.decorative(si2);
@@ -164,7 +169,21 @@ public class HomeView extends FrameLayout {
 
         TextView tip = Ui.text(a, I18n.s(R.string.home_tip), 11.5f, t.textTertiary);
         tip.setGravity(Gravity.CENTER);
+        tipView = tip;
         content.addView(tip);
+    }
+
+    /**
+     * 按当前语言重绑文案。
+     *
+     * <p>文案是构造时一次性写进 TextView 的；个别 ROM 在进程启动后才把正确的
+     * locale 下发到 Resources（先给 en，几秒后纠正成 zh），若只在构造时取词，
+     * 首页会一直停在启动瞬间的语言。由宿主在配置变化 / 启动后复查时调用。</p>
+     */
+    public void refreshTexts() {
+        if (taglineView != null) taglineView.setText(I18n.s(R.string.home_tagline));
+        if (hintView != null) hintView.setText(I18n.s(R.string.home_search_hint));
+        if (tipView != null) tipView.setText(I18n.s(R.string.home_tip));
     }
 
     private void buildGrid(int cols) {

@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import android.util.Log;
 
@@ -113,7 +116,7 @@ public final class CoreApi {
 
     private static String request(String path, String method, String body, int timeout) throws Exception {
         int port = apiPort();
-        if (port <= 0) throw new IllegalStateException("内核未运行");
+        if (port <= 0) throw new IllegalStateException(I18n.s(R.string.p34_network_core_off));
         byte[] data = body == null ? null : body.getBytes("UTF-8");
         StringBuilder req = new StringBuilder();
         req.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");

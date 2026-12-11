@@ -1,5 +1,8 @@
 package com.mica.browser.net;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.app.Activity;
 
 import com.mica.browser.proxy.MihomoCore;
@@ -41,13 +44,13 @@ public final class ProxyCoordinator {
             @Override
             public void onAutoSwitch(String from, String to, int ms) {
                 host.onProxyChanged();
-                host.toast("「" + from + "」断流，已自动切换到 " + to
+                host.toast(I18n.s(R.string.p34_module_auto_switched, from, to)
                         + (ms > 0 ? " · " + ms + " ms" : ""));
             }
 
             @Override
             public void onAllDead(String reason) {
-                host.toast("所有节点都不可用：" + reason);
+                host.toast(I18n.s(R.string.p34_module_all_nodes_dead, reason));
             }
         });
         ProxyBrain.attach(activity);
@@ -58,7 +61,7 @@ public final class ProxyCoordinator {
         MihomoCore.setWatcher(new MihomoCore.Watcher() {
             @Override
             public void onRestarting(int attempt, long delayMs) {
-                host.toast("内核异常退出，正在第 " + attempt + " 次重试…");
+                host.toast(I18n.s(R.string.p34_module_core_retry, attempt));
             }
 
             @Override
@@ -67,7 +70,7 @@ public final class ProxyCoordinator {
                 if (e == null) return;
                 ProxyManager.applyLocal(activity, newPort, e, (ok, msg) -> {
                     host.onProxyChanged();
-                    host.toast(ok ? "内核已自动恢复 · " + e.name : ("恢复失败：" + msg));
+                    host.toast(ok ? I18n.s(R.string.p34_module_core_recovered, e.name) : I18n.s(R.string.p34_module_recovery_failed, msg));
                 });
             }
 
@@ -75,7 +78,7 @@ public final class ProxyCoordinator {
             public void onDead(String reason) {
                 ProxyManager.clear(activity, (ok, msg) -> {
                     host.onProxyChanged();
-                    host.toast("代理已回退直连：" + reason);
+                    host.toast(I18n.s(R.string.p34_module_proxy_direct_fallback, reason));
                 });
             }
         });

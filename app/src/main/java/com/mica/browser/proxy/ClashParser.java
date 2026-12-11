@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.util.Base64;
 
 import java.util.ArrayList;
@@ -26,9 +29,14 @@ public final class ClashParser {
     private ClashParser() {}
 
     public static Result parse(String text, String subName) {
+        return parse(text, subName, I18n::s);
+    }
+
+    static Result parse(String text, String subName,
+                        java.util.function.IntFunction<String> strings) {
         Result r = new Result();
         if (text == null) {
-            r.error = "内容为空";
+            r.error = strings.apply(R.string.p34_network_empty_content);
             return r;
         }
         String body = text.trim();
@@ -37,7 +45,7 @@ public final class ClashParser {
             if (decoded != null && decoded.contains(":")) body = decoded;
         }
         if (body.startsWith("{")) {
-            parseJsonStyle(body, r, subName);
+            parseJsonStyle(body, r, subName, strings);
             return r;
         }
         r.source = body;
@@ -105,7 +113,7 @@ public final class ClashParser {
         }
         r.entries.clear();
         r.entries.addAll(valid);
-        if (r.entries.isEmpty() && r.error.isEmpty()) r.error = "未解析到代理节点";
+        if (r.entries.isEmpty() && r.error.isEmpty()) r.error = strings.apply(R.string.p34_network_no_proxy_nodes);
         return r;
     }
 
@@ -172,9 +180,10 @@ public final class ClashParser {
         return out;
     }
 
-    private static void parseJsonStyle(String body, Result r, String subName) {
+    private static void parseJsonStyle(String body, Result r, String subName,
+                                       java.util.function.IntFunction<String> strings) {
         // 极简 JSON 兜底：只抓 "name"/"server"/"port"/"type"
-        r.error = "JSON 格式订阅暂不支持，请使用 Clash YAML 订阅";
+        r.error = strings.apply(R.string.p34_network_json_unsupported);
     }
 
     private static int indentOf(String line) {

@@ -1,5 +1,8 @@
 package com.mica.browser.plugin;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import java.io.File;
 
 /** 一个已安装的插件（磁盘上是 filesDir/plugins/&lt;id&gt;/）。 */
@@ -39,9 +42,38 @@ public final class Plugin {
      * 从网上下载的包和脚本则是第三方代码。</p>
      */
     public String sourceLabel() {
-        if (builtin()) return "内置";
-        if (manifest.userscript) return "油猴脚本";
-        return "导入的插件包";
+        if (builtin()) return I18n.s(R.string.p34_module_builtin);
+        if (manifest.userscript) return I18n.s(R.string.p34_module_userscript);
+        return I18n.s(R.string.p34_module_imported_plugin);
+    }
+
+    /** 只翻译随应用发布的元数据；第三方插件保留作者原文，切语言时即时取资源。 */
+    public String displayName() {
+        if (builtin()) {
+            switch (id()) {
+                case "builtin-copy-unlock": return I18n.s(R.string.p34_module_copy_unlock_name);
+                case "builtin-no-autoplay": return I18n.s(R.string.p34_module_no_autoplay_name);
+                case "builtin-video-speed": return I18n.s(R.string.p34_module_video_speed_name);
+            }
+        }
+        return manifest.name;
+    }
+
+    public String displayDescription() {
+        if (builtin()) {
+            switch (id()) {
+                case "builtin-copy-unlock": return I18n.s(R.string.p34_module_copy_unlock_desc);
+                case "builtin-no-autoplay": return I18n.s(R.string.p34_module_no_autoplay_desc);
+                case "builtin-video-speed": return I18n.s(R.string.p34_module_video_speed_desc);
+            }
+        }
+        return manifest.description;
+    }
+
+    public String displayAuthor() {
+        if (builtin() && ("builtin-copy-unlock".equals(id()) || "builtin-no-autoplay".equals(id())
+                || "builtin-video-speed".equals(id()))) return I18n.s(R.string.p34_module_builtin_author);
+        return manifest.author;
     }
 
     /** 列表里用的权限摘要。 */
@@ -51,10 +83,11 @@ public final class Plugin {
 
     public String subtitle() {
         StringBuilder sb = new StringBuilder("v").append(manifest.version);
-        if (manifest.author != null && !manifest.author.isEmpty()) {
-            sb.append(" · ").append(manifest.author);
+        String author = displayAuthor();
+        if (author != null && !author.isEmpty()) {
+            sb.append(" · ").append(author);
         }
-        if (builtin()) sb.append(" · 内置");
+        if (builtin()) sb.append(" · ").append(I18n.s(R.string.p34_module_builtin));
         return sb.toString();
     }
 }

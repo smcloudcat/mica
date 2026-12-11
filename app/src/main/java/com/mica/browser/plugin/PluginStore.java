@@ -1,5 +1,8 @@
 package com.mica.browser.plugin;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.content.res.AssetManager;
@@ -99,7 +102,7 @@ public final class PluginStore {
             Result r = new Result();
             r.ok = true;
             r.id = id;
-            r.message = "已安装：" + name;
+            r.message = I18n.s(R.string.p34_module_installed, name);
             return r;
         }
 
@@ -114,7 +117,7 @@ public final class PluginStore {
     public static Result installZip(Context c, InputStream in) {
         File tmp = new File(c.getCacheDir(), "plugin_tmp_" + System.currentTimeMillis());
         try {
-            if (!tmp.mkdirs()) return Result.fail("无法创建临时目录");
+            if (!tmp.mkdirs()) return Result.fail(I18n.s(R.string.p34_module_temp_dir_failed));
             unzip(in, tmp);
             File mf = new File(tmp, "manifest.json");
             if (!mf.exists()) {
@@ -130,12 +133,12 @@ public final class PluginStore {
                     }
                 }
             }
-            if (!mf.exists()) return Result.fail("包里没有 manifest.json");
+            if (!mf.exists()) return Result.fail(I18n.s(R.string.p34_module_manifest_missing));
             PluginManifest m = PluginManifest.parse(readText(mf));
             if (m.id.isEmpty()) m.id = "plugin-" + System.currentTimeMillis();
             if (m.name.isEmpty()) m.name = m.id;
-            if (m.js.isEmpty() && m.css.isEmpty()) return Result.fail("清单里 js / css 都是空的");
-            if (!safeId(m.id)) return Result.fail("插件 id 只能包含字母、数字、- 和 _");
+            if (m.js.isEmpty() && m.css.isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_manifest));
+            if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_invalid_plugin_id));
 
             File dest = new File(root(c), m.id);
             if (dest.exists()) deleteDir(dest);
@@ -147,7 +150,7 @@ public final class PluginStore {
             PluginEngine.clearCache();
             return Result.ok(m.id, m.name);
         } catch (Throwable t) {
-            return Result.fail("安装失败：" + t);
+            return Result.fail(I18n.s(R.string.p34_module_install_failed, t));
         } finally {
             try {
                 in.close();
@@ -162,30 +165,30 @@ public final class PluginStore {
     /** 直接安装油猴脚本（.user.js）。 */
     public static Result installUserscript(Context c, String fileName, String text) {
         try {
-            if (text == null || text.trim().isEmpty()) return Result.fail("脚本内容是空的");
-            if (!text.contains("==UserScript==")) return Result.fail("不是有效的油猴脚本（缺少元数据块）");
+            if (text == null || text.trim().isEmpty()) return Result.fail(I18n.s(R.string.p34_module_empty_script));
+            if (!text.contains("==UserScript==")) return Result.fail(I18n.s(R.string.p34_module_invalid_userscript));
             PluginManifest m = PluginManifest.parseUserscript(text, fileName);
-            if (!safeId(m.id)) return Result.fail("脚本名无法生成合法 id");
+            if (!safeId(m.id)) return Result.fail(I18n.s(R.string.p34_module_script_id_failed));
             File dest = new File(root(c), m.id);
             if (dest.exists()) deleteDir(dest);
-            if (!dest.mkdirs()) return Result.fail("无法创建插件目录");
+            if (!dest.mkdirs()) return Result.fail(I18n.s(R.string.p34_module_plugin_dir_failed));
             writeText(new File(dest, "manifest.json"), m.toJson());
             writeText(new File(dest, "main.js"), text);
             setEnabled(c, m.id, true);
             PluginEngine.clearCache();
-            return Result.ok(m.id, m.name + "（油猴脚本）");
+            return Result.ok(m.id, I18n.s(R.string.p34_module_userscript_name, m.name));
         } catch (Throwable t) {
-            return Result.fail("安装脚本失败：" + t);
+            return Result.fail(I18n.s(R.string.p34_module_script_install_failed, t));
         }
     }
 
     public static Result delete(Context c, Plugin p) {
-        if (p == null) return Result.fail("插件不存在");
+        if (p == null) return Result.fail(I18n.s(R.string.p34_module_plugin_missing));
         if (p.builtin()) {
             // 内置插件删了下次启动还会回来，直接提示停用
             setEnabled(c, p.id(), false);
             PluginEngine.clearCache();
-            return Result.fail("内置插件不能删除，已为你停用");
+            return Result.fail(I18n.s(R.string.p34_module_builtin_disabled));
         }
         boolean ok = deleteDir(p.dir);
         if (ok) {
@@ -193,7 +196,7 @@ public final class PluginStore {
             Prefs.remove(c, key(p.id()));
         }
         PluginEngine.clearCache();
-        return ok ? Result.ok(p.id(), p.manifest.name) : Result.fail("删除失败");
+        return ok ? Result.ok(p.id(), p.displayName()) : Result.fail(I18n.s(R.string.p34_module_delete_failed));
     }
 
     // ---------------------------------------------------------------- 内置插件

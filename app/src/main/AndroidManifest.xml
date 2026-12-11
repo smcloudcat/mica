@@ -53,6 +53,19 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".vpn.TunVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-initiated device VPN forwarding TCP and UDP through a local SOCKS proxy; the app UID is excluded to prevent routing loops." />
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
         <!-- 安装完整版 APK 时把 cache/full 下的文件以 content:// 交给系统安装器 -->
         <provider
             android:name="androidx.core.content.FileProvider"

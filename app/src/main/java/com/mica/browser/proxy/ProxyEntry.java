@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import org.json.JSONObject;
 
@@ -34,7 +37,7 @@ public class ProxyEntry {
     public String displayType() {
         String t = type == null ? "" : type.toLowerCase();
         switch (t) {
-            case "auto": return "自动选择";
+            case "auto": return I18n.s(R.string.p34_network_auto_select);
             case "ss": return "Shadowsocks";
             case "ssr": return "ShadowsocksR";
             case "vmess": return "VMess";
@@ -47,7 +50,7 @@ public class ProxyEntry {
             case "http": return "HTTP";
             case "https": return "HTTPS";
             case "wireguard": return "WireGuard";
-            default: return type == null || type.isEmpty() ? "未知" : type;
+            default: return type == null || type.isEmpty() ? I18n.s(R.string.p34_network_unknown) : type;
         }
     }
 

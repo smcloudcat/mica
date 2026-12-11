@@ -121,6 +121,48 @@ public class I18nStringsTest {
         assertEquals(keys(EN), new ArrayList<>(read(EN).keySet()));
     }
 
+    @Test
+    public void 证书多行文案必须使用安卓换行转义() throws Exception {
+        String[] names = { "cert_read_fail", "cert_conn_block", "cert_plain",
+                "cert_mixed_blocked", "cert_mixed_clean" };
+        for (File file : new File[] { ZH, EN }) {
+            Map<String, String> values = read(file);
+            for (String name : names) {
+                String value = values.get(name);
+                assertTrue(file + ": " + name + " 缺少显式换行", value != null
+                        && value.contains("\\n"));
+                assertFalse(file + ": " + name + " 原始换行会被 Android 折叠",
+                        value.contains("\n"));
+            }
+        }
+    }
+
+    @Test
+    public void 历史计数必须提供中英复数且占位符一致() throws Exception {
+        for (File file : new File[] { ZH, EN }) {
+            NodeList all = parse(file).getElementsByTagName("plurals");
+            boolean found = false;
+            for (int i = 0; i < all.getLength(); i++) {
+                Node plural = all.item(i);
+                if (!"settings_history_count".equals(
+                        plural.getAttributes().getNamedItem("name").getNodeValue())) continue;
+                found = true;
+                Set<String> quantities = new LinkedHashSet<>();
+                NodeList items = plural.getChildNodes();
+                for (int j = 0; j < items.getLength(); j++) {
+                    Node item = items.item(j);
+                    if (!"item".equals(item.getNodeName())) continue;
+                    quantities.add(item.getAttributes().getNamedItem("quantity").getNodeValue());
+                    assertEquals(java.util.Collections.singletonList("%1$d"),
+                            placeholders(item.getTextContent()));
+                }
+                assertTrue(quantities.contains("other"));
+                if (file.equals(EN)) assertTrue(quantities.contains("one"));
+            }
+            assertTrue("缺少历史计数复数资源：" + file, found);
+        }
+    }
+
     // ---------------------------------------------------------------- 读取
 
     private static List<String> keys(File f) throws Exception {
@@ -157,7 +199,7 @@ public class I18nStringsTest {
     private static List<String> placeholders(String s) {
         List<String> out = new ArrayList<>();
         Matcher m = PLACEHOLDER.matcher(s);
-        while (m.find()) out.add(m.group(1) == null ? "%" + m.group(0).charAt(1) : m.group(1));
+        while (m.find()) out.add(m.group(0));
         return out;
     }
 

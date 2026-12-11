@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
@@ -120,6 +123,8 @@ public final class MihomoCore {
         return restarts;
     }
 
+    public static int sessionGeneration() { return generation; }
+
     public static boolean isRunning() {
         return running;
     }
@@ -179,13 +184,13 @@ public final class MihomoCore {
     /** 启动内核并把回调抛到主线程。 */
     public static void start(Context ctx, ProxyEntry selected, List<ProxyEntry> peers, Callback cb) {
         if (selected == null && (peers == null || peers.isEmpty())) {
-            cb.onDone(false, "节点为空");
+            cb.onDone(false, I18n.s(R.string.p34_network_node_empty));
             return;
         }
         if (!supported(ctx)) {
             cb.onDone(false, bundled(ctx)
-                    ? "内核不完整，请重新安装"
-                    : "精简版不含内核：SS / VMess / VLESS / Trojan 需要下载完整版");
+                    ? I18n.s(R.string.p34_network_core_incomplete)
+                    : I18n.s(R.string.p34_network_lite_core));
             return;
         }
         appCtx = ctx.getApplicationContext();
@@ -194,7 +199,7 @@ public final class MihomoCore {
         AppExecutors.run(() -> {
             String err = boot();
             final String e = err;
-            MAIN.post(() -> cb.onDone(e.isEmpty(), e.isEmpty() ? ("内核已就绪 · 端口 " + port) : e));
+            MAIN.post(() -> cb.onDone(e.isEmpty(), e.isEmpty() ? I18n.s(R.string.p34_network_core_ready, port) : e));
         });
     }
 
@@ -203,7 +208,7 @@ public final class MihomoCore {
         Context app = appCtx;
         ProxyEntry selected = lastEntry;
         List<ProxyEntry> peers = lastPeers;
-        if (app == null || (selected == null && (peers == null || peers.isEmpty()))) return "节点为空";
+        if (app == null || (selected == null && (peers == null || peers.isEmpty()))) return I18n.s(R.string.p34_network_node_empty);
         String err = "";
         try {
             stopInternal();
@@ -214,7 +219,8 @@ public final class MihomoCore {
             launch(app, cfg, p);
             if (!waitPort(p, 9000)) {
                 String tail = tailError();
-                err = "内核启动失败" + (tail.isEmpty() ? "" : "：" + tail);
+                err = tail.isEmpty() ? I18n.s(R.string.p34_network_core_start_failed)
+                        : I18n.s(R.string.p34_network_core_start_detail, tail);
                 stopInternal();
             } else {
                 port = p;
@@ -552,6 +558,13 @@ public final class MihomoCore {
 
     private static void appendParams(StringBuilder sb, String t, ProxyEntry e) {
         switch (t) {
+            case "socks5":
+                // Standard UDP relay is required by the system TUN; servers must support it.
+                sb.append("    udp: true\n");
+                if (!or(e.password, "").isEmpty()) {
+                    sb.append("    password: ").append(quote(e.password)).append('\n');
+                }
+                break;
             case "ss":
                 sb.append("    cipher: ").append(quote(or(e.cipher, "aes-256-gcm"))).append('\n');
                 sb.append("    password: ").append(quote(e.password)).append('\n');
@@ -636,7 +649,7 @@ public final class MihomoCore {
 
     private static void prepareBinary(Context c) throws Exception {
         File bin = binary(c);
-        if (bin == null) throw new Exception("未找到内置内核（" + abi() + "）");
+        if (bin == null) throw new Exception(I18n.s(R.string.p34_network_core_missing_abi, abi()));
         bin.setExecutable(true, false);
         synchronized (LOG) {
             LOG.setLength(0);
@@ -662,7 +675,7 @@ public final class MihomoCore {
 
     private static void launch(Context c, File cfg, int p) throws Exception {
         File bin = binary(c);
-        if (bin == null) throw new Exception("未找到内置内核");
+        if (bin == null) throw new Exception(I18n.s(R.string.p34_network_core_missing));
         bin.setExecutable(true, false);
         ProcessBuilder pb = new ProcessBuilder(bin.getAbsolutePath(),
                 "-d", dir(c).getAbsolutePath(), "-f", cfg.getAbsolutePath());

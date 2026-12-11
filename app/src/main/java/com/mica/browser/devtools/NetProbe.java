@@ -1,5 +1,8 @@
 package com.mica.browser.devtools;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import com.mica.browser.app.AppExecutors;
 import android.content.Context;
@@ -64,7 +67,7 @@ public final class NetProbe {
         String url = rec.url;
         String scheme = url == null ? "" : url.toLowerCase(Locale.ROOT);
         if (!scheme.startsWith("http://") && !scheme.startsWith("https://")) {
-            rec.probeError = "非 HTTP(S) 请求，没有可读取的响应";
+            rec.probeError = I18n.s(R.string.p34_module_non_http_response);
             rec.headOnly = false;
             return;
         }
@@ -109,7 +112,7 @@ public final class NetProbe {
 
             Map<String, String> headers = new LinkedHashMap<>();
             for (Map.Entry<String, List<String>> e : conn.getHeaderFields().entrySet()) {
-                String key = e.getKey() == null ? "状态行" : e.getKey();
+                String key = e.getKey() == null ? I18n.s(R.string.p34_module_status_line) : e.getKey();
                 StringBuilder sb = new StringBuilder();
                 List<String> vals = e.getValue();
                 if (vals != null) {
@@ -168,7 +171,7 @@ public final class NetProbe {
             if (textual) {
                 String s = new String(body, "UTF-8");
                 rec.preview = s.length() > PREVIEW_LIMIT
-                        ? s.substring(0, PREVIEW_LIMIT) + "\n…（已截断，共 " + body.length + " 字节）"
+                        ? s.substring(0, PREVIEW_LIMIT) + I18n.s(R.string.p34_module_preview_truncated, body.length)
                         : s;
             } else {
                 rec.previewBinary = true;

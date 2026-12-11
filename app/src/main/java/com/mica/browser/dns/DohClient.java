@@ -1,5 +1,8 @@
 package com.mica.browser.dns;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -56,6 +59,9 @@ public class DohClient {
     private volatile int current = 0;
     private volatile long lastAllFailAt = 0L;
 
+    // Query serialization must never prevent another thread from cancelling network I/O.
+    private final Object socketLock = new Object();
+    private volatile boolean closed;
     private Socket rawSocket;
     private SSLSocket sslSocket;
     private InputStream in;
@@ -63,7 +69,7 @@ public class DohClient {
 
     public DohClient(String dohUrl, String hintIp) throws IOException {
         URL u = new URL(dohUrl);
-        if (!"https".equalsIgnoreCase(u.getProtocol())) throw new IOException("DoH 必须使用 https");
+        if (!"https".equalsIgnoreCase(u.getProtocol())) throw new IOException(I18n.s(R.string.p34_network_doh_https));
         this.host = u.getHost();
         this.port = u.getPort() > 0 ? u.getPort() : 443;
         this.hintIp = hintIp == null ? "" : hintIp.trim();
@@ -126,11 +132,16 @@ public class DohClient {
         return out;
     }
 
+    private static final class ConnectUnavailableException extends IOException {
+        ConnectUnavailableException(String message) { super(message); }
+    }
+
     private void connect() throws IOException {
-        if (candidates.isEmpty()) throw new IOException("无法连接 DoH 服务: " + host + "（无可用 IP）");
+        checkOpen();
+        if (candidates.isEmpty()) throw new ConnectUnavailableException(I18n.s(R.string.p34_network_doh_no_ip, host));
         // 刚刚全部失败过，短时间内直接让调用方回退，避免每次查询都卡住
         if (System.currentTimeMillis() - lastAllFailAt < 30000) {
-            throw new IOException("DoH 暂不可用");
+            throw new ConnectUnavailableException(I18n.s(R.string.p34_network_doh_unavailable));
         }
         IOException last = null;
         int n = candidates.size();
@@ -143,43 +154,64 @@ public class DohClient {
                 return;
             } catch (IOException e) {
                 last = e;
-                closeQuietly();
+                disconnect();
+                checkOpen();
             }
         }
         lastAllFailAt = System.currentTimeMillis();
-        throw last != null ? last : new IOException("无法连接 DoH 服务: " + host);
+        throw last != null ? last : new ConnectUnavailableException(I18n.s(R.string.p34_network_doh_connect, host));
     }
 
     private void open(String ip) throws IOException {
-        closeQuietly();
+        disconnect();
         Socket s = new Socket();
+        synchronized (socketLock) {
+            if (closed) {
+                s.close();
+                checkOpen();
+            }
+            // Publish before connect so stop can cancel even connection establishment.
+            rawSocket = s;
+        }
         s.setTcpNoDelay(true);
         s.connect(new InetSocketAddress(ip, port), CONNECT_TIMEOUT);
-        rawSocket = s;
-        SSLSocketFactory f = (SSLSocketFactory) SSLSocketFactory.getDefault();
-        SSLSocket ssl = (SSLSocket) f.createSocket(s, host, port, true);
+        SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocket ssl = (SSLSocket) factory.createSocket(s, host, port, true);
+        synchronized (socketLock) {
+            if (closed) {
+                ssl.close();
+                checkOpen();
+            }
+            sslSocket = ssl;
+        }
         ssl.setSoTimeout(READ_TIMEOUT);
         ssl.startHandshake();
         if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.getSession())) {
-            closeQuietly();
-            throw new IOException("DoH 证书校验失败");
+            disconnect();
+            throw new IOException(I18n.s(R.string.p34_network_doh_certificate));
         }
-        sslSocket = ssl;
         in = ssl.getInputStream();
         out = ssl.getOutputStream();
+        checkOpen();
     }
 
     public synchronized byte[] query(byte[] dnsMessage) throws IOException {
-        if (dnsMessage.length < 12) throw new IOException("DNS 报文过短");
+        checkOpen();
+        if (dnsMessage.length < 12) throw new IOException(I18n.s(R.string.p34_network_dns_short));
         byte[] body = dnsMessage.clone();
         body[0] = 0;
         body[1] = 0;
         IOException last = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                if (sslSocket == null || sslSocket.isClosed() || !sslSocket.isConnected()) connect();
+                checkOpen();
+                SSLSocket connection;
+                synchronized (socketLock) { connection = sslSocket; }
+                if (connection == null || connection.isClosed() || !connection.isConnected()) connect();
+                checkOpen();
                 writeRequest(body);
                 byte[] resp = readResponse();
+                checkOpen();
                 if (resp.length >= 2) {
                     resp[0] = dnsMessage[0];
                     resp[1] = dnsMessage[1];
@@ -187,13 +219,13 @@ public class DohClient {
                 return resp;
             } catch (IOException e) {
                 last = e;
-                closeQuietly();
+                disconnect();
+                checkOpen();
                 // 连接阶段就失败（候选 IP 全挂），没必要再试一次
-                if (e.getMessage() != null && (e.getMessage().startsWith("DoH 暂不可用")
-                        || e.getMessage().startsWith("无法连接"))) break;
+                if (e instanceof ConnectUnavailableException) break;
             }
         }
-        throw last != null ? last : new IOException("DoH 请求失败");
+        throw last != null ? last : new IOException(I18n.s(R.string.p34_network_doh_failed));
     }
 
     private void writeRequest(byte[] body) throws IOException {
@@ -211,8 +243,8 @@ public class DohClient {
 
     private byte[] readResponse() throws IOException {
         String statusLine = readLine(in);
-        if (statusLine == null) throw new IOException("DoH 无响应");
-        if (!statusLine.contains(" 200")) throw new IOException("DoH 状态异常: " + statusLine);
+        if (statusLine == null) throw new IOException(I18n.s(R.string.p34_network_doh_no_response));
+        if (!statusLine.contains(" 200")) throw new IOException(I18n.s(R.string.p34_network_doh_status, statusLine));
         int contentLength = -1;
         boolean chunked = false;
         String line;
@@ -225,12 +257,12 @@ public class DohClient {
             }
         }
         if (chunked) return readChunked(in);
-        if (contentLength <= 0) throw new IOException("DoH 响应长度无效");
+        if (contentLength <= 0) throw new IOException(I18n.s(R.string.p34_network_doh_length));
         byte[] data = new byte[contentLength];
         int read = 0;
         while (read < contentLength) {
             int n = in.read(data, read, contentLength - read);
-            if (n < 0) throw new IOException("DoH 响应被截断");
+            if (n < 0) throw new IOException(I18n.s(R.string.p34_network_doh_truncated));
             read += n;
         }
         return data;
@@ -273,20 +305,38 @@ public class DohClient {
         return bos.toString("UTF-8");
     }
 
-    public synchronized void closeQuietly() {
-        try {
-            if (sslSocket != null) sslSocket.close();
-        } catch (Exception e) {
-            Logs.d("doh", "关闭 sslSocket 失败", e);
+    private void checkOpen() throws IOException {
+        if (closed || Thread.currentThread().isInterrupted()) throw new IOException("DoH client closed");
+    }
+
+    /** Terminal cancellation, independent of the query monitor. Idempotent. */
+    public void closeQuietly() {
+        synchronized (socketLock) {
+            closed = true;
         }
+        disconnect();
+    }
+
+    private void disconnect() {
+        final Socket raw;
+        final SSLSocket ssl;
+        synchronized (socketLock) {
+            raw = rawSocket;
+            ssl = sslSocket;
+            rawSocket = null;
+            sslSocket = null;
+        }
+        // Close the transport first: TLS close_notify must not wait behind a blocked TLS read/write.
         try {
-            if (rawSocket != null) rawSocket.close();
+            if (raw != null) raw.close();
         } catch (Exception e) {
             Logs.d("doh", "关闭 rawSocket 失败", e);
         }
-        sslSocket = null;
-        rawSocket = null;
-        in = null;
-        out = null;
+        try {
+            if (ssl != null) ssl.close();
+        } catch (Exception e) {
+            Logs.d("doh", "关闭 sslSocket 失败", e);
+        }
+        // Streams are query-thread confined; do not null them while readResponse is using them.
     }
 }

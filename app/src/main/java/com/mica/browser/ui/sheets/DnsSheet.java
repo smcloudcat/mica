@@ -9,6 +9,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.dns.DnsServer;
 import com.mica.browser.dns.DnsState;
@@ -28,8 +30,8 @@ public final class DnsSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("DNS 切换");
-        s.subtitle("通过本地 VPN 只接管 DNS 请求，实现应用内解析服务器切换");
+        s.title(I18n.s(R.string.dns_title));
+        s.subtitle(I18n.s(R.string.dns_sub));
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 22));
@@ -52,20 +54,22 @@ public final class DnsSheet {
         ilp.rightMargin = Ui.dpi(a, 12);
         head.addView(ic, ilp);
         LinearLayout col = Ui.column(a);
-        String titleText = DnsState.running ? DnsState.label : "未启用 DNS 代理";
+        String titleText = DnsState.running ? DnsState.label : I18n.s(R.string.dns_off_title);
         col.addView(Ui.boldText(a, titleText, 16f, 0xFFFFFFFF));
         String sub = DnsState.running
-                ? ("模式 " + ("doh".equals(DnsState.mode) ? "DoH 加密" : "明文 UDP")
-                + " · 已解析 " + DnsState.queries + " 次"
-                + (DnsState.lastLatencyMs > 0 ? " · " + DnsState.lastLatencyMs + "ms" : ""))
-                : "当前使用系统默认解析";
+                ? I18n.s(R.string.dns_running_sub,
+                "doh".equals(DnsState.mode) ? I18n.s(R.string.dns_mode_doh)
+                        : I18n.s(R.string.dns_mode_udp), DnsState.queries)
+                + (DnsState.lastLatencyMs > 0 ? " · " + DnsState.lastLatencyMs + "ms" : "")
+                : I18n.s(R.string.dns_system_sub);
         col.addView(Ui.text(a, sub, 11.5f, 0xCCFFFFFF));
         head.addView(col, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         status.addView(head);
 
         LinearLayout actions = Ui.row(a);
         actions.setPadding(0, Ui.dpi(a, 14), 0, 0);
-        TextView toggle = pillButton(a, t, DnsState.running ? "停止代理" : "启用 DNS 代理",
+        TextView toggle = pillButton(a, t, DnsState.running ? I18n.s(R.string.dns_stop)
+                        : I18n.s(R.string.dns_start),
                 DnsState.running ? 0x33FFFFFF : 0xFFFFFFFF,
                 DnsState.running ? 0xFFFFFFFF : t.accent);
         toggle.setOnClickListener(v -> {
@@ -83,7 +87,7 @@ public final class DnsSheet {
         status.addView(actions);
 
         if (DnsState.running && DnsState.errors > 0) {
-            TextView err = Ui.text(a, "失败 " + DnsState.errors + " 次" +
+            TextView err = Ui.text(a, I18n.s(R.string.dns_errors_fmt, DnsState.errors) +
                     (DnsState.lastError.isEmpty() ? "" : " · " + DnsState.lastError),
                     10.5f, 0xCCFFFFFF);
             err.setPadding(0, Ui.dpi(a, 8), 0, 0);
@@ -92,25 +96,25 @@ public final class DnsSheet {
         body.addView(status);
 
         // 模式
-        body.addView(Widgets.sectionTitle(a, t, "解析模式", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.dns_section_mode), null, null));
         LinearLayout modeRow = Ui.row(a);
         modeRow.setPadding(Ui.dpi(a, 16), 0, Ui.dpi(a, 16), Ui.dpi(a, 6));
         String mode = Prefs.dnsMode(a);
-        modeRow.addView(modeChip(a, t, "明文 UDP", "udp".equals(mode), () -> {
+        modeRow.addView(modeChip(a, t, I18n.s(R.string.dns_mode_udp), "udp".equals(mode), () -> {
             Prefs.setDnsMode(a, "udp");
             refresh(a, t, s);
         }), Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         mlp.leftMargin = Ui.dpi(a, 8);
-        modeRow.addView(modeChip(a, t, "DoH 加密", "doh".equals(mode), () -> {
+        modeRow.addView(modeChip(a, t, I18n.s(R.string.dns_mode_doh), "doh".equals(mode), () -> {
             Prefs.setDnsMode(a, "doh");
             refresh(a, t, s);
         }), mlp);
         body.addView(modeRow);
 
         // 服务器列表
-        body.addView(Widgets.sectionTitle(a, t, "解析服务器", null, null));
+        body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.dns_section_servers), null, null));
         LinearLayout list = Widgets.card(a, t);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -139,7 +143,8 @@ public final class DnsSheet {
             if ("custom".equals(d.id)) {
                 String ip = Prefs.dnsCustomIp(a);
                 String doh = Prefs.dnsCustomDoh(a);
-                sub2 = "IP: " + (ip.isEmpty() ? "未设置" : ip) + " · DoH: " + (doh.isEmpty() ? "未设置" : doh);
+                sub2 = "IP: " + (ip.isEmpty() ? I18n.s(R.string.dns_unset) : ip)
+                        + " · DoH: " + (doh.isEmpty() ? I18n.s(R.string.dns_unset) : doh);
             } else if (!d.ip.isEmpty()) {
                 sub2 = d.ip + " · " + d.desc;
             }
@@ -172,7 +177,8 @@ public final class DnsSheet {
         // 日志
         List<String> logs = DnsState.logs();
         if (!logs.isEmpty()) {
-            body.addView(Widgets.sectionTitle(a, t, "运行日志", "清空", v -> {
+            body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.dns_section_logs),
+                    I18n.s(R.string.dns_clear), v -> {
                 DnsState.clear();
                 refresh(a, t, s);
             }));
@@ -201,14 +207,17 @@ public final class DnsSheet {
     }
 
     private static void editCustom(MainActivity a, Theme t, Sheet old) {
-        PromptSheet.show(a, t, "自定义 DNS", "明文 DNS IP，例如 223.5.5.5",
-                Prefs.dnsCustomIp(a), "下一步", android.text.InputType.TYPE_CLASS_TEXT,
+        PromptSheet.show(a, t, I18n.s(R.string.dns_custom_title),
+                I18n.s(R.string.dns_custom_ip_hint),
+                Prefs.dnsCustomIp(a), I18n.s(R.string.common_next),
+                android.text.InputType.TYPE_CLASS_TEXT,
                 (value, ok) -> {
                     if (!ok) return;
                     Prefs.setDnsCustomIp(a, value);
-                    PromptSheet.show(a, t, "自定义 DoH（可选）",
-                            "https://example.com/dns-query，留空则只用明文", Prefs.dnsCustomDoh(a),
-                            "保存", android.text.InputType.TYPE_TEXT_VARIATION_URI,
+                    PromptSheet.show(a, t, I18n.s(R.string.dns_custom_doh_title),
+                            I18n.s(R.string.dns_custom_doh_hint), Prefs.dnsCustomDoh(a),
+                            I18n.s(R.string.common_save),
+                            android.text.InputType.TYPE_TEXT_VARIATION_URI,
                             (doh, ok2) -> {
                                 if (ok2) Prefs.setDnsCustomDoh(a, doh);
                                 apply(a, t, old, "custom");
@@ -228,10 +237,10 @@ public final class DnsSheet {
         if ("doh".equals(mode) && (doh == null || doh.isEmpty())) {
             mode = "udp";
             Prefs.setDnsMode(a, "udp");
-            a.toast("该服务器未提供 DoH，已使用明文模式");
+            a.toast(I18n.s(R.string.dns_no_doh_toast));
         }
         if ((ip == null || ip.isEmpty()) && (doh == null || doh.isEmpty())) {
-            a.toast("请先填写 DNS 地址");
+            a.toast(I18n.s(R.string.dns_need_ip));
             return;
         }
         a.startDnsService(id, mode, ip, doh, d.name);

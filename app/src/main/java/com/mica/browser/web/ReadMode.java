@@ -1,5 +1,8 @@
 package com.mica.browser.web;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import android.content.Context;
 import android.webkit.WebView;
@@ -170,7 +173,10 @@ public final class ReadMode {
         return TEMPLATE
                 .replace("__CSS__", ReadMath.jsString(ReadMath.css(theme, fontPercent)))
                 .replace("__FS__", String.valueOf(ReadMath.pxOf(fontPercent)))
-                .replace("__THEME__", ReadMath.jsString(ReadMath.themeName(theme)));
+                .replace("__THEME__", ReadMath.jsString(ReadMath.themeName(theme)))
+                .replace("__ENGLISH__", String.valueOf(I18n.english()))
+                .replace("__TEN_THOUSAND__", ReadMath.jsString(I18n.s(R.string.p34_module_ten_thousand, "{count}")))
+                .replace("__READING_LABEL__", ReadMath.jsString(I18n.s(R.string.p34_module_reading_js_label, "{count}", "{minutes}")));
     }
 
     /**
@@ -298,7 +304,7 @@ public final class ReadMode {
                 var cjk=cnt[0],latin=cnt[1];
                 var minutes=Math.max(1,Math.ceil(cjk/400+latin/200));
                 var total=cjk+latin;
-                var wl=total>=10000?((total/10000).toFixed(1)+" 万"):(""+total);
+                var wl=total>=10000&&!__ENGLISH__?__TEN_THOUSAND__.replace('{count}',(total/10000).toFixed(1)):(""+total);
                 var site=location.hostname||"";
                 var title=(document.title||"").trim();
                 var root=document.createElement("div");
@@ -312,7 +318,7 @@ public final class ReadMode {
                 bar.className="mr-bar";
                 var sp=document.createElement("span");
                 sp.className="mr-sp";
-                sp.textContent=(site?site+" · ":"")+wl+"字 · 约 "+minutes+" 分钟";
+                sp.textContent=(site?site+" · ":"")+__READING_LABEL__.replace('{count}',wl).replace('{minutes}',''+minutes);
                 bar.appendChild(sp);
                 var doc=document.createElement("div");
                 doc.className="mr-doc";

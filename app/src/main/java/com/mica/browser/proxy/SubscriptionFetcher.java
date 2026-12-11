@@ -1,5 +1,8 @@
 package com.mica.browser.proxy;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.os.Handler;
 import android.os.Looper;
 
@@ -30,7 +33,7 @@ public final class SubscriptionFetcher {
             try {
                 result = parse(fetchText(url, userAgent), name);
                 if (result.entries.isEmpty()) {
-                    err = result.error == null || result.error.isEmpty() ? "未解析到节点" : result.error;
+                    err = result.error == null || result.error.isEmpty() ? I18n.s(R.string.p34_network_no_nodes) : result.error;
                 }
             } catch (Throwable t) {
                 err = t.getMessage() == null ? t.toString() : t.getMessage();

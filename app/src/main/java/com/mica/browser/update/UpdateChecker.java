@@ -1,5 +1,8 @@
 package com.mica.browser.update;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import com.mica.browser.app.AppExecutors;
 import android.content.Context;
@@ -107,7 +110,7 @@ public final class UpdateChecker {
                         break;
                     }
                     tried.append(src).append("：")
-                            .append(r == null ? "无响应" : r.error).append('\n');
+                            .append(r == null ? I18n.s(R.string.p34_module_no_response) : r.error).append('\n');
                 } catch (Throwable e) {
                     tried.append(src).append("：").append(brief(e)).append('\n');
                 }
@@ -116,7 +119,7 @@ public final class UpdateChecker {
                 Result fail = new Result();
                 fail.ok = false;
                 fail.currentVersion = current;
-                fail.error = "所有查询源都失败\n" + tried.toString().trim();
+                fail.error = I18n.s(R.string.p34_module_sources_failed_detail, tried.toString().trim());
                 best = fail;
             }
             final Result out = best;
@@ -139,19 +142,19 @@ public final class UpdateChecker {
             r.currentVersion = current;
             if (code == 403 || code == 429) {
                 r.ok = false;
-                r.error = "限流或拒绝访问（HTTP " + code + "）";
+                r.error = I18n.s(R.string.p34_module_http_denied, code);
                 return r;
             }
             if (code != 200 || body == null || !body.trim().startsWith("{")) {
                 r.ok = false;
-                r.error = "HTTP " + code + " 且返回内容不是 JSON";
+                r.error = I18n.s(R.string.p34_module_http_not_json, code);
                 return r;
             }
             JSONObject o = new JSONObject(body);
             r.tag = o.optString("tag_name", "");
             if (r.tag.isEmpty()) {
                 r.ok = false;
-                r.error = "返回内容缺少 tag_name";
+                r.error = I18n.s(R.string.p34_module_missing_tag);
                 return r;
             }
             r.version = r.tag.startsWith("v") ? r.tag.substring(1) : r.tag;

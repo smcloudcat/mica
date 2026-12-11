@@ -46,15 +46,27 @@ public class I18nBurndownTest {
         DONE.put("ui/sheets/CrashSheet.java", 0);
         // 设置面板：只剩「简体中文」这个语言自称与一条日志
         DONE.put("ui/sheets/SettingsSheet.java", 2);
+        DONE.put("ui/sheets/AdBlockSheet.java", 0);
+        DONE.put("ui/sheets/NightSheet.java", 0);
+        DONE.put("ui/sheets/ReadSheet.java", 0);
+        DONE.put("ui/sheets/DnsSheet.java", 0);
+        // 列表还剩一条 Logs.d 诊断文案（关游标失败，给开发者看）
+        DONE.put("ui/sheets/ListSheet.java", 1);
+        // 站点信息只保留 URL 解析失败的诊断日志。
+        DONE.put("ui/sheets/CertSheet.java", 1);
     }
 
     /**
      * 全项目上限。
      *
      * <p>P3-4 第一批（浏览器外壳：顶栏 / 底部导航 / 菜单 / 错误页 / 首页 / 提示条）
-     * 第一批前 1098、第一批后 1003，第二批（设置面板 + 标签页/输入框/崩溃日志）后 913。下一批（各功能面板）把这个数往下压。</p>
+     * 第一批前 1098、第一批后 1003，第二批（设置面板 + 标签页/输入框/崩溃日志）后 913，
+     * 第三批（广告拦截 / 网页夜间 / 阅读 / 历史书签下载 / DNS）后 792，
+     * 站点信息面板迁移后 753；后续代理、开发者、更新、插件与底层用户提示已完成迁移。
+     * 2026-12-07 静态盘点剩余主要为日志、品牌及协议常量，收紧预算至 180。
+     * 该预算不表示存在 180 条待翻译 UI 文案。</p>
      */
-    private static final int TOTAL_BUDGET = 913;
+    private static final int TOTAL_BUDGET = 180;
 
     @Test
     public void 已资源化的文件不许长出新的中文硬编码() throws IOException {

@@ -32,6 +32,9 @@ def liteBuild = project.hasProperty('lite')
 android {
     namespace 'com.mica.browser'
     compileSdk 36
+    useLibrary 'android.test.runner'
+    useLibrary 'android.test.base'
+    useLibrary 'android.test.mock'
 
     defaultConfig {
         applicationId "com.mica.browser"
@@ -39,6 +42,7 @@ android {
         targetSdk 36
         versionCode 1001000
         versionName "1.1.0"
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
         resConfigs "zh", "en"
     }
 

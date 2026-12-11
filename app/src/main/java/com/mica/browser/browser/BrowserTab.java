@@ -1,5 +1,8 @@
 package com.mica.browser.browser;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.graphics.Bitmap;
 import android.webkit.WebView;
 
@@ -30,9 +33,9 @@ public class BrowserTab {
     }
 
     public String displayTitle() {
-        if (error) return "页面加载失败";
+        if (error) return I18n.s(R.string.p34_module_page_failed);
         if (title != null && !title.trim().isEmpty()) return title;
-        if (isHome) return "新标签页";
+        if (isHome) return I18n.s(R.string.p34_module_new_tab);
         return url == null ? "" : url;
     }
 

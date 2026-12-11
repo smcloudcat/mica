@@ -1,6 +1,10 @@
 package com.mica.browser.web;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import java.util.Locale;
+import java.util.function.IntFunction;
 
 /**
  * 阅读模式的纯逻辑部分：字数统计、阅读时长、字号与主题档位。
@@ -159,20 +163,26 @@ public final class ReadMath {
 
     /** 「1.2 万字 · 约 6 分钟」，超过一万走「万」为单位（整万不带小数点）。 */
     public static String wordLabel(int cjk, int latin) {
+        return wordLabel(cjk, latin, I18n.english(), I18n::s);
+    }
+
+    public static String wordLabel(int cjk, int latin, boolean english, IntFunction<String> text) {
         int total = totalWords(cjk, latin);
         if (total <= 0) return "";
+        if (english) return String.format(Locale.ROOT, text.apply(R.string.p34_module_reading_label),
+                String.valueOf(total), readingMinutes(cjk, latin));
         String w;
         if (total >= 10000) {
             double wan = Math.round(total / 1000.0) / 10.0; // 保留一位小数
             if (wan == Math.floor(wan)) {
-                w = (long) wan + " 万";
+                w = String.format(Locale.ROOT, text.apply(R.string.p34_module_ten_thousand), String.valueOf((long) wan));
             } else {
-                w = String.format(Locale.CHINA, "%.1f 万", wan);
+                w = String.format(Locale.ROOT, text.apply(R.string.p34_module_ten_thousand), String.format(Locale.CHINA, "%.1f", wan));
             }
         } else {
             w = String.valueOf(total);
         }
-        return w + "字 · 约 " + readingMinutes(cjk, latin) + " 分钟";
+        return String.format(Locale.ROOT, text.apply(R.string.p34_module_reading_label), w, readingMinutes(cjk, latin));
     }
 
     // ---------------------------------------------------------------- 生成 JS 字面量

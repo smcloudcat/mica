@@ -157,6 +157,17 @@ public class Db extends SQLiteOpenHelper {
         }
     }
 
+    /** 历史记录总条数，不受分页或筛选上限影响。 */
+    public int historyCount() {
+        try {
+            long count = android.database.DatabaseUtils.queryNumEntries(getReadableDatabase(), "history");
+            return (int) Math.min(Integer.MAX_VALUE, count);
+        } catch (Exception e) {
+            Logs.w("db", "统计历史记录失败", e);
+            return 0;
+        }
+    }
+
     public List<Item> history(int limit, String filter) {
         List<Item> out = new ArrayList<>();
         try {
@@ -241,6 +252,43 @@ public class Db extends SQLiteOpenHelper {
             Logs.w("db", "查询书签失败", e);
         }
         return out;
+    }
+
+    /** Sync-only strict read: unlike UI reads, storage errors must reach the caller. */
+    public List<Item> exportBookmarksForSync(int maxRows) {
+        if (maxRows < 0 || maxRows > 10000) throw new IllegalArgumentException("Invalid sync row limit");
+        List<Item> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT id,url,title,ts,0 FROM bookmarks ORDER BY url LIMIT ?",
+                new String[]{String.valueOf(maxRows + 1)})) {
+            while (c.moveToNext()) {
+                if (out.size() == maxRows) throw new IllegalStateException("Too many bookmarks to sync");
+                out.add(read(c));
+            }
+        }
+        return out;
+    }
+
+    /** Add missing URLs in one transaction. Never replace or delete a local bookmark.
+     * All input rows must already have passed snapshot validation. */
+    public void mergeBookmarksForSync(List<Item> rows) {
+        if (rows == null || rows.size() > 10000) throw new IllegalArgumentException("Invalid sync rows");
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Item row : rows) {
+                // Query instead of CONFLICT_IGNORE: IGNORE can hide non-unique constraint errors.
+                try (Cursor c = db.rawQuery("SELECT 1 FROM bookmarks WHERE url=? LIMIT 1", new String[]{row.url})) {
+                    if (c.moveToFirst()) continue;
+                }
+                ContentValues v = new ContentValues();
+                v.put("url", row.url); v.put("title", row.title); v.put("ts", row.ts);
+                db.insertOrThrow("bookmarks", null, v);
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     private Item read(Cursor c) {

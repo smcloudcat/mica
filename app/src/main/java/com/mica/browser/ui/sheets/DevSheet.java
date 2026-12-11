@@ -13,6 +13,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.devtools.DevLog;
 import com.mica.browser.devtools.DevTools;
@@ -29,11 +31,11 @@ import java.util.List;
 /** 开发者工具：控制台 / 网络 / 元素 / 环境。 */
 public final class DevSheet {
 
-    private static final String TAB_CONSOLE = "控制台";
-    private static final String TAB_NET = "网络";
-    private static final String TAB_ELEMENT = "元素";
-    private static final String TAB_ENV = "环境";
-    private static final String TAB_TOOLS = "工具";
+    private static final String TAB_CONSOLE = "console";
+    private static final String TAB_NET = "network";
+    private static final String TAB_ELEMENT = "elements";
+    private static final String TAB_ENV = "environment";
+    private static final String TAB_TOOLS = "tools";
 
     private static String tab = TAB_CONSOLE;
     /** 环境信息的最近一次抓取结果（换面板不丢）。 */
@@ -51,7 +53,7 @@ public final class DevSheet {
         this.a = a;
         this.t = t;
         sheet = new Sheet(a, t);
-        sheet.title("开发者工具");
+        sheet.title(I18n.s(R.string.p34_dev_title));
         sheet.maxHeightRatio(0.92f);
         content = sheet.body();
         content.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -89,10 +91,12 @@ public final class DevSheet {
         LinearLayout row = Ui.row(a);
         row.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 2), Ui.dpi(a, 16), Ui.dpi(a, 6));
         String[] tabs = {TAB_CONSOLE, TAB_NET, TAB_ELEMENT, TAB_ENV, TAB_TOOLS};
+        int[] labels = {R.string.p34_dev_console, R.string.p34_dev_network,
+                R.string.p34_dev_elements, R.string.p34_dev_environment, R.string.p34_dev_tools};
         for (int i = 0; i < tabs.length; i++) {
             final String name = tabs[i];
             boolean on = name.equals(tab);
-            TextView tv = Ui.boldText(a, name, 11.5f, on ? 0xFFFFFFFF : t.textSecondary);
+            TextView tv = Ui.boldText(a, I18n.s(labels[i]), 11.5f, on ? 0xFFFFFFFF : t.textSecondary);
             tv.setGravity(Gravity.CENTER);
             tv.setPadding(0, Ui.dpi(a, 9), 0, Ui.dpi(a, 9));
             tv.setSingleLine(true);
@@ -114,7 +118,7 @@ public final class DevSheet {
 
     private View hintRow() {
         WebView w = DevTools.currentWeb();
-        String url = w == null || w.getUrl() == null ? "没有打开的页面" : shortUrl(w.getUrl());
+        String url = w == null || w.getUrl() == null ? I18n.s(R.string.p34_dev_no_page) : shortUrl(w.getUrl());
         LinearLayout col = Ui.column(a);
         col.setPadding(Ui.dpi(a, 22), 0, Ui.dpi(a, 22), Ui.dpi(a, 6));
         col.addView(Ui.ellipsize(Ui.text(a, url, 11f, t.textTertiary)));
@@ -124,7 +128,7 @@ public final class DevSheet {
     // ---------------------------------------------------------------- 控制台
 
     private void consoleTab() {
-        content.addView(Widgets.sectionTitle(a, t, "页面日志", "清空", v -> {
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_page_logs), I18n.s(R.string.p34_dev_clear), v -> {
             DevLog.clear();
             build();
         }));
@@ -134,7 +138,7 @@ public final class DevSheet {
         TextView tv = monoCard(card);
         content.addView(card);
         if (logs.isEmpty()) {
-            tv.setText("暂无日志。页面里的 console.log / warn / error 会在这里出现。");
+            tv.setText(I18n.s(R.string.p34_dev_no_logs));
             tv.setTextColor(t.textTertiary);
         } else {
             StringBuilder sb = new StringBuilder();
@@ -147,7 +151,7 @@ public final class DevSheet {
             tv.setText(sb.toString().trim());
         }
 
-        content.addView(Widgets.sectionTitle(a, t, "执行 JavaScript", null, null));
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_execute_js), null, null));
         LinearLayout execCard = Widgets.card(a, t);
         margin(execCard, 16, 0, 16, 0);
         execCard.setPadding(Ui.dpi(a, 14), Ui.dpi(a, 12), Ui.dpi(a, 14), Ui.dpi(a, 12));
@@ -169,7 +173,7 @@ public final class DevSheet {
 
         LinearLayout actions = Ui.row(a);
         actions.setPadding(0, Ui.dpi(a, 10), 0, 0);
-        actions.addView(pill("执行", 0xFFFFFFFF, t.accent, v -> {
+        actions.addView(pill(I18n.s(R.string.p34_dev_run), 0xFFFFFFFF, t.accent, v -> {
             String code = input.getText().toString().trim();
             if (code.isEmpty()) return;
             input.setText("");
@@ -178,7 +182,7 @@ public final class DevSheet {
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         gap.leftMargin = Ui.dpi(a, 8);
-        actions.addView(pill("清屏", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        actions.addView(pill(I18n.s(R.string.p34_dev_clear_console), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             DevLog.clear();
             build();
         }), gap);
@@ -189,7 +193,7 @@ public final class DevSheet {
     private void runJs(String code) {
         WebView w = DevTools.currentWeb();
         if (w == null) {
-            a.toast("没有可执行的页面");
+            a.toast(I18n.s(R.string.p34_dev_no_execution_page));
             return;
         }
         DevLog.addRaw(DevLog.CMD, "› " + oneLine(code), null);
@@ -227,7 +231,7 @@ public final class DevSheet {
     private void netTab() {
         List<NetRecord> list = DevLog.net();
         content.addView(Widgets.sectionTitle(a, t,
-                "请求 " + list.size() + " 条 · 点任意一条看标头与响应", "清空", v -> {
+                I18n.s(R.string.p34_dev_requests_summary, list.size()), I18n.s(R.string.p34_dev_clear), v -> {
                     DevLog.clearNet();
                     build();
                 }));
@@ -235,8 +239,7 @@ public final class DevSheet {
         if (list.isEmpty()) {
             LinearLayout empty = card();
             TextView tv = monoCard(empty);
-            tv.setText("还没有记录。刷新页面试试。\n"
-                    + "记录只在开发者模式开启时进行。");
+            tv.setText(I18n.s(R.string.p34_dev_no_requests));
             tv.setTextColor(t.textTertiary);
             content.addView(empty);
             return;
@@ -256,7 +259,7 @@ public final class DevSheet {
         }
 
         if (list.size() > shown) {
-            TextView more = Ui.text(a, "只显示最近 " + shown + " 条，共 " + list.size() + " 条",
+            TextView more = Ui.text(a, I18n.s(R.string.p34_dev_recent_requests, shown, list.size()),
                     10.5f, t.textTertiary);
             more.setGravity(Gravity.CENTER);
             more.setPadding(0, Ui.dpi(a, 10), 0, 0);
@@ -294,22 +297,21 @@ public final class DevSheet {
     // ---------------------------------------------------------------- 元素
 
     private void elementTab() {
-        content.addView(Widgets.sectionTitle(a, t, "元素选取", null, null));
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_element_picker), null, null));
         LinearLayout card = Widgets.card(a, t);
         margin(card, 16, 0, 16, 0);
         card.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 14), Ui.dpi(a, 16), Ui.dpi(a, 12));
 
-        TextView desc = Ui.text(a, "点「选取元素」会收起面板，然后在页面上点任意元素，"
-                + "选中的元素会带回来显示选择器、尺寸与样式。", 12f, t.textSecondary);
+        TextView desc = Ui.text(a, I18n.s(R.string.p34_dev_picker_desc), 12f, t.textSecondary);
         desc.setLineSpacing(Ui.dp(a, 3), 1f);
         card.addView(desc);
 
         LinearLayout actions = Ui.row(a);
         actions.setPadding(0, Ui.dpi(a, 12), 0, 0);
-        actions.addView(pill("选取元素", 0xFFFFFFFF, t.accent, v -> {
+        actions.addView(pill(I18n.s(R.string.p34_dev_pick_element), 0xFFFFFFFF, t.accent, v -> {
             WebView w = DevTools.currentWeb();
             if (w == null) {
-                a.toast("先打开一个网页");
+                a.toast(I18n.s(R.string.p34_dev_open_page_first));
                 return;
             }
             sheet.dismiss();
@@ -317,14 +319,14 @@ public final class DevSheet {
                 // 面板已经关掉，选中后要重新开一个（dismiss 时清过监听器）
                 DevTools.setPickListener(() -> a.post(() -> DevSheet.show(a, t)));
                 DevTools.startPicker(w);
-                a.toast("点页面上的元素即可选中");
+                a.toast(I18n.s(R.string.p34_dev_tap_to_pick));
             }, 240);
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         gap.leftMargin = Ui.dpi(a, 8);
-        actions.addView(pill(layoutBounds ? "隐藏边框" : "布局边框",
+        actions.addView(pill(layoutBounds ? I18n.s(R.string.p34_dev_hide_bounds_short) : I18n.s(R.string.p34_dev_layout_bounds),
                 t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
                     layoutBounds = !layoutBounds;
                     DevTools.setLayoutBounds(DevTools.currentWeb(), layoutBounds);
@@ -341,7 +343,7 @@ public final class DevSheet {
         } catch (Throwable e) {
             return;
         }
-        content.addView(Widgets.sectionTitle(a, t, "已选中元素", "清除", v -> {
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_selected_element), I18n.s(R.string.p34_dev_clear_selection), v -> {
             DevTools.clearPicked();
             build();
         }));
@@ -349,33 +351,29 @@ public final class DevSheet {
         TextView tv = monoCard(infoCard);
         content.addView(infoCard);
         final String selector = o.optString("selector", "");
-        tv.setText("选择器  " + selector + "\n"
-                + "标签    " + o.optString("tag", "") + "\n"
-                + "尺寸    " + o.optInt("w") + " × " + o.optInt("h")
-                + "  @ (" + o.optInt("x") + ", " + o.optInt("y") + ")\n"
-                + "颜色    " + o.optString("color", "") + "   字号 " + o.optString("fontSize", "")
-                + "   z-index " + o.optString("zIndex", "") + "\n"
-                + "文本    " + o.optString("text", "") + "\n"
-                + "HTML    " + o.optString("html", ""));
+        tv.setText(I18n.s(R.string.p34_dev_element_details, selector,
+                o.optString("tag", ""), o.optInt("w"), o.optInt("h"), o.optInt("x"), o.optInt("y"),
+                o.optString("color", ""), o.optString("fontSize", ""), o.optString("zIndex", ""),
+                o.optString("text", ""), o.optString("html", "")));
         tv.setTextColor(t.textSecondary);
 
         if (selector.isEmpty()) return;
         LinearLayout ops = Ui.row(a);
         ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 10), Ui.dpi(a, 16), 0);
-        ops.addView(pill("隐藏", t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B, v -> {
+        ops.addView(pill(I18n.s(R.string.p34_dev_hide), t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B, v -> {
             DevTools.eval(DevTools.currentWeb(),
                     "(function(){var e=document.querySelector(" + JSONObject.quote(selector)
                             + ");if(e)e.style.setProperty('display','none','important');})();", null);
-            a.toast("已隐藏该元素");
+            a.toast(I18n.s(R.string.p34_dev_element_hidden));
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams g2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         g2.leftMargin = Ui.dpi(a, 8);
-        ops.addView(pill("复制选择器", 0xFFFFFFFF, t.accent, v -> {
+        ops.addView(pill(I18n.s(R.string.p34_dev_copy_selector), 0xFFFFFFFF, t.accent, v -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                     a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(android.content.ClipData.newPlainText("selector", selector));
-            a.toast("选择器已复制");
+            a.toast(I18n.s(R.string.p34_dev_selector_copied));
         }), g2);
         content.addView(ops);
     }
@@ -387,32 +385,32 @@ public final class DevSheet {
         boolean hasWeb = w != null;
         boolean https = hasWeb && w.getUrl() != null && w.getUrl().startsWith("https://");
 
-        content.addView(Widgets.sectionTitle(a, t, "页面", null, null));
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_page), null, null));
         LinearLayout pageRow = btnRow();
-        pageRow.addView(pill("查看源码", 0xFFFFFFFF, t.accent, v -> dumpSource()),
+        pageRow.addView(pill(I18n.s(R.string.p34_dev_view_source), 0xFFFFFFFF, t.accent, v -> dumpSource()),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        pageRow.addView(gapPill(pill("复制 URL", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
-                v -> copy(hasWeb ? w.getUrl() : "", "URL 已复制"))));
+        pageRow.addView(gapPill(pill(I18n.s(R.string.p34_dev_copy_url), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
+                v -> copy(hasWeb ? w.getUrl() : "", I18n.s(R.string.p34_dev_url_copied)))));
         content.addView(pageRow);
 
         LinearLayout pageRow2 = btnRow();
-        pageRow2.addView(pill("复制标题", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
-                        v -> copy(hasWeb ? w.getTitle() : "", "标题已复制")),
+        pageRow2.addView(pill(I18n.s(R.string.p34_dev_copy_title), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary,
+                        v -> copy(hasWeb ? w.getTitle() : "", I18n.s(R.string.p34_dev_title_copied))),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        pageRow2.addView(gapPill(pill("忽略缓存刷新", 0xFFFFFFFF, t.accent, v -> {
+        pageRow2.addView(gapPill(pill(I18n.s(R.string.p34_dev_reload_no_cache), 0xFFFFFFFF, t.accent, v -> {
             if (!hasWeb) {
-                a.toast("先打开一个网页");
+                a.toast(I18n.s(R.string.p34_dev_open_page_first));
                 return;
             }
             DevTools.reloadNoCache(w);
-            a.toast("本次刷新不使用缓存");
+            a.toast(I18n.s(R.string.p34_dev_reloading_no_cache));
             sheet.dismiss();
         })));
         content.addView(pageRow2);
 
-        content.addView(Widgets.sectionTitle(a, t, "数据", null, null));
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_data), null, null));
         LinearLayout dataRow = btnRow();
-        dataRow.addView(pill("清 Cookie", t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B, v -> {
+        dataRow.addView(pill(I18n.s(R.string.p34_dev_clear_cookies), t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B, v -> {
             try {
                 android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
                 cm.removeAllCookies(null);
@@ -420,39 +418,39 @@ public final class DevSheet {
             } catch (Throwable e) {
                 Logs.w("dev", "清除 Cookie 失败", e);
             }
-            a.toast("已清除全部 Cookie");
+            a.toast(I18n.s(R.string.p34_dev_cookies_cleared));
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        dataRow.addView(gapPill(pill("清站点存储", t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B,
+        dataRow.addView(gapPill(pill(I18n.s(R.string.p34_dev_clear_site_storage), t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B,
                 v -> {
                     DevTools.clearSiteData(w);
-                    a.toast("已清空本地存储 / Cookie / WebStorage");
+                    a.toast(I18n.s(R.string.p34_dev_site_storage_cleared));
                 })));
         content.addView(dataRow);
 
         LinearLayout dataRow2 = btnRow();
-        dataRow2.addView(pill("清 HTTP 缓存", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        dataRow2.addView(pill(I18n.s(R.string.p34_dev_clear_http_cache), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             DevTools.clearHttpCache(w);
-            a.toast("HTTP 缓存已清理");
+            a.toast(I18n.s(R.string.p34_dev_http_cache_cleared));
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        dataRow2.addView(gapPill(pill(Prefs.desktopMode(a) ? "切回手机版 UA" : "切桌面版 UA",
+        dataRow2.addView(gapPill(pill(Prefs.desktopMode(a) ? I18n.s(R.string.p34_dev_use_mobile_ua) : I18n.s(R.string.p34_dev_use_desktop_ua),
                 t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
                     Prefs.setDesktopMode(a, !Prefs.desktopMode(a));
                     a.applyWebSettings();
                     a.reload();
-                    a.toast(Prefs.desktopMode(a) ? "已切换桌面版 UA" : "已切换手机版 UA");
+                    a.toast(Prefs.desktopMode(a) ? I18n.s(R.string.p34_dev_desktop_ua_set) : I18n.s(R.string.p34_dev_mobile_ua_set));
                     build();
                 })));
         content.addView(dataRow2);
 
-        content.addView(Widgets.sectionTitle(a, t, "调试", null, null));
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_debug), null, null));
         LinearLayout dbgRow = btnRow();
-        dbgRow.addView(pill(layoutBounds ? "隐藏布局边框" : "显示布局边框",
+        dbgRow.addView(pill(layoutBounds ? I18n.s(R.string.p34_dev_hide_bounds) : I18n.s(R.string.p34_dev_show_bounds),
                 t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
                     layoutBounds = !layoutBounds;
                     DevTools.setLayoutBounds(DevTools.currentWeb(), layoutBounds);
                     build();
                 }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        dbgRow.addView(gapPill(pill(https ? "网站证书" : "证书（非 HTTPS）",
+        dbgRow.addView(gapPill(pill(https ? I18n.s(R.string.p34_dev_site_certificate) : I18n.s(R.string.p34_dev_non_https_certificate),
                 0xFFFFFFFF, t.accent, v -> {
                     sheet.dismiss();
                     a.postDelayed(a::openCert, 220);
@@ -460,12 +458,12 @@ public final class DevSheet {
         content.addView(dbgRow);
 
         LinearLayout dbgRow2 = btnRow();
-        dbgRow2.addView(pill("崩溃日志", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        dbgRow2.addView(pill(I18n.s(R.string.p34_dev_crash_logs), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             sheet.dismiss();
             a.postDelayed(a::openCrash, 220);
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        dbgRow2.addView(gapPill(pill("制造一次崩溃", 0xFFFFFFFF, t.accent, v -> {
-            a.toast("3 秒后在后台线程崩溃，用于验证崩溃日志");
+        dbgRow2.addView(gapPill(pill(I18n.s(R.string.p34_dev_trigger_crash), 0xFFFFFFFF, t.accent, v -> {
+            a.toast(I18n.s(R.string.p34_dev_crash_warning));
             // 故意崩溃的自测：独立线程，避免污染 IO 池的未捕获异常处理
             AppExecutors.daemon("crash-test", () -> {
                 try {
@@ -483,11 +481,11 @@ public final class DevSheet {
         // release 版默认只记 WARN 以上；出问题要复现时临时打开详细日志
         boolean verbose = Prefs.verboseLog(a);
         LinearLayout dbgRow3 = btnRow();
-        dbgRow3.addView(pill(verbose ? "详细日志：开" : "详细日志：关",
+        dbgRow3.addView(pill(verbose ? I18n.s(R.string.p34_dev_verbose_on) : I18n.s(R.string.p34_dev_verbose_off),
                 verbose ? 0xFFFFFFFF : (t.dark ? 0x1AFFFFFF : 0x0F000000),
                 verbose ? t.accent : t.textPrimary, v -> {
                     Prefs.setVerboseLog(a, !verbose);
-                    a.toast(!verbose ? "已开启详细日志（logcat tag: Mica/*）" : "已关闭详细日志");
+                    a.toast(!verbose ? I18n.s(R.string.p34_dev_verbose_enabled) : I18n.s(R.string.p34_dev_verbose_disabled));
                     build();
                 }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         content.addView(dbgRow3);
@@ -498,33 +496,35 @@ public final class DevSheet {
     private void dumpSource() {
         WebView w = DevTools.currentWeb();
         if (w == null) {
-            a.toast("先打开一个网页");
+            a.toast(I18n.s(R.string.p34_dev_open_page_first));
             return;
         }
         source = null;
         build();
         DevTools.eval(w, DevTools.HTML_JS, result -> {
             String text = decode(result);
-            source = text == null || text.isEmpty() ? "（没有取到内容）" : text;
+            source = text == null ? "" : text;
             if (TAB_TOOLS.equals(tab)) build();
         });
     }
 
     private void sourceCard() {
-        content.addView(Widgets.sectionTitle(a, t, "页面源码 " + source.length() + " 字符",
-                "收起", v -> {
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_source_title, source.length()),
+                I18n.s(R.string.p34_dev_collapse), v -> {
                     source = null;
                     build();
                 }));
         LinearLayout card = card();
         TextView tv = monoCard(card);
-        tv.setText(source.length() > 40000 ? source.substring(0, 40000) + "\n…（已截断）" : source);
+        tv.setText(source.isEmpty() ? I18n.s(R.string.p34_dev_no_source)
+                : source.length() > 40000
+                ? I18n.s(R.string.p34_dev_source_truncated, source.substring(0, 40000)) : source);
         content.addView(card);
 
         LinearLayout ops = btnRow();
-        ops.addView(pill("复制全部", 0xFFFFFFFF, t.accent, v -> copy(source, "源码已复制")),
+        ops.addView(pill(I18n.s(R.string.p34_dev_copy_all), 0xFFFFFFFF, t.accent, v -> copy(source, I18n.s(R.string.p34_dev_source_copied))),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        ops.addView(gapPill(pill("在页面里搜索", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        ops.addView(gapPill(pill(I18n.s(R.string.p34_dev_find_in_page), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             sheet.dismiss();
             a.postDelayed(a::findInPage, 220);
         })));
@@ -547,7 +547,7 @@ public final class DevSheet {
 
     private void copy(String text, String toast) {
         if (text == null || text.isEmpty()) {
-            a.toast("没有可复制的内容");
+            a.toast(I18n.s(R.string.p34_dev_nothing_to_copy));
             return;
         }
         android.content.ClipboardManager cm = (android.content.ClipboardManager)
@@ -573,14 +573,14 @@ public final class DevSheet {
 
     private void envTab() {
         if (info == null) fetchInfo();
-        content.addView(Widgets.sectionTitle(a, t, "页面", "重新抓取", v -> {
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_page), I18n.s(R.string.p34_dev_refetch), v -> {
             info = null;
             fetchInfo();
         }));
 
         if (info == null) {
             LinearLayout loading = card();
-            monoCard(loading).setText("正在读取页面信息…");
+            monoCard(loading).setText(I18n.s(R.string.p34_dev_reading_page));
             content.addView(loading);
             return;
         }
@@ -589,28 +589,15 @@ public final class DevSheet {
         TextView tv = monoCard(card);
         content.addView(card);
         tv.setTextColor(t.textSecondary);
-        StringBuilder sb = new StringBuilder();
-        sb.append("URL      ").append(info.optString("url")).append('\n');
-        sb.append("标题     ").append(info.optString("title")).append('\n');
-        sb.append("视口     ").append(info.optInt("vw")).append(" × ").append(info.optInt("vh"))
-                .append("  @").append(info.optDouble("dpr")).append("x\n");
-        sb.append("文档     ").append(info.optInt("docW")).append(" × ")
-                .append(info.optInt("docH")).append('\n');
-        sb.append("节点     ").append(info.optInt("nodes"))
-                .append(" 个 · 图片 ").append(info.optInt("imgs"))
-                .append(" · 脚本 ").append(info.optInt("scripts"))
-                .append(" · 样式表 ").append(info.optInt("styles")).append('\n');
-        sb.append("链接     ").append(info.optInt("links"))
-                .append(" · 表单 ").append(info.optInt("forms"))
-                .append(" · Cookie ").append(info.optInt("cookies")).append(" 个\n");
-        sb.append("字符集   ").append(info.optString("charset"))
-                .append(" · 语言 ").append(info.optString("lang"))
-                .append(" · ").append(info.optBoolean("online") ? "在线" : "离线").append('\n');
-        sb.append("状态     ").append(info.optString("ready")).append('\n');
-        sb.append("UA       ").append(info.optString("ua"));
-        tv.setText(sb.toString());
+        tv.setText(I18n.s(R.string.p34_dev_page_info,
+                info.optString("url"), info.optString("title"), info.optInt("vw"), info.optInt("vh"),
+                info.optDouble("dpr"), info.optInt("docW"), info.optInt("docH"), info.optInt("nodes"),
+                info.optInt("imgs"), info.optInt("scripts"), info.optInt("styles"), info.optInt("links"),
+                info.optInt("forms"), info.optInt("cookies"), info.optString("charset"), info.optString("lang"),
+                I18n.s(info.optBoolean("online") ? R.string.p34_dev_online : R.string.p34_dev_offline),
+                info.optString("ready"), info.optString("ua")));
 
-        content.addView(Widgets.sectionTitle(a, t, "运行环境", null, null));
+        content.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_dev_runtime), null, null));
         LinearLayout envCard = card();
         TextView env = monoCard(envCard);
         content.addView(envCard);
@@ -627,29 +614,27 @@ public final class DevSheet {
             Logs.d("dev", "读取 WebView 内核版本失败", e);
         }
         android.util.DisplayMetrics dm = a.getResources().getDisplayMetrics();
-        env.setText("屏幕     " + dm.widthPixels + " × " + dm.heightPixels
-                + "  @" + dm.density + "x (" + dm.densityDpi + "dpi)\n"
-                + "WebView  " + pkg + "\n"
-                + "系统     " + android.os.Build.VERSION.RELEASE
-                + " / API " + android.os.Build.VERSION.SDK_INT + " · " + android.os.Build.MODEL + "\n"
-                + "开发者   " + (Prefs.devMode(a) ? "已开启" : "已关闭"));
+        env.setText(I18n.s(R.string.p34_dev_runtime_info,
+                dm.widthPixels, dm.heightPixels, dm.density, dm.densityDpi, pkg,
+                android.os.Build.VERSION.RELEASE, android.os.Build.VERSION.SDK_INT, android.os.Build.MODEL,
+                I18n.s(Prefs.devMode(a) ? R.string.p34_dev_enabled : R.string.p34_dev_disabled)));
 
         LinearLayout ops = Ui.row(a);
         ops.setPadding(Ui.dpi(a, 16), Ui.dpi(a, 10), Ui.dpi(a, 16), 0);
-        ops.addView(pill("复制 UA", t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
+        ops.addView(pill(I18n.s(R.string.p34_dev_copy_ua), t.dark ? 0x1AFFFFFF : 0x0F000000, t.textPrimary, v -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                     a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(android.content.ClipData.newPlainText("ua", info.optString("ua")));
-            a.toast("UA 已复制");
+            a.toast(I18n.s(R.string.p34_dev_ua_copied));
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams g2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         g2.leftMargin = Ui.dpi(a, 8);
-        ops.addView(pill("清空存储", t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B, v -> {
+        ops.addView(pill(I18n.s(R.string.p34_dev_clear_storage), t.dark ? 0x1AFFFFFF : 0x0F000000, 0xFFFF5B5B, v -> {
             DevTools.eval(DevTools.currentWeb(),
                     "(function(){try{localStorage.clear();sessionStorage.clear();"
                             + "return 'cleared';}catch(e){return 'blocked';}})()", null);
-            a.toast("已请求清空（页面禁用时可能无效）");
+            a.toast(I18n.s(R.string.p34_dev_storage_clear_requested));
         }), g2);
         content.addView(ops);
     }

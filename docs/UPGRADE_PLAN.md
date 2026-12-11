@@ -1,5 +1,7 @@
 # Mica 项目体检与升级方案
 
+> **2026-12-12 新一轮审计与逐项提交台账：见 [AUDIT_2026-12-12.md](AUDIT_2026-12-12.md)。本文件保留前轮历史，不替代新一轮验收。**
+
 > 生成时间：2026-12-05
 > 适用范围：Mica 1.1.0（`versionCode 1001000`）
 > 本文档同时作为**施工台账**：每完成一项就在「进度台账」与对应章节打勾，并记录验证方式。
@@ -27,13 +29,14 @@
 | P3-1 | 插件权限模型 | ✅ 已完成 | 2026-12-06 | 权限声明 + 安装确认 + token 隔离；页面冒充写入被拒、插件写入落 `plg_<id>_*`；147 用例全绿 |
 | P3-2 | 传输安全收口 | ✅ 已完成 | 2026-12-06 | 混合内容默认 `NEVER_ALLOW`；m.baidu.com 实测拦下 1 项；network security config 收口自有通道；136 用例全绿 |
 | P3-3 | 无障碍 | ✅ 已完成 | 2026-12-06 | 9 个纯图标按钮有读屏名、自绘开关报告 Switch+checked；护栏抓到 3 处漏标后补齐；148 用例全绿 |
-| P3-4 | i18n 真做 | ⚠️ 有保留项 | 2026-12-06 | 基础设施 + 外壳/菜单/错误页/设置面板/崩溃日志已资源化（169 键 × 中英）；1098 → 913 处，余下按面板批次搬；护栏钉死只降不升；159 用例全绿 |
-| P3-5 | WebDAV 同步（可选） | ⬜ 未开始 | — | — |
-| P3-6 | TUN 全局代理（可选，高风险） | ⬜ 未开始 | — | — |
+| P3-4 | i18n 真做 | ✅ 已完成（真机验收通过） | 2026-12-08 | 中英各 796 键；真机逐屏验收通过；修复 ROM 启动初期 locale 迟到导致首页停英文的 bug（HomeView.refreshTexts + MainActivity.syncLocaleTexts） |
+| P3-5 | WebDAV 同步（可选） | ✅ 已完成（手动快照范围） | 2026-12-06 | HTTPS 条件写入、本机加密凭据；真实回环 TLS 与 Android KeyStore/SQLite/偏好恢复闭环验收通过，商业服务兼容性不作保证 |
+| P3-6 | TUN 全局代理（可选，高风险） | ✅ 已完成（真机 native 套件通过） | 2026-12-08 | 双栈原生转发、生命周期、慢 DoH 取消、JNI join 失败所有权及双 ABI 库修复已落地；重建后用真机重跑 TunNativeDeviceTest 7/7 通过；e2e/consent 仍为一次性模拟器专属（设计边界） |
+| P3-7 | 外部下载器接管（Felldl 等） | ✅ 已完成（真机链路验证） | 2026-12-11 | 直接对接本地 HTTP `/add` 契约，不依赖 MV3 扩展宿主 API；失败自动回落系统下载；真机验证「接管成功 body 一致」与「500 回落并落盘」两条路径；19 条单测 |
 
 图例：⬜ 未开始 · 🟨 进行中 · ✅ 已完成 · ⚠️ 有保留项
 
-> **P0 / P1 / P2 三个阶段已全部完成（2026-12-06）**。下一阶段为 Phase 3，六项均未开始，且本章尚未展开写方案（只有台账里的名字）。
+> **P0 / P1 / P2 已完成；P3 已进入实现收尾。** 本文早期体检数据及分批施工记录保留作历史，不代表当前源码状态。2026-12-07 起按用户要求暂停设备、授权、压力及长时验收，优先补齐剩余实现；未执行的最终验收由用户后续进行，不能据此标为已通过。
 
 ---
 
@@ -662,7 +665,15 @@ update/   多源检查更新
 - 首页快捷卡片、书签/历史列表的每个条目已经是 TextView，读屏能读，但没有「第 N 项，共 M 项」这类列表语义。
 - 界面里大量写死的 `dp` 高度不随系统字号放大，超大字号下可能挤压 —— 属字体缩放适配，未立项。
 
-### P3-4 i18n 真做 ⚠️ 2026-12-06
+### P3-4 i18n 真做（实现完成，逐屏验收移交用户）
+
+> **2026-12-07 当前实现说明**：下文「第一至第三批」与 753 处保留项是历史记录，后续代码已继续完成迁移，不能再据此判断有数百条 UI 文案未做。代理/开发者面板已有 167 个 `p34_*` 引用，其余 18 个面板已静态核对 368 个引用键；更新、插件、网络、阅读及底层用户提示均已有中英资源。此次补齐插件 manifest 示例名称。`I18n.quantity` 及历史数量 `<plurals>` 已实现。中英主资源目前各 796 个字符串键；最终以源码资源文件为准。保留中文限于品牌、语言自称、诊断日志及协议/脚本内容，不要求把它们机械翻译。
+>
+> 本次只做源码与资源整合、必要编译，不重跑设备验收；窄屏/大字号/语言切换逐屏检查由用户后续进行。RTL、多语言扩展、系统语言管理入口、WebView 系统组件本地化不属于本次中英资源化交付范围。最终 `assembleDebug --offline` 编译成功，中英文 796 个字符串键静态核对一致且无重复；`git diff --check` 通过。国际化总量预算由过期的 753 收紧至 180，保留余量用于诊断与协议文本，不代表仍有同等数量 UI 待翻译。
+
+> **2026-12-08 真机验收（TB371FC · Android 14 · arm64-v8a）**：Debug 包安装后逐屏检查通过——中文主页（地址栏/标语/搜索占位/底部提示/快捷方式）、英文主页（per-app locale 切换）、英文菜单 17 格、英文设置面板整屏、中文设置面板整屏、应用内「简体中文 ⇄ English」切换即时重建生效、标签页总览（标签页/全部关闭/新标签页/起始页）、操作 toast（如「请先打开一个网页」）；`uiautomator dump` 确认全部图标按钮的中文读屏名（搜索/刷新/标签页，共 N 个/更多菜单/后退/前进/主页/收藏/功能菜单）。快捷方式与搜索引擎名称按品牌保留，符合设计。
+>
+> 验收中发现并修复一个真实 bug：部分 ROM 在进程启动初期先下发 `en-US` 配置、约 2–4 秒后才纠正为系统语言 `zh-Hans-CN`；`I18n` 跟随系统时持有的是活 `Resources`（后续取词会自动变中文），但 `HomeView` 的文案是构造时一次性写死的，导致冷启动首页停留在英文（地址栏却已是中文）。修复：`HomeView.refreshTexts()` 重绑三处文案，`MainActivity.syncLocaleTexts()` 在 `onResume` / `onConfigurationChanged` 及启动后 600/1800/4000ms 复查 locale，发现变化即 `I18n.init` 并重绑。修复后冷启动全中文，切英文/中文均正常，`testDebugUnitTest` 全绿。
 
 原计划写的是「抽 300+ 条到 strings.xml，建 values-en」。先按同口径数了一遍：**1098 处**（CJK + 全角标点，剥掉注释；含日志文案）。差三倍多，按原估算排期必然翻车，所以这一项拆成「基础设施」+「按界面批次迁移」，先把地基和闸门做好，再一批一批搬。
 
@@ -673,8 +684,8 @@ update/   多源检查更新
 | `i18n/I18n` | 新增。全 Canvas 自绘没有 XML 可以挂 `@string`，所以做统一取词口 `I18n.s(id)` / `I18n.s(id, args)`：持有一份「已按当前语言包装过」的 `Resources`，换语言整体换掉，调用点不用传 Context（自绘视图大量处在静态表、工具方法里，往下传 Context 会污染一片签名） |
 | `data/Prefs` | 增 `lang` 键（空串 = 跟随系统）与 `setLang` |
 | `MicaApp` | 启动时 `I18n.init(this)` 先定语言 —— 任何界面取词之前 |
-| `res/values/strings.xml` | 从 1 条扩到 **169 条**（默认语言 = 简体中文：不认识的语言也落中文，而不是英文空壳） |
-| `res/values-en/strings.xml` | 新增，同 169 条全译 |
+| `res/values/strings.xml` | 从 1 条扩到 **298 条**（默认语言 = 简体中文：不认识的语言也落中文，而不是英文空壳） |
+| `res/values-en/strings.xml` | 新增，同 298 条全译 |
 | `ui/ChromeController` | 地址栏提示、九个无障碍名、加密/明文/拦截提示、状态随动文案（停止加载 / 已收藏 / 标签页共 N 个）全部走资源 |
 | `ui/sheets/MenuSheet` | 整个面板 17 个格子 + 桌面版 UA 两条提示 |
 | `ui/ErrorView` | 11 组错误标题/说明 + 重新加载 / 回到首页 / 错误码 |
@@ -717,12 +728,105 @@ update/   多源检查更新
 | `ui/sheets/TabsOverlay` | 5 | 5 | 0 |
 | `ui/sheets/PromptSheet` | 3 | 3 | 0 |
 
+**第三批及站点信息迁移（2026-12-06）**
+
+- 完成 `AdBlockSheet`、`NightSheet`、`ReadSheet`、`ListSheet`、`DnsSheet` 与 `CertSheet` 的界面文案迁移。列表和站点信息各保留 1 条诊断日志，其余五个面板中文字面量清零。
+- 中英文资源各 **298 键**；硬编码总量 **913 → 792 → 753**，目前涉及 61 个文件（含故意保留的日志与品牌名）。消债测试的 `DONE` 与总上限同步下调。
+- 证书说明、连接参数、混合内容提示使用显式 `\n`，而非会被 Android 折叠的 XML 原始换行；增加一条中英文回归测试。
+- 最终验证：`:app:testDebugUnitTest` **160 用例，0 失败**，`:app:assembleDebug` 成功，`git diff --check` 通过。本轮未完成六个面板逐屏模拟器验收，不将此前截图或历史模拟器运行作为本批完整验收。
+
 **保留项**
 
-- 还剩 **913 处**，集中在 13 个面板与代理/DNS/插件模块（`DevSheet` 119 / `ProxySheet` 96 / `UpdateSheet` 44 / `CertSheet` 40 / `LiteSheet` 40 / `PluginsSheet` 35 …）。后续按面板一批一批搬，每批完成把 `DONE` 表加一行、把 `TOTAL_BUDGET` 往下压。
+- **历史保留项（已由上述最终实现说明取代）**：此处的 753 处是第三批完成时的全源码字面量计数，并非当前剩余 UI 数量。代理/开发者/更新/插件面板及底层提示已继续迁移完成，原待办关闭；日志、协议常量、品牌按设计保留。
 - 工具栏与面板的字号/行高是按中文定的：英文副标题现在会给两行，但**主标题仍是单行省略**（`Widgets.row` 的 title 没动），个别长条目标题在窄屏上还会被截；`icons + 齿` 的齿行宽度也按中文算的。
 - 日志与错误码故意不翻：`Logs.*`、`DnsState.addLog(...)`、mihomo 内核日志全留中文英文混排——这是给开发者排障看的，翻了反而搜不到。
 - 语言切换用 `recreate()`（自绘界面没有局部刷新文案的办法），代价是网页重新加载、滚动位置与未提交的表单状态丢失。可接受，但没有做「保持滚动位置」。
-- 只做了 `values/`（中文）+ `values-en/`（英文）两层。没有 ICU 复数规则：中文没有单复数，英文只能靠 `record(s)`、`%1$d installed` 这类写法糊过去，没有 `<plurals>`；RTL 镜像布局也没做；per-app language（Android 13+ 的 `LocaleManager`）没接，设置里只有跟随系统/中文/英文三档。
+- 语言范围为 `values/`（中文）+ `values-en/`（英文）；后续已经添加 `I18n.quantity` 与历史数量 `<plurals>`，原 `record(s)` 保留项已修复。RTL 镜像布局、Android 13+ `LocaleManager` 系统语言入口不属于本次范围；应用内提供跟随系统/中文/英文三档。
 - WebView 内部 UI（长按菜单、文件选择器、权限弹窗）跟系统语言走，不跟应用内语言 —— 属系统组件，需 `attachBaseContext` 包一层 Context 才能改，收益不抵风险。
 - 字体：英文文案普遍比中文长 1.5–2 倍，自绘按钮多为固定宽度，长文案目前靠单行省略兜着（错误页已实测不破版），但侧边面板类标题在 320dp 小屏上未逐一验。
+
+### P3-5 WebDAV 手动同步（2026-12-06）
+
+**实现范围**
+
+- 设置 → 网络 → WebDAV 同步：完整 HTTPS 文件地址、用户名、密码输入，保存连接、上传本机快照、下载并应用、忘记凭据。上传/下载前明确确认，无后台定时上传。
+- `sync/SyncSnapshot`：版本化 UTF-8 JSON，最多 2 MiB、10,000 书签、512 插件；严格校验版本、重复键、类型、整数范围、URL、Unicode 与 JSON 嵌套复杂度。只允许 HTTP(S) 书签，不含用户名密码 URL。
+- `sync/SyncData`：书签按 URL 事务合并，同地址保留本机，不传播删除。同步 12 项白名单偏好（主题、搜索、字号、图片、收展、夜间、阅读、自动更新），不含广告拦截、脚本权限、语言、站点安全例外、DNS、代理、订阅和凭据。不上传历史、标签、Cookie、插件代码或插件存储。
+- 插件状态只匹配本机已安装插件，远端可以关闭，但不能开启本机已关闭的插件，启用仍由本机操作；不导入安装/权限同意记录。
+- `sync/WebDavClient`：15 秒连接/读取超时，GET/PUT 均禁重定向与缓存；GET 404 表示尚无文件，PUT 创建使用 `If-None-Match: *`，覆盖要求强 ETag 的 `If-Match`；409/412 报告冲突，缺少/弱 ETag 拒绝覆盖。使用系统证书校验，不放宽 TLS。
+- `sync/SyncCredentials`：AndroidKeyStore AES-256-GCM + 随机 IV + AAD，AtomicFile 原子落盘至 `noBackupFilesDir`，不进入系统备份；忘记连接同时删除密文和密钥。界面不缓存表单状态、不提交自动填充，错误信息不暴露端点或密码。
+
+**边界与验收保留项**
+
+- WebDAV 父目录需预先存在，服务端必须支持条件写入；不自动建目录，不做跨设备自动双向合并。上传会替换远端快照，保留远端书签须先下载。
+- **未实现可选端到端加密**：HTTPS 保护传输，但 WebDAV 管理员仍可读取或篡改远端文件。面板已明确提示，请使用可信服务。
+- SQLite 书签合并与 SharedPreferences 提交不能跨库原子化；设置落盘失败会明确提示书签可能已合并，可幂等重试。
+- 设备验收（API 36 / x86_64 模拟器）：设置中的 WebDAV 入口、英文说明/字段/四个操作均可见，空地址保存被拒绝并恢复操作状态。新增 `SyncDeviceTest` 四项 instrumentation 测试全绿：真实 AndroidKeyStore 非导出密钥与凭据保存/重载/覆盖/删除、SQLite 合并与偏好应用/重复导入幂等、六类恶意快照零写入、Android 真实 TLS GET 404 → 条件 PUT → GET → 清测试数据 → 导入恢复。测试使用唯一命名空间、隔离数据库实例，结束恢复并清理，已有凭据或密钥存在时拒绝运行凭据测试。
+- 新增 `WebDavHttpsIntegrationTest` 五项真实本地 TLS 测试：创建与覆盖、并发创建冲突、并发覆盖冲突、五种重定向禁止跟随、认证失败。只绑定回环地址，客户端只在测试连接注入专用证书信任，不修改全局 TLS 或生产信任策略。
+- 验收边界：上述是真实 Android 存储/网络栈及本地 HTTPS 协议服务验证，不声称已连接用户商业 WebDAV、ARM64 实体机或完成两台实体设备联调；这些属于服务商/设备兼容性覆盖，不阻塞当前手动快照功能交付。父目录预建、强 ETag 条件写入仍为服务要求。
+- 最终验证：`:app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --offline` 成功，**201 项 JVM 测试全绿（同步 32 项）+ 4 项 Android 设备测试全绿**，双 ABI Debug APK 与设备测试 APK 生成成功；`git diff --check` 通过。手动快照范围完成，可选端到端加密不在本次交付中。
+
+### P3-6 TUN 全局代理（实现已完成，最终设备验收由用户后续进行）
+
+**实现与边界**
+
+- 独立 `TunVpnService` 建立双栈默认路由，同进程 `hev-socks5-tunnel` 接收 TUN，转发到已运行的 mihomo SOCKS5 端口；没有把另一进程的 FD 数字直接传给 mihomo，也没有让只支持 DNS 的旧服务接管全流量。
+- 原生依赖固定为 hev-socks5-tunnel 2.19.3 / `c5584feca8f6df70ee53eb2879e034b849a3d15a`，附源码锁、构建脚本、readiness 补丁与许可证；打包 ARM64/x86_64 库。Java 持有 FD，native 借用，stop/join 后才关闭。
+- 只在用户显式请求、内核就绪并获得 VPN 授权后启动；无自动重连。DNS VPN 与 TUN 互斥。内核会话代数变化或 native 退出即关闭 VPN、释放路由，恢复直连；**不是 kill-switch，不保证失败时阻断流量**。
+- 为避免 mihomo 出站环路，排除整个 Mica UID；其他应用进入 TUN，浏览器 WebView 保持显式代理，浏览器原生网络请求不受本 VPN 覆盖。未提供任意逐应用选择列表。
+- 修复启动被系统拒绝后 reservation 泄漏、停止不存在服务后卡 STOPPING、健康会话重复 START 后状态不恢复 RUNNING。DNS 协调器补充取消旧授权、消费一次性回调和启动异常处理，Activity 销毁时清 pending action。
+
+**本轮实际验收（Medium_Phone_API_36 / Android 16 / x86_64）**
+
+| 场景 | 结果 |
+| --- | --- |
+| VPN 关闭负对照 | 独立 APK/UID 10219 对 `192.0.2.2`、`2001:db8::2` 的 TCP/UDP 四路均超时，0/4 符合预期 |
+| 真实生产 mihomo + TUN | 四路 nonce 回显 4/4；重复 START 后再测 4/4；另起新会话再测 4/4 |
+| 夹具证据 | 主机 SOCKS 日志记录 IPv4/IPv6 `tcp_forward` / `udp_forward` 与探针相同 nonce；没有让探针 UID 绕过 VPN |
+| readiness 与统计 | Java RUNNING、native ready/running、system VPN 同时为真；重复启动前后 core generation 保持 2，TX/RX 计数持续增长（942/870 → 1487/1363 包），无清零重启 |
+| 停止真实 core | 返回 FAILED / `Mihomo core stopped or restarted`；native ready/running=false、system VPN=false；随后相同独立 UID 对 `10.0.2.2` 的直接 TCP/UDP 回显 2/2 |
+| 正常停止 VPN | STOPPED、native 退出、system VPN 消失，core 仍运行；独立 UID 直接 TCP/UDP 回显 2/2；结束夹具后清理 core |
+| Native / 状态回归 | `TunNativeDeviceTest` 六项通过：无效配置、重复 native start、初始化期间 stop、FD 仍由 Java 持有、拒绝前台启动、停止不存在服务 |
+| 构建与 JVM | 全量 219 项 JVM 测试，0 失败/错误/跳过（含九项 DNS 授权回归）；双 ABI Debug 与 AndroidTest APK 构建成功；主机 SOCKS 夹具三项自测通过 |
+
+测试工具位于 `tools/tun-probe/`，独立签名且不共享 Mica UID。首轮 IPv4 使用 `198.18.0.2` 撞入生产 mihomo 的 `198.18.0.0/16` fake-IP 池，只有 IPv6 通过；已将测试目标改为 `192.0.2.2`，不修改生产 fake-IP 或路由策略来迁就测试。设备 instrumentation 的 shell exit code 不能代替断言结果，本轮读取了实际 `OK` / `passed` 字段。
+
+**最终实现补充与验收移交（2026-12-07）**
+
+- JNI 的 `pthread_join` 失败不再清空 joinable/运行所有权；Java 清理失败保留 borrowed FD、配置和 owner，阻止后续会话与 DNS 误占 VPN 槽。停止操作在串行队列主动清理，不依赖系统绑定服务的 `onDestroy`；迟到 STOP、旧 monitor、销毁与撤销回调均受 epoch 约束。
+- DoH 使用独立 socket 生命周期锁；connect/握手前登记连接，关闭主动中断握手/响应读取与队列重试。DNS 停止后禁止新建 UDP 回退或旧任务回写 TUN；join/await 共用有界期限，失败保留资源占用并记录错误，不伪报停止。系统域名解析的取消仍受平台限制。
+- 原生源码补丁、source-lock 已同步，ARM64/x86_64 库已重建并校验 16 KB LOAD 对齐；补充 Release JNI 类/方法保留规则。已有记录中的最终 JVM 回归为 241 项通过，此数字是此前执行结果，不代表本次重新验收。
+- 真实系统授权拒绝/同意、Activity 重建后陈旧授权不自启、Settings 遗忘 VPN 撤销曾在 API 36 模拟器通过，证据位于 `build/consent-evidence-final/`；该次 APK 早于最新 native join 库重建，因此不冒充最终二进制整体验收。仅设置 app-op deny 不会即时撤销已运行 VPN，不能当作撤销证据。
+- 既有 DNS→TUN、TUN 活动拒绝 DNS、TUN→DNS→TUN、立即取消恢复验收记录保留；新增高频启停、native 退出/恢复、DNS 白名单探针及持续负载工具已实现，但最新产物的统一设备回归、长时流量与 ARM64 实机兼容性**未完成**。
+- **按用户 2026-12-07 最新要求，停止进一步设备/压力验收，转为实现交付。** 用户之后自行验收；不再把待验收当作剩余开发，也不将未运行项目填写为通过。测试 fixture 会覆盖 core 配置，只允许用于明确的一次性测试环境，不在用户日用设备上直接运行。
+- 支持边界不变：非 kill-switch；失败正常清理后恢复直连；Mica UID 排除防环；无自动重连与任意逐应用选择器；中英之外的本地化及各 Android/OEM/真实上游兼容性不作已验证承诺。
+
+---
+
+### P3-7 外部下载器接管（Felldl 等，2026-12-11）
+
+**为什么要自己做对接，而不是装扩展。** Felldl 官方只发布 Chrome MV3 扩展，扩展依赖 `chrome.downloads` / `chrome.cookies` / `chrome.contextMenus` / `chrome.notifications` 等宿主 API；Mica 的插件体系既没有这些 API，清单格式也不同（Mica 只认顶层 `js` / `css` 两个字段，Felldl 的 `content_scripts` 本身还是空数组）。所以直接把扩展导进来必然报「清单里 js / css 都是空的」——这是格式不兼容，不是解析 bug。
+
+**实现方式。** 绕过扩展，直接对接 Felldl 暴露的本地 HTTP 契约（默认 `127.0.0.1:8899`）：
+
+```
+GET  /ping                                  → {"ok":true,"app":"felldl","version":"..."}
+POST /add?token=<token>                     → {"ok":true,"id":"..."}
+     {"url","referer","cookie","file_name","headers":{"User-Agent"}}
+```
+
+- 新增 `download/ExternalDownloader`：配置存取（开关 / 端口 / token / 跳过扩展名）、URL 过滤、阻塞式 ping 与 submit。
+- `web/PageCallbacks#onDownload` 改为「先尝试外部下载器，失败回落 `DownloadManager`」；Cookie 在主线程从 `CookieManager` 取好后交给后台线程，避免跨线程碰 WebView。
+- 设置入口位于「设置 → 关于 → 外部下载器」，面板内含开关、端口、token、跳过扩展名、测试连接、保存。
+- 安全与稳健性：只接管 `http(s)`；不接管 loopback（`localhost` / `127.x` / `[::1]` / `0.0.0.0`），避免把本地服务地址丢给下载器造成环路；同一 URL 3 秒内去重；连接超时 2 秒、读取超时 6 秒，失败立刻回落，不会让用户干等；响应上限 256 KiB。
+
+**真机验证（TB371FC / Android 14 / arm64-v8a）。** 用本机 mock 服务复现 Felldl 契约（`adb reverse tcp:8899` + 局域网地址作为下载源）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 「测试连接」 | 面板显示「连接成功：Felldl mock-1.0」 |
+| 接管成功 | mock 收到 `POST /add`，body 为 `{"url":"…/file.zip","referer":"…","file_name":"probe.bin","headers":{"User-Agent":"Mozilla/5.0 …"}}`，浏览器自身不下载 |
+| 下载器返回 500 | toast「外部下载器未响应，改用系统下载（HTTP 500 …）」，随后系统下载把 `probe.bin` 落到 `/sdcard/Download` |
+| 设置持久化 | `extdl_enabled/port/token/skip_exts` 写入 `mica_prefs.xml`；默认关闭，避免下载器未运行时每次下载都先等超时 |
+
+**边界。** 只覆盖 Felldl 这一类「本地 HTTP 服务型」下载器；不实现 MV3 扩展宿主，也不解释 `manifest_version: 3` 的扩展包。接管默认关闭，需要用户自行开启并确认下载器在运行。

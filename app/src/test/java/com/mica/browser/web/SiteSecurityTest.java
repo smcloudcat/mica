@@ -10,6 +10,10 @@ import org.junit.Test;
 /** 传输安全策略：混合内容判定、明文升级、提示文案。 */
 public class SiteSecurityTest {
 
+    private static String warningFor(String url, int blocked) {
+        return SiteSecurity.warningFor(url, blocked, com.mica.browser.i18n.TestStrings.ZH);
+    }
+
     // ---------------------------------------------------------------- 混合内容
 
     @Test
@@ -106,18 +110,28 @@ public class SiteSecurityTest {
 
     @Test
     public void http页面提示未加密() {
-        assertEquals("此页面未加密", SiteSecurity.warningFor("http://a.com", 0));
+        assertEquals("此页面未加密", warningFor("http://a.com", 0));
     }
 
     @Test
     public void 有拦截时提示条数() {
         assertEquals("已拦截 3 项不安全内容",
-                SiteSecurity.warningFor("https://a.com", 3));
+                warningFor("https://a.com", 3));
     }
 
     @Test
     public void 干净的https页面不提示() {
-        assertNull(SiteSecurity.warningFor("https://a.com", 0));
+        assertNull(warningFor("https://a.com", 0));
+    }
+
+    @Test
+    public void english_warnings_preserve_security_state_and_count() {
+        assertEquals("This page is not encrypted", SiteSecurity.warningFor("http://a.com", 0,
+                com.mica.browser.i18n.TestStrings.EN));
+        assertEquals("Blocked 3 insecure items", SiteSecurity.warningFor("https://a.com", 3,
+                com.mica.browser.i18n.TestStrings.EN));
+        assertNull(SiteSecurity.warningFor("https://a.com", 0,
+                com.mica.browser.i18n.TestStrings.EN));
     }
 
     // ---------------------------------------------------------------- 主机解析

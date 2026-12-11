@@ -1,5 +1,8 @@
 package com.mica.browser.browser;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import android.app.Activity;
 import android.view.ViewGroup;
 
@@ -137,7 +140,7 @@ public final class TabManager {
     public void onRenderGone(BrowserTab tab) {
         int idx = tabs.indexOf(tab);
         if (idx < 0) return;
-        host.toast("页面渲染进程已崩溃，已关闭该标签");
+        host.toast(I18n.s(R.string.p34_module_renderer_crashed));
         destroy(tab);
         tabs.remove(idx);
         if (tabs.isEmpty()) {

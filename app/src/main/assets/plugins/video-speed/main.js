@@ -33,7 +33,7 @@
       btn.textContent = r + 'x';
       try { Mica.store('video_speed', String(r)); } catch (err) {}
       applyAll(r);
-      try { Mica.toast('倍速 ' + r + 'x'); } catch (err) {}
+      try { Mica.toast('Speed ' + r + 'x'); } catch (err) {}
     }, true);
     document.body.appendChild(btn);
     return btn;

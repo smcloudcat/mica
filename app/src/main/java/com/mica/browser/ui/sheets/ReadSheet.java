@@ -9,6 +9,8 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.mica.browser.MainActivity;
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.data.Prefs;
 import com.mica.browser.ui.Icons;
@@ -31,12 +33,13 @@ public final class ReadSheet {
 
     public static void show(MainActivity a, Theme t) {
         Sheet s = new Sheet(a, t);
-        s.title("阅读模式");
+        s.title(I18n.s(R.string.menu_reader));
 
         BrowserTab cur = a.current();
         boolean canRead = cur != null && cur.web != null && !cur.isHome && !cur.error;
-        s.subtitle(cur != null && cur.reading ? "当前页已在阅读模式"
-                : (canRead ? "提取正文，去掉广告与侧栏" : "先打开一篇文章"));
+        s.subtitle(cur != null && cur.reading ? I18n.s(R.string.read_sub_reading)
+                : (canRead ? I18n.s(R.string.read_sub_ready)
+                        : I18n.s(R.string.read_sub_none)));
 
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 20));
@@ -55,14 +58,14 @@ public final class ReadSheet {
         inner.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 14), Ui.dpi(a, 20), Ui.dpi(a, 16));
 
         LinearLayout head = Ui.row(a);
-        head.addView(Ui.text(a, "正文字号", 14f, t.textPrimary),
+        head.addView(Ui.text(a, I18n.s(R.string.read_font), 14f, t.textPrimary),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         final int startPct = ReadMath.clampFont(Prefs.readFont(a));
         TextView val = Ui.boldText(a, startPct + "%", 13f, t.accent);
         head.addView(val);
         inner.addView(head);
 
-        TextView preview = Ui.text(a, "正文示例：一只猫在窗台晒太阳。", 14f, t.textSecondary);
+        TextView preview = Ui.text(a, I18n.s(R.string.read_sample), 14f, t.textSecondary);
         preview.setTextSize(TypedValue.COMPLEX_UNIT_PX, ReadMath.pxOf(startPct));
         preview.setLineSpacing(Ui.dp(a, 4f), 1f);
         preview.setPadding(0, Ui.dpi(a, 10), 0, 0);
@@ -110,11 +113,13 @@ public final class ReadSheet {
 
         LinearLayout inner2 = Ui.column(a);
         inner2.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 14), Ui.dpi(a, 20), Ui.dpi(a, 16));
-        inner2.addView(Ui.text(a, "配色", 14f, t.textPrimary));
+        inner2.addView(Ui.text(a, I18n.s(R.string.read_colors), 14f, t.textPrimary));
 
         LinearLayout chips = Ui.row(a);
         chips.setPadding(0, Ui.dpi(a, 12), 0, 0);
-        String[] labels = {"浅色", "护眼", "深色"};
+        String[] labels = {I18n.s(R.string.read_theme_light),
+                I18n.s(R.string.read_theme_sepia),
+                I18n.s(R.string.read_theme_dark)};
         int[] values = {ReadMath.THEME_LIGHT, ReadMath.THEME_SEPIA, ReadMath.THEME_DARK};
         int curTheme = ReadMode.userTheme(a);
         for (int i = 0; i < labels.length; i++) {
@@ -136,12 +141,13 @@ public final class ReadSheet {
         card3.setLayoutParams(copyOf(clp));
         body.addView(card3);
 
-        String action = cur != null && cur.reading ? "退出阅读模式" : "对当前页开始阅读";
-        String sub = canRead ? "正文铺满全屏，再执行一次还原页面"
-                : "需要先在网页上打开一篇文章";
+        String action = cur != null && cur.reading ? I18n.s(R.string.read_exit)
+                : I18n.s(R.string.read_enter);
+        String sub = canRead ? I18n.s(R.string.read_enter_sub)
+                : I18n.s(R.string.read_no_page_sub);
         LinearLayout actionRow = Widgets.row(a, t, Icons.READ, action, sub, null, v -> {
             if (!canRead) {
-                a.toast("先去打开一篇文章");
+                a.toast(I18n.s(R.string.read_need_page));
                 return;
             }
             s.dismiss();
@@ -155,10 +161,7 @@ public final class ReadSheet {
         // ---------------- 说明
         LinearLayout tip = Ui.column(a);
         tip.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 4), Ui.dpi(a, 20), Ui.dpi(a, 16));
-        tip.addView(Ui.text(a,
-                "正文提取在页面内完成，不上传任何内容。退出阅读模式时原页面不会被重载，"
-                        + "滚动位置和播放进度都还在。个别站点限制内联样式，可能出现排版简陋但内容完整。",
-                11.5f, t.textTertiary));
+        tip.addView(Ui.text(a, I18n.s(R.string.read_note), 11.5f, t.textTertiary));
         body.addView(tip);
 
         s.show();

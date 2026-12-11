@@ -1,5 +1,6 @@
 package com.mica.browser.update;
 
+import com.mica.browser.i18n.I18n;
 import com.mica.browser.app.Logs;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -79,8 +80,8 @@ public final class UpdateScheduler {
             if (nm == null) return;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 NotificationChannel ch = new NotificationChannel(
-                        CHANNEL, "版本更新", NotificationManager.IMPORTANCE_DEFAULT);
-                ch.setDescription("发现新版本时提醒");
+                        CHANNEL, I18n.s(R.string.p34_module_update_channel), NotificationManager.IMPORTANCE_DEFAULT);
+                ch.setDescription(I18n.s(R.string.p34_module_update_channel_desc));
                 ch.setShowBadge(true);
                 nm.createNotificationChannel(ch);
             }
@@ -99,9 +100,9 @@ public final class UpdateScheduler {
             }
             PendingIntent pi = PendingIntent.getActivity(c, NOTIFY_ID, i, flags);
 
-            String title = "发现新版本 " + (r.tag == null ? "" : r.tag);
-            String text = "当前 v" + r.currentVersion
-                    + "，点击查看更新说明" + (r.apkSize > 0 ? "（约 " + mb(r.apkSize) + "）" : "");
+            String title = I18n.s(R.string.p34_module_new_version, r.tag == null ? "" : r.tag);
+            String text = I18n.s(R.string.p34_module_update_notification, r.currentVersion)
+                    + (r.apkSize > 0 ? I18n.s(R.string.p34_module_approx_size, mb(r.apkSize)) : "");
 
             Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? new Notification.Builder(c, CHANNEL)

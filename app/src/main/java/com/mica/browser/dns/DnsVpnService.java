@@ -1,5 +1,8 @@
 package com.mica.browser.dns;
 
+import com.mica.browser.R;
+import com.mica.browser.i18n.I18n;
+
 import com.mica.browser.app.Logs;
 import com.mica.browser.app.AppExecutors;
 import android.app.Notification;
@@ -14,7 +17,6 @@ import android.os.Build;
 import android.os.ParcelFileDescriptor;
 
 import com.mica.browser.MainActivity;
-import com.mica.browser.R;
 
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -24,12 +26,36 @@ import java.net.InetAddress;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 本地 DNS 代理：通过 VpnService 只接管 DNS 流量（10.111.222.2:53），
  * 转发到用户选择的明文 DNS 或 DoH 服务器，实现应用内 DNS 切换。
  */
 public class DnsVpnService extends VpnService {
+
+    // Resource creation/teardown is serialized across service instances. A stopped barrier
+    // is released only after the old reader AND all upstream tasks have actually exited.
+    private static final ExecutorService CONTROL = Executors.newSingleThreadExecutor(
+            AppExecutors.factory("dns-control"));
+    private static final AtomicLong EPOCH = new AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicInteger LIVE =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static volatile DnsVpnService statusOwner;
+    private static final String EXTRA_EPOCH = "requestEpoch";
+    private volatile boolean stopping;
+    private boolean initialized;
+    private boolean released;
+    private volatile long requestedEpoch;
+    private volatile boolean destroyRequested;
+
+    public static boolean isStopped() { return LIVE.get() == 0; }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        LIVE.incrementAndGet();
+    }
 
     public static final String ACTION_START = "com.mica.browser.dns.START";
     public static final String ACTION_STOP = "com.mica.browser.dns.STOP";
@@ -57,8 +83,10 @@ public class DnsVpnService extends VpnService {
     private String upstreamIp = "223.5.5.5";
 
     public static void start(Context ctx, String id, String mode, String ip, String doh, String label) {
+        if (com.mica.browser.vpn.TunVpnService.isActive()) return;
         Intent i = new Intent(ctx, DnsVpnService.class);
         i.setAction(ACTION_START);
+        i.putExtra(EXTRA_EPOCH, EPOCH.incrementAndGet());
         i.putExtra(EXTRA_ID, id);
         i.putExtra(EXTRA_MODE, mode);
         i.putExtra(EXTRA_SERVER, ip);
@@ -68,60 +96,102 @@ public class DnsVpnService extends VpnService {
     }
 
     public static void stop(Context ctx) {
-        Intent i = new Intent(ctx, DnsVpnService.class);
-        i.setAction(ACTION_STOP);
-        ctx.startService(i);
+        EPOCH.incrementAndGet(); // Also invalidates a START intent not yet delivered.
+        if (LIVE.get() > 0) {
+            // The system binds an established VpnService. stopService alone can
+            // leave it bound, so onDestroy never runs to close the TUN. Request
+            // teardown explicitly before stopping the started-service lifetime.
+            ctx.startService(new Intent(ctx, DnsVpnService.class).setAction(ACTION_STOP));
+        } else {
+            ctx.stopService(new Intent(ctx, DnsVpnService.class));
+        }
+    }
+
+    private boolean current(long epoch) {
+        return !stopping && requestedEpoch == epoch && EPOCH.get() == epoch
+                && !com.mica.browser.vpn.TunVpnService.isActive();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null) return START_NOT_STICKY;
-        String action = intent.getAction();
-        if (ACTION_STOP.equals(action)) {
+        // Even an invalidated START was delivered through startForegroundService.
+        // Acknowledge its foreground deadline before deciding whether it is still current.
+        if (intent != null && ACTION_START.equals(intent.getAction())) {
+            String foregroundLabel = intent.getStringExtra(EXTRA_LABEL);
+            try {
+                startForegroundCompat(foregroundLabel != null ? foregroundLabel
+                        : I18n.s(R.string.p34_network_dns_proxy));
+            } catch (Throwable error) {
+                Logs.w("dns", "Foreground DNS service failed", error);
+                shutdown();
+                stopSelfResult(startId);
+                return START_NOT_STICKY;
+            }
+        }
+        if (intent == null || ACTION_STOP.equals(intent.getAction())) {
             shutdown();
-            stopSelf();
+            stopSelfResult(startId);
             return START_NOT_STICKY;
         }
-        mode = intent.getStringExtra(EXTRA_MODE);
-        if (mode == null) mode = "udp";
-        upstreamIp = intent.getStringExtra(EXTRA_SERVER);
-        if (upstreamIp == null || upstreamIp.isEmpty()) upstreamIp = "223.5.5.5";
-        String doh0 = intent.getStringExtra(EXTRA_DOH);
-        String label = intent.getStringExtra(EXTRA_LABEL);
-        String id = intent.getStringExtra(EXTRA_ID);
-
-        startForegroundCompat(label != null ? label : "DNS 代理");
-
-        DnsState.running = true;
-        DnsState.mode = mode;
-        DnsState.label = label == null ? "" : label;
-        DnsState.serverId = id == null ? "custom" : id;
-
-        final String doh = doh0;
-        // 初始化可能涉及网络，放到后台线程，避免阻塞主线程
-        AppExecutors.run(() -> {
+        final long epoch = intent.getLongExtra(EXTRA_EPOCH, -1);
+        if (!ACTION_START.equals(intent.getAction()) || epoch != EPOCH.get()
+                || stopping || com.mica.browser.vpn.TunState.isActive()) {
+            stopSelfResult(startId);
+            return START_NOT_STICKY;
+        }
+        requestedEpoch = epoch;
+        final String requestedMode = intent.getStringExtra(EXTRA_MODE);
+        final String ip = intent.getStringExtra(EXTRA_SERVER);
+        final String doh = intent.getStringExtra(EXTRA_DOH);
+        final String label = intent.getStringExtra(EXTRA_LABEL);
+        final String id = intent.getStringExtra(EXTRA_ID);
+        executeControl(() -> {
+            if (!current(epoch)) return;
+            // Do not replace configuration until all old tasks have stopped using it.
+            if (initialized) {
+                cleanupResources();
+                initialized = false;
+            }
+            if (!current(epoch)) return;
+            initialized = true;
+            statusOwner = this;
+            mode = requestedMode == null ? "udp" : requestedMode;
+            upstreamIp = ip == null || ip.isEmpty() ? "223.5.5.5" : ip;
+            DnsState.running = true;
+            DnsState.mode = mode;
+            DnsState.label = label == null ? "" : label;
+            DnsState.serverId = id == null ? "custom" : id;
             if ("doh".equals(mode) && doh != null && !doh.isEmpty()) {
                 try {
-                    // 传入上游 IP 作为候选，避免依赖域名解析（VPN 起来后解析会递归）
                     dohClient = new DohClient(doh, upstreamIp);
                     dohClient.presolve();
+                    if (!current(epoch)) {
+                        dohClient.closeQuietly();
+                        dohClient = null;
+                        cleanupResources();
+                        return;
+                    }
                     DnsState.addLog("DoH 就绪: " + dohClient.host());
                 } catch (Throwable t) {
-                    DnsState.lastError = "DoH 初始化失败: " + t.getMessage();
-                    DnsState.addLog(DnsState.lastError);
+                    if (current(epoch)) {
+                        DnsState.lastError = I18n.s(R.string.p34_network_doh_init_failed, t.getMessage());
+                        DnsState.addLog(DnsState.lastError);
+                    }
+                    if (dohClient != null) dohClient.closeQuietly();
                     dohClient = null;
                     mode = "udp";
                 }
             }
-            startProxy();
+            // stop() may have arrived during blocking hostname resolution.
+            if (current(epoch)) startProxy(epoch, startId);
         });
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private void startForegroundCompat(String label) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "DNS 代理",
+            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, I18n.s(R.string.p34_network_dns_proxy),
                     NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
@@ -132,7 +202,7 @@ public class DnsVpnService extends VpnService {
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
-        b.setContentTitle("Mica · DNS 代理运行中")
+        b.setContentTitle(I18n.s(R.string.p34_network_dns_notification))
                 .setContentText(label)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setOngoing(true)
@@ -150,13 +220,14 @@ public class DnsVpnService extends VpnService {
             try {
                 startForeground(NOTIFICATION_ID, n);
             } catch (Throwable e) {
-                Logs.w("dns", "带 FGS 类型的前台通知失败，已退回普通通知", e);
+                Logs.w("dns", "DNS foreground notification failed", e);
+                throw new IllegalStateException("Cannot start foreground DNS service", e);
             }
         }
     }
 
-    private void startProxy() {
-        if (running) return;
+    private void startProxy(long epoch, int startId) {
+        if (running || !current(epoch)) return;
         try {
             Builder b = new Builder();
             b.setSession("Mica DNS");
@@ -164,16 +235,19 @@ public class DnsVpnService extends VpnService {
             b.addDnsServer(TUN_DNS);
             b.addRoute(TUN_DNS, 32);
             b.setMtu(1500);
-            b.setBlocking(true);
+            // A blocking TUN read can survive close() on another thread, keeping
+            // cleanup's join (and the DNS -> TUN barrier) stuck indefinitely.
+            b.setBlocking(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 b.setMetered(false);
             }
             tun = b.establish();
             if (tun == null) {
-                DnsState.lastError = "VPN 未授权";
+                DnsState.lastError = I18n.s(R.string.p34_network_vpn_unauthorized);
                 DnsState.addLog("无法建立 TUN（未授权）");
                 DnsState.running = false;
-                stopSelf();
+                cleanupResources();
+                stopSelfResult(startId);
                 return;
             }
             tunIn = new FileInputStream(tun.getFileDescriptor());
@@ -182,7 +256,8 @@ public class DnsVpnService extends VpnService {
             DnsState.lastError = t.getMessage() == null ? t.toString() : t.getMessage();
             DnsState.addLog("建立 TUN 失败: " + DnsState.lastError);
             DnsState.running = false;
-            stopSelf();
+            cleanupResources();
+            stopSelfResult(startId);
             return;
         }
 
@@ -206,8 +281,13 @@ public class DnsVpnService extends VpnService {
         byte[] buf = new byte[32768];
         while (running) {
             try {
-                int len = tunIn.read(buf);
-                if (len <= 0) continue;
+                // FileInputStream/IoBridge can poll on EAGAIN even for an
+                // O_NONBLOCK FD. Read through Os directly so stop can join us.
+                int len = android.system.Os.read(tun.getFileDescriptor(), buf, 0, buf.length);
+                if (len <= 0) {
+                    Thread.sleep(30);
+                    continue;
+                }
                 byte[] pkt = Arrays.copyOf(buf, len);
                 if (len < 28) continue;
                 if ((pkt[0] >> 4) != 4) continue;
@@ -235,6 +315,7 @@ public class DnsVpnService extends VpnService {
         long start = System.currentTimeMillis();
         try {
             byte[] answer = resolve(query);
+            if (!running || stopping) return;
             if (answer == null || answer.length < 12) {
                 DnsState.errors++;
                 fail(rawPacket, query);
@@ -242,13 +323,14 @@ public class DnsVpnService extends VpnService {
             }
             byte[] reply = IpPackets.buildUdpReply(rawPacket, answer);
             synchronized (this) {
-                if (tunOut != null) {
+                if (running && !stopping && tunOut != null) {
                     tunOut.write(reply);
                 }
             }
             DnsState.queries++;
             DnsState.lastLatencyMs = System.currentTimeMillis() - start;
         } catch (Throwable t) {
+            if (!running || stopping) return;
             DnsState.errors++;
             String m = t.getMessage();
             DnsState.lastError = m == null ? t.toString() : m;
@@ -263,7 +345,7 @@ public class DnsVpnService extends VpnService {
             if (body == null) return;
             byte[] reply = IpPackets.buildUdpReply(rawPacket, body);
             synchronized (this) {
-                if (tunOut != null) tunOut.write(reply);
+                if (running && !stopping && tunOut != null) tunOut.write(reply);
             }
         } catch (Throwable e) {
             Logs.w("dns", "回写 DNS 响应失败，本次查询无结果", e);
@@ -271,10 +353,12 @@ public class DnsVpnService extends VpnService {
     }
 
     private byte[] resolve(byte[] query) throws Exception {
+        requireRunning();
         if ("doh".equals(mode) && dohClient != null) {
             try {
                 return dohClient.query(query);
             } catch (Throwable t) {
+                requireRunning();
                 DnsState.addLog("DoH 失败，回退 UDP: " + t.getMessage());
                 return resolveUdp(query);
             }
@@ -282,66 +366,141 @@ public class DnsVpnService extends VpnService {
         return resolveUdp(query);
     }
 
-    private byte[] resolveUdp(byte[] query) throws Exception {
-        DatagramSocket sock = udpSocket;
-        boolean owned = false;
-        if (sock == null) {
-            sock = new DatagramSocket();
-            sock.setSoTimeout(4000);
-            protect(sock);
-            owned = true;
+    private void requireRunning() throws java.io.IOException {
+        if (!running || stopping || Thread.currentThread().isInterrupted()) {
+            throw new java.io.IOException("DNS proxy stopped");
         }
-        try {
-            InetAddress addr = InetAddress.getByName(upstreamIp);
-            synchronized (DnsVpnService.this) {
-                sock.send(new DatagramPacket(query, query.length, addr, 53));
-                byte[] res = new byte[4096];
-                DatagramPacket in = new DatagramPacket(res, res.length);
-                sock.receive(in);
-                return Arrays.copyOf(in.getData(), in.getLength());
+    }
+
+    private byte[] resolveUdp(byte[] query) throws Exception {
+        requireRunning();
+        DatagramSocket sock = udpSocket;
+        // Never create untracked fallback sockets: cleanup must be able to cancel every receive.
+        if (sock == null) throw new java.io.IOException("DNS UDP socket unavailable");
+        InetAddress addr = InetAddress.getByName(upstreamIp);
+        synchronized (sock) {
+            requireRunning();
+            sock.send(new DatagramPacket(query, query.length, addr, 53));
+            byte[] res = new byte[4096];
+            DatagramPacket in = new DatagramPacket(res, res.length);
+            sock.receive(in);
+            requireRunning();
+            return Arrays.copyOf(in.getData(), in.getLength());
+        }
+    }
+
+    private void executeControl(Runnable action) {
+        CONTROL.execute(() -> {
+            if (!runControlSafely(action)) {
+                // Keep LIVE/statusOwner and resource references intact: the barrier must
+                // not open after failed cleanup, but an uncaught error must not kill the app.
+                stopping = true;
+                running = false;
             }
-        } finally {
-            if (owned) sock.close();
+        });
+    }
+
+    static boolean runControlSafely(Runnable action) {
+        try {
+            action.run();
+            return true;
+        } catch (Throwable failure) {
+            DnsState.lastError = "DNS lifecycle cleanup failed: " + failure;
+            Logs.w("dns", DnsState.lastError, failure);
+            return false;
         }
     }
 
     private void shutdown() {
+        stopping = true;
         running = false;
-        DnsState.running = false;
+        stopForeground(true);
+        // Defer teardown behind any in-flight DNS initialization on the same serial lane.
+        executeControl(() -> {
+            cleanupResources();
+            if (statusOwner == this) {
+                statusOwner = null;
+                DnsState.running = false;
+                DnsState.addLog("DNS 代理已停止");
+            }
+        });
+    }
+
+    /** Must run on CONTROL, after the worker and every upstream task have stopped. */
+    private void cleanupResources() {
+        // Drain any writer before closing the shared FD; no task may touch a reused FD.
+        synchronized (this) { running = false; }
+        Thread oldWorker = worker;
+        if (oldWorker != null) oldWorker.interrupt();
         try {
-            if (worker != null) worker.interrupt();
-        } catch (Exception e) {
-            // 忽略：中断信号本身失败不影响后续 close 收尾
-            Logs.d("dns", "interrupt worker 失败", e);
-        }
-        if (pool != null) pool.shutdownNow();
-        try {
-            if (tunIn != null) tunIn.close();
-        } catch (Exception e) {
-            Logs.d("dns", "关闭 tunIn 失败", e);
-        }
-        try {
-            if (tunOut != null) tunOut.close();
-        } catch (Exception e) {
-            Logs.d("dns", "关闭 tunOut 失败", e);
-        }
-        try {
-            if (tun != null) tun.close();
+            if (tun != null) tun.close(); // Closing the VPN FD wakes the blocking reader.
         } catch (Exception e) {
             Logs.d("dns", "关闭 tun 失败", e);
         }
+        if (pool != null) pool.shutdownNow();
         try {
             if (udpSocket != null) udpSocket.close();
         } catch (Exception e) {
             Logs.d("dns", "关闭 udpSocket 失败", e);
         }
         if (dohClient != null) dohClient.closeQuietly();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        if (!joinUntil(oldWorker, deadline) || !awaitUntil(pool, deadline)) {
+            // Fail closed: retain ownership/barrier and never publish stopped while an old task lives.
+            throw new IllegalStateException("DNS threads did not stop after network cancellation");
+        }
+        closeQuietly(tunIn, "tunIn");
+        closeQuietly(tunOut, "tunOut");
+        try {
+            if (tun != null) tun.close();
+        } catch (Exception e) {
+            Logs.d("dns", "关闭 tun 失败", e);
+        }
         tun = null;
         tunIn = null;
         tunOut = null;
+        worker = null;
+        pool = null;
         udpSocket = null;
-        DnsState.addLog("DNS 代理已停止");
-        stopForeground(true);
+        dohClient = null;
+        initialized = false;
+    }
+
+    static boolean joinUntil(Thread thread, long deadline) {
+        if (thread == null || thread == Thread.currentThread()) return true;
+        boolean interrupted = false;
+        try {
+            while (thread.isAlive()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) return false;
+                try { TimeUnit.NANOSECONDS.timedJoin(thread, remaining); }
+                catch (InterruptedException e) { interrupted = true; }
+            }
+            return true;
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    static boolean awaitUntil(ExecutorService executor, long deadline) {
+        if (executor == null) return true;
+        boolean interrupted = false;
+        try {
+            while (!executor.isTerminated()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) return false;
+                try { executor.awaitTermination(remaining, TimeUnit.NANOSECONDS); }
+                catch (InterruptedException e) { interrupted = true; }
+            }
+            return true;
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable, String name) {
+        try { if (closeable != null) closeable.close(); }
+        catch (Exception e) { Logs.d("dns", "关闭 " + name + " 失败", e); }
     }
 
     @Override
@@ -352,7 +511,21 @@ public class DnsVpnService extends VpnService {
 
     @Override
     public void onDestroy() {
-        shutdown();
+        stopping = true;
+        running = false;
+        stopForeground(true);
+        executeControl(() -> {
+            cleanupResources();
+            if (statusOwner == this) {
+                statusOwner = null;
+                DnsState.running = false;
+                DnsState.addLog("DNS 代理已停止");
+            }
+            if (!released) {
+                released = true;
+                LIVE.decrementAndGet();
+            }
+        });
         super.onDestroy();
     }
 }
