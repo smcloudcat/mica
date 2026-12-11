@@ -34,8 +34,10 @@ public class Sheet {
     private boolean blur = true;
     private boolean shown;
     private Runnable onDismiss;
-
-    private static final int OVERLAY_TAG_HASH = 0x4D534854;
+    private View initialFocus;
+    private SheetAccessibility.Lease accessibilityLease;
+    private int visibilityGeneration;
+    private boolean removalPending;
 
     public Sheet(Activity a, Theme t) {
         this.activity = a;
@@ -44,6 +46,16 @@ public class Sheet {
         overlay.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         overlay.setClickable(true);
+        overlay.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) {
+                // Also release if the Activity/decor is torn down outside dismiss().
+                if (accessibilityLease != null) {
+                    accessibilityLease.release();
+                    accessibilityLease = null;
+                }
+            }
+        });
 
         scrim = new View(a);
         scrim.setBackgroundColor(t.scrim);
@@ -53,6 +65,9 @@ public class Sheet {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         panel = new FrostPanel(a);
+        panel.setFocusableInTouchMode(true);
+        scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         final boolean wide = Ui.isWide(a);
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -162,8 +177,17 @@ public class Sheet {
         row.setPadding(Ui.dpi(activity, 22), Ui.dpi(activity, 4), Ui.dpi(activity, 10), Ui.dpi(activity, 10));
         TextView tv = Ui.boldText(activity, title, 19f, theme.textPrimary);
         row.addView(tv, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        FrameLayout close = Widgets.iconButton(activity, Icons.CLOSE, theme.textSecondary, 36,
+        panel.setAccessibilityPaneTitle(title);
+        tv.setAccessibilityHeading(true);
+        FrameLayout close = Widgets.iconButton(activity, Icons.CLOSE, theme.textSecondary, 48,
                 I18n.s(R.string.common_close_panel), v -> dismiss());
+        // Keep the glyph at its previous visual size inside the larger touch target.
+        View glyph = close.getChildAt(0);
+        FrameLayout.LayoutParams glyphLp = new FrameLayout.LayoutParams(
+                Ui.dpi(activity, 36), Ui.dpi(activity, 36), Gravity.CENTER);
+        glyph.setLayoutParams(glyphLp);
+        close.setFocusableInTouchMode(true);
+        initialFocus = close;
         row.addView(close);
         header.addView(row);
         return this;
@@ -215,7 +239,13 @@ public class Sheet {
 
     public void show() {
         if (shown) return;
+        // Finish the old ownership before reusing this View; stale exit callbacks are generation-bound.
+        if (removalPending) removeNow(visibilityGeneration);
+        if (shown) return; // onDismiss may itself reopen this Sheet.
         shown = true;
+        final int generation = ++visibilityGeneration;
+        panel.animate().cancel();
+        scrim.animate().cancel();
         // 首帧必须是"隐藏 + 在屏幕外"的状态再加入视图树，
         // 否则会先完整闪一帧再播放上滑动画（表现为内容闪两次）。
         int screenH = activity.getResources().getDisplayMetrics().heightPixels;
@@ -226,9 +256,13 @@ public class Sheet {
         // 弹层盖住首页时极光没必要继续画
         AuroraView.pauseAll();
         ViewGroup parent = (ViewGroup) activity.getWindow().getDecorView();
+        accessibilityLease = SheetAccessibility.acquire(parent, overlay,
+                initialFocus != null ? initialFocus : panel);
         parent.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         panel.post(() -> {
+            if (!shown || generation != visibilityGeneration || overlay.getParent() != parent) return;
+            if (accessibilityLease != null) accessibilityLease.focus();
             int maxH = maxHeight > 0 ? maxHeight : (int) (activity.getResources()
                     .getDisplayMetrics().heightPixels * 0.86f);
             int target = Math.min(panel.getHeight(), maxH);
@@ -249,18 +283,29 @@ public class Sheet {
     public void dismiss() {
         if (!shown) return;
         shown = false;
+        removalPending = true;
+        final int generation = visibilityGeneration;
         panel.animate().cancel();
         panel.animate().translationY(panel.getHeight() + Ui.dpi(activity, 40))
                 .setDuration(120).start();
         // 同样只淡出遮罩，面板只做位移
         scrim.animate().cancel();
-        scrim.animate().alpha(0f).setDuration(110).withEndAction(this::removeNow).start();
+        scrim.animate().alpha(0f).setDuration(110)
+                .withEndAction(() -> removeNow(generation)).start();
         // 兜底：动画被打断时也要把视图摘掉，避免旧弹层盖在新弹层上
-        overlay.postDelayed(this::removeNow, 220);
+        overlay.postDelayed(() -> removeNow(generation), 220);
     }
 
-    private void removeNow() {
+    private void removeNow(int generation) {
+        if (!removalPending || shown || generation != visibilityGeneration) return;
+        removalPending = false;
+        panel.animate().cancel();
+        scrim.animate().cancel();
         ViewGroup parent = (ViewGroup) overlay.getParent();
+        if (accessibilityLease != null) {
+            accessibilityLease.release();
+            accessibilityLease = null;
+        }
         if (parent != null) parent.removeView(overlay);
         AuroraView.resumeAll();
         if (onDismiss != null) {
