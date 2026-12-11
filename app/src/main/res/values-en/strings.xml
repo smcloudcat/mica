@@ -867,4 +867,7 @@
     <string name="update_security_policy_boundary">\nSecurity: release metadata (including mirror digests) is not an independently signed manifest. APK package, strictly newer versionCode and current installed signer are checked before installation; new key rotation and same-version Lite/Full replacement are refused.</string>
     <string name="extdl_token_load_failed">Could not securely read the downloader token. Close this panel and retry to avoid overwriting existing credentials.</string>
     <string name="extdl_token_save_failed">Could not securely save the downloader token. Other settings were not applied. Please retry.</string>
+    <string name="settings_history_loading">Loading history…</string>
+    <string name="settings_history_error">History operation failed. Please retry.</string>
+    <string name="settings_history_clearing">Clearing history…</string>
 </resources>

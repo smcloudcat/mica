@@ -230,12 +230,17 @@ public class Db extends SQLiteOpenHelper {
     /** 历史记录总条数，不受分页或筛选上限影响。 */
     public int historyCount() {
         try {
-            long count = android.database.DatabaseUtils.queryNumEntries(getReadableDatabase(), "history");
-            return (int) Math.min(Integer.MAX_VALUE, count);
+            return historyCountChecked();
         } catch (Exception e) {
             Logs.w("db", "统计历史记录失败", e);
             return 0;
         }
+    }
+
+    /** Worker-only strict entry point: callers can distinguish SQL failure from zero rows. */
+    public int historyCountChecked() {
+        long count = android.database.DatabaseUtils.queryNumEntries(getReadableDatabase(), "history");
+        return (int) Math.min(Integer.MAX_VALUE, count);
     }
 
     public List<Item> history(int limit, String filter) {
@@ -273,15 +278,20 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public void clearHistory() {
+        try {
+            clearHistoryChecked();
+        } catch (Exception e) {
+            Logs.w("db", "清空历史失败", e);
+        }
+    }
+
+    /** Worker-only strict entry point; preserves the same pending-visit clear barrier. */
+    public void clearHistoryChecked() {
         synchronized (historyMutationLock) {
             // In-flight SQL finishes before this gate; all older pending visits are dropped.
             // Submissions after invalidate() are new visits and may persist after the clear.
             historyWrites.invalidate(null);
-            try {
-                getWritableDatabase().delete("history", null, null);
-            } catch (Exception e) {
-                Logs.w("db", "清空历史失败", e);
-            }
+            getWritableDatabase().delete("history", null, null);
         }
     }
 

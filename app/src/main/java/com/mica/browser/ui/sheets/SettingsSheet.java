@@ -1,5 +1,7 @@
 package com.mica.browser.ui.sheets;
 
+import android.content.Context;
+import com.mica.browser.app.AppExecutors;
 import com.mica.browser.app.Logs;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -233,16 +235,50 @@ public final class SettingsSheet {
         LinearLayout card5 = Widgets.card(a, t);
         card5.setLayoutParams(copyOf(clp));
         body.addView(card5);
-        int historyCount = Db.get(a).historyCount();
-        card5.addView(Widgets.row(a, t, Icons.TRASH, I18n.s(R.string.settings_clear_history),
-                I18n.quantity(R.plurals.settings_history_count, historyCount, historyCount),
-                null, v -> PromptSheet.confirm(a, t, I18n.s(R.string.settings_clear_history_title),
-                        I18n.s(R.string.settings_clear_history_msg),
-                        I18n.s(R.string.settings_clear), () -> {
-                    Db.get(a).clearHistory();
-                    a.toast(I18n.s(R.string.settings_history_cleared));
-                    rebuild(a, t, s);
-                })));
+        Context app = a.getApplicationContext();
+        LinearLayout historyRow = Ui.row(a);
+        historyRow.setPadding(Ui.dpi(a, 20), Ui.dpi(a, 11), Ui.dpi(a, 16), Ui.dpi(a, 11));
+        IconView historyIcon = new IconView(a, Icons.TRASH, t.textSecondary);
+        LinearLayout.LayoutParams historyIconLp = Ui.lp(Ui.dpi(a, 34), Ui.dpi(a, 34));
+        historyIconLp.rightMargin = Ui.dpi(a, 14);
+        historyRow.addView(historyIcon, historyIconLp);
+        LinearLayout historyText = Ui.column(a);
+        historyText.addView(Ui.text(a, I18n.s(R.string.settings_clear_history), 15f, t.textPrimary));
+        TextView historySummary = Ui.text(a, I18n.s(R.string.settings_history_loading), 12f, t.textSecondary);
+        historySummary.setPadding(0, Ui.dpi(a, 2), 0, 0);
+        historyText.addView(historySummary);
+        historyRow.addView(historyText, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        android.os.Handler historyMain = new android.os.Handler(android.os.Looper.getMainLooper());
+        SettingsHistoryOwner historyOwner = new SettingsHistoryOwner(AppExecutors.single(),
+                job -> {
+                    if (!historyMain.post(job)) {
+                        throw new java.util.concurrent.RejectedExecutionException("Main looper stopped");
+                    }
+                }, new SettingsHistoryOwner.Source() {
+                    @Override public int count() { return Db.get(app).historyCountChecked(); }
+                    @Override public void clear() {
+                        // Clear's linearization point is worker acquisition of Db's mutation lock,
+                        // not this panel's confirmation click. New visits after it may remain.
+                        Db.get(app).clearHistoryChecked();
+                    }
+                }, () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
+                        && s.overlayView().isAttachedToWindow(), (count, cleared) -> {
+                    historySummary.setText(I18n.quantity(R.plurals.settings_history_count, count, count));
+                    if (cleared) a.toast(I18n.s(R.string.settings_history_cleared));
+                }, error -> {
+                    Logs.w("settings", "History operation failed", error);
+                    historySummary.setText(I18n.s(R.string.settings_history_error));
+                    a.toast(I18n.s(R.string.settings_history_error));
+                }, error -> Logs.w("settings", "History result delivery rejected", error));
+        s.onDismiss(historyOwner::close);
+        s.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) { historyOwner.close(); }
+        });
+        Ui.addRipple(historyRow, Ui.round(0x00000000, Ui.dpi(a, 14)),
+                t.dark ? 0x22FFFFFF : 0x14000000);
+        card5.addView(historyRow);
+        bindHistoryConfirmation(a, t, card5, historyRow, historySummary, historyOwner);
         card5.addView(Ui.divider(a, t.divider, Ui.dpi(a, 64)));
         card5.addView(Widgets.row(a, t, Icons.CLOSE, I18n.s(R.string.settings_clear_cookies), null, null,
                 v -> PromptSheet.confirm(a, t, I18n.s(R.string.settings_clear_cookies_title),
@@ -342,6 +378,40 @@ public final class SettingsSheet {
                 }));
 
         s.show();
+        historyOwner.refresh();
+    }
+
+    /** Inline confirmation keeps operation and UI scoped to one Sheet. */
+    static void bindHistoryConfirmation(Context context, Theme theme, LinearLayout card,
+            View row, TextView summary, SettingsHistoryOwner owner) {
+        LinearLayout confirmation = Ui.column(context);
+        confirmation.setPadding(Ui.dpi(context, 20), 0, Ui.dpi(context, 20), Ui.dpi(context, 12));
+        confirmation.setVisibility(View.GONE);
+        confirmation.addView(Ui.boldText(context, I18n.s(R.string.settings_clear_history_title),
+                14f, theme.textPrimary));
+        confirmation.addView(Ui.text(context, I18n.s(R.string.settings_clear_history_msg),
+                13f, theme.textSecondary));
+        LinearLayout actions = Ui.row(context);
+        TextView cancel = Ui.text(context, I18n.s(R.string.common_cancel), 14f, theme.textSecondary);
+        TextView confirm = Ui.text(context, I18n.s(R.string.settings_clear), 14f, theme.danger);
+        cancel.setGravity(Gravity.CENTER);
+        confirm.setGravity(Gravity.CENTER);
+        cancel.setMinHeight(Ui.dpi(context, 48));
+        confirm.setMinHeight(Ui.dpi(context, 48));
+        actions.addView(cancel, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        actions.addView(confirm, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        confirmation.addView(actions);
+        card.addView(confirmation);
+        row.setOnClickListener(view -> {
+            if (owner.isActive()) confirmation.setVisibility(View.VISIBLE);
+        });
+        cancel.setOnClickListener(view -> confirmation.setVisibility(View.GONE));
+        confirm.setOnClickListener(view -> {
+            if (confirmation.getVisibility() != View.VISIBLE || !owner.isActive()) return;
+            confirmation.setVisibility(View.GONE);
+            summary.setText(I18n.s(R.string.settings_history_clearing));
+            owner.clear();
+        });
     }
 
     /** 外部下载器入口的副标题：开没开 + 当前目标端口。 */
