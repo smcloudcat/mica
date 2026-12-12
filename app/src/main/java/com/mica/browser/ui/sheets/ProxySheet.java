@@ -439,8 +439,13 @@ public final class ProxySheet {
         long now = System.currentTimeMillis();
         if (now - lastAutoAttempt > 10 * 60 * 1000L) {
             lastAutoAttempt = now;
-            ProxyUpdater.update(a, false, (n, changed, msg) -> {
-                if (n > 0 && s.isShown()) refresh(a, t, s);
+            java.lang.ref.WeakReference<MainActivity> activity = new java.lang.ref.WeakReference<>(a);
+            java.lang.ref.WeakReference<Sheet> panel = new java.lang.ref.WeakReference<>(s);
+            ProxyUpdater.update(a.getApplicationContext(), false, (n, changed, msg) -> {
+                MainActivity owner = activity.get();
+                Sheet sheet = panel.get();
+                if (n > 0 && owner != null && sheet != null && visible(owner, sheet))
+                    refresh(owner, sheet.theme, sheet);
             });
         }
     }
@@ -639,6 +644,7 @@ public final class ProxySheet {
                 refresh(a, t, s);
                 return;
             }
+            if (!visible(a, s)) return;
             ProxyManager.applyLocal(a, MihomoCore.port(), e, token, (ok2, msg2) -> {
                 if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
                 a.toast(msg2);
