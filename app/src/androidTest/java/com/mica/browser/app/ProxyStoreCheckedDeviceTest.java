@@ -147,6 +147,74 @@ public final class ProxyStoreCheckedDeviceTest extends InstrumentationTestCase {
         assertEquals(1, directory.list().length);
     }
 
+    public void testImportBadJsonDoesNotTouchYaml() throws Exception {
+        ProxyStore.saveSubYamlChecked(isolated, "sub", "old yaml");
+        byte[] invalid = "broken JSON".getBytes(StandardCharsets.UTF_8);
+        Files.write(config().toPath(), invalid);
+        try {
+            ProxyStore.importSubChecked(isolated, original(), Collections.emptyList(), "new yaml");
+            fail("Invalid generation must fail before YAML replacement");
+        } catch (IOException expected) { assertNotNull(expected.getCause()); }
+        assertEquals("old yaml", ProxyStore.subYaml(isolated, "sub"));
+        assertTrue(java.util.Arrays.equals(invalid, Files.readAllBytes(config().toPath())));
+    }
+
+    public void testImportYamlFailureKeepsJson() throws Exception {
+        ProxyStore.saveAllChecked(isolated, Collections.singletonList(original()), Collections.emptyList(), "selected");
+        byte[] before = Files.readAllBytes(config().toPath());
+        assertTrue(yaml().mkdir());
+        File marker = new File(yaml(), "marker");
+        Files.write(marker.toPath(), new byte[]{1});
+        try {
+            ProxyStore.importSubChecked(isolated, original(), Collections.emptyList(), "new yaml");
+            fail("YAML failure must not report imported");
+        } catch (IOException expected) { assertNotNull(expected.getMessage()); }
+        assertTrue(marker.exists());
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(config().toPath())));
+    }
+
+    public void testImportJsonSerializationFailureMayLeaveNewYamlButKeepsJson() throws Exception {
+        ProxyStore.saveAllChecked(isolated, Collections.singletonList(original()), Collections.emptyList(), "selected");
+        byte[] before = Files.readAllBytes(config().toPath());
+        ProxyStore.saveSubYamlChecked(isolated, "sub", "old yaml");
+        try {
+            ProxyStore.importSubChecked(isolated, original(), Collections.<ProxyEntry>singletonList(null), "new yaml");
+            fail("JSON failure must propagate even when YAML committed");
+        } catch (IOException expected) { assertNotNull(expected.getCause()); }
+        assertEquals("new yaml", ProxyStore.subYaml(isolated, "sub"));
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(config().toPath())));
+    }
+
+    public void testImportPreservesOtherSubscriptionsAndSelection() throws Exception {
+        ProxyStore.Sub other = original(); other.id = "other"; other.name = "other";
+        ProxyEntry entry = new ProxyEntry(); entry.name = "other-node"; entry.subName = "other";
+        ProxyStore.saveAllChecked(isolated, Collections.singletonList(other), Collections.singletonList(entry), "selected");
+        ProxyStore.importSubChecked(isolated, original(), Collections.emptyList(), "new yaml");
+        assertEquals(2, ProxyStore.subs(isolated).size());
+        assertEquals("other-node", ProxyStore.entries(isolated).get(0).name);
+        assertEquals("selected", ProxyStore.selectedId(isolated));
+        assertEquals("new yaml", ProxyStore.subYaml(isolated, "sub"));
+    }
+
+    public void testRemoveBadJsonDoesNotDeleteYaml() throws Exception {
+        ProxyStore.saveSubYamlChecked(isolated, "sub", "old yaml");
+        Files.write(config().toPath(), "broken".getBytes(StandardCharsets.UTF_8));
+        try { ProxyStore.removeSubChecked(isolated, "sub"); fail("Must fail checked read"); }
+        catch (IOException expected) { assertNotNull(expected.getCause()); }
+        assertEquals("old yaml", ProxyStore.subYaml(isolated, "sub"));
+    }
+
+    public void testRemoveYamlDeleteFailureReportsPartialJsonCommit() throws Exception {
+        ProxyStore.saveAllChecked(isolated, Collections.singletonList(original()), Collections.emptyList(), "selected");
+        assertTrue(yaml().mkdir());
+        Files.write(new File(yaml(), "marker").toPath(), new byte[]{1});
+        try { ProxyStore.removeSubChecked(isolated, "sub"); fail("Delete failure must propagate"); }
+        catch (IOException expected) { assertNotNull(expected.getMessage()); }
+        assertTrue(ProxyStore.subs(isolated).isEmpty());
+        assertEquals("selected", ProxyStore.selectedId(isolated));
+        assertTrue(yaml().isDirectory());
+    }
+
     private ProxyStore.Sub original() {
         ProxyStore.Sub sub = new ProxyStore.Sub();
         sub.id = "id"; sub.name = "sub"; sub.url = "https://example.invalid/sub"; sub.ts = 10;

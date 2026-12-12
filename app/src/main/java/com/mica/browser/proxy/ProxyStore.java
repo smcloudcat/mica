@@ -222,6 +222,17 @@ public final class ProxyStore {
         }
     }
 
+    /**
+     * Import under one Store lock, with checked RMW validation before touching YAML.
+     * Each replacement is atomic, not a cross-file transaction: JSON failure may leave new YAML.
+     */
+    public static synchronized List<ProxyEntry> importSubChecked(Context c, Sub sub,
+            List<ProxyEntry> newOnes, String yaml) throws IOException {
+        loadChecked(c);
+        saveSubYamlChecked(c, sub.name, yaml);
+        return mergeSubChecked(c, sub, newOnes);
+    }
+
     public static synchronized List<ProxyEntry> mergeSubChecked(Context c, Sub sub,
             List<ProxyEntry> newOnes) throws IOException {
         return mergeSubChecked(c, sub, newOnes, false);

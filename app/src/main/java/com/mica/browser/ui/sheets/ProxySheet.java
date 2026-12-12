@@ -106,14 +106,23 @@ public final class ProxySheet {
 
     private static final class PanelSheet extends Sheet {
         ProxyPanelQuery<?> query;
+        final ProxyPanelMutation mutation;
+        final ProxyPanelFetch fetch = new ProxyPanelFetch();
         PanelSheet(MainActivity a, Theme t) {
             super(a, t);
+            android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+            mutation = new ProxyPanelMutation(AppExecutors::runSerial, command -> {
+                if (!main.post(command)) throw new java.util.concurrent.RejectedExecutionException("main shutdown");
+            }, () -> visible(a, this), error -> Logs.w("proxy", "Proxy panel mutation failed", error));
             overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 @Override public void onViewAttachedToWindow(View view) {}
                 @Override public void onViewDetachedFromWindow(View view) {
                     if (query != null) query.close();
+                    mutation.close();
+                    fetch.close();
                 }
             });
+            onDismissing(() -> { mutation.close(); fetch.close(); });
         }
     }
 
@@ -355,11 +364,7 @@ public final class ProxySheet {
                         });
                 row.setOnLongClickListener(v -> {
                     PromptSheet.confirm(a, t, I18n.s(R.string.p34_proxy_delete_subscription), I18n.s(R.string.p34_proxy_delete_subscription_confirm, subName), I18n.s(R.string.p34_proxy_delete), () -> {
-                        ProxyStore.removeSub(a, subName);
-                        if (ProxyManager.active != null) {
-                            ProxyManager.clear(a, (ok, msg) -> a.updateHomeStatus());
-                        }
-                        refresh(a, t, s);
+                        removeSub(a, s, subName);
                     });
                     return true;
                 });
@@ -487,11 +492,46 @@ public final class ProxySheet {
                 });
     }
 
+    private static void removeSub(MainActivity a, Sheet sheet, String subName) {
+        if (!(sheet instanceof PanelSheet) || !visible(a, sheet)) return;
+        PanelSheet s = (PanelSheet) sheet;
+        s.fetch.invalidate();
+        final ProxyEntry active = ProxyManager.active;
+        final String activeSubName = active == null ? null : active.subName;
+        final long token = ProxyManager.routingEpoch();
+        android.content.Context app = a.getApplicationContext();
+        s.mutation.submit(() -> ProxyStore.removeSubChecked(app, subName), error -> {
+            if (error != null) { a.toast(I18n.s(R.string.p34_proxy_import_failed, error.getMessage())); return; }
+            if (ProxyManager.isRoutingCurrent(token) && ProxyManager.active == active
+                    && subName.equals(activeSubName)) {
+                java.lang.ref.WeakReference<MainActivity> activity = new java.lang.ref.WeakReference<>(a);
+                java.lang.ref.WeakReference<Sheet> panel = new java.lang.ref.WeakReference<>(s);
+                ProxyManager.clear(app, token, (ok, msg) -> {
+                    MainActivity owner = activity.get();
+                    Sheet current = panel.get();
+                    if (owner != null && current != null && visible(owner, current)
+                            && ProxyManager.isRoutingCurrent(token)) owner.updateHomeStatus();
+                });
+            }
+            refresh(a, s.theme, s);
+        });
+    }
+
     private static void fetchSub(MainActivity a, Theme t, String name, String url, Sheet old) {
+        if (!(old instanceof PanelSheet) || !visible(a, old)) return;
+        PanelSheet requestOwner = (PanelSheet) old;
+        final long fetchGeneration = requestOwner.fetch.begin();
+        if (fetchGeneration < 0) return;
         a.toast(I18n.s(R.string.p34_proxy_fetching_subscription));
+        java.lang.ref.WeakReference<MainActivity> activity = new java.lang.ref.WeakReference<>(a);
+        java.lang.ref.WeakReference<PanelSheet> panel = new java.lang.ref.WeakReference<>(requestOwner);
         SubscriptionFetcher.fetch(url, name, BrowserFactoryUA(), (result, error) -> {
+            MainActivity owner = activity.get();
+            PanelSheet sheet = panel.get();
+            if (owner == null || sheet == null || !visible(owner, sheet)
+                    || !sheet.fetch.isCurrent(fetchGeneration)) return;
             if (error != null && !error.isEmpty()) {
-                a.toast(I18n.s(R.string.p34_proxy_import_failed, error));
+                owner.toast(I18n.s(R.string.p34_proxy_import_failed, error));
                 return;
             }
             ProxyStore.Sub sub = new ProxyStore.Sub();
@@ -499,12 +539,35 @@ public final class ProxySheet {
             sub.name = name;
             sub.url = url;
             sub.ts = System.currentTimeMillis();
-            sub.count = result.entries.size();
-            ProxyStore.mergeSub(a, sub, result.entries);
-            ProxyStore.saveSubYaml(a, name, result.source);
-            a.toast(I18n.s(R.string.p34_proxy_nodes_imported, result.entries.size()));
-            if (old != null) refresh(a, t, old);
+            List<ProxyEntry> entries = copyEntries(result.entries);
+            sub.count = entries.size();
+            String yaml = result.source;
+            android.content.Context app = owner.getApplicationContext();
+            sheet.mutation.submit(() -> ProxyStore.importSubChecked(app, sub, entries, yaml), failure -> {
+                if (failure != null) {
+                    owner.toast(I18n.s(R.string.p34_proxy_import_failed, failure.getMessage()));
+                    return;
+                }
+                owner.toast(I18n.s(R.string.p34_proxy_nodes_imported, entries.size()));
+                refresh(owner, sheet.theme, sheet);
+            });
         });
+    }
+
+    /** Own every field and the raw map; queued writes must not observe caller mutations. */
+    private static List<ProxyEntry> copyEntries(List<ProxyEntry> source) {
+        List<ProxyEntry> copies = new ArrayList<>();
+        for (ProxyEntry original : source) {
+            ProxyEntry copy = new ProxyEntry();
+            copy.name = original.name; copy.type = original.type; copy.server = original.server;
+            copy.port = original.port; copy.cipher = original.cipher; copy.password = original.password;
+            copy.uuid = original.uuid; copy.network = original.network; copy.tls = original.tls;
+            copy.sni = original.sni; copy.subName = original.subName;
+            copy.latencyMs = original.latencyMs; copy.testing = original.testing; copy.testError = original.testError;
+            copy.raw.putAll(original.raw);
+            copies.add(copy);
+        }
+        return copies;
     }
 
     private static String BrowserFactoryUA() {
