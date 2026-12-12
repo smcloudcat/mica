@@ -2,6 +2,7 @@ package com.mica.browser.proxy;
 
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.Assume;
 import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -90,7 +91,7 @@ public final class ProxyStoreTransactionTest {
         try {
             Files.createSymbolicLink(new File(root, "mica_proxies.json").toPath(), outsideJson.toPath());
         } catch (UnsupportedOperationException | java.io.IOException | SecurityException unavailable) {
-            return;
+            Assume.assumeNoException("Symbolic links unavailable on this host", unavailable);
         }
         try {
             ProxyStoreTransaction.commit(root, "mica_proxies.json", bytes("new-json"),
