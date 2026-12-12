@@ -42,7 +42,10 @@ android {
         targetSdk 36
         versionCode 1001000
         versionName "1.1.0"
-        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+        testInstrumentationRunner project.hasProperty('safeProxyTests')
+                && 'true'.equals(project.property('safeProxyTests').toString().trim())
+                ? 'com.mica.browser.app.SafeProxyInstrumentationRunner'
+                : 'android.test.InstrumentationTestRunner'
         resConfigs "zh", "en"
     }
 
