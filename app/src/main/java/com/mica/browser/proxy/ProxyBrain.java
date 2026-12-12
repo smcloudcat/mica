@@ -143,15 +143,24 @@ public final class ProxyBrain {
 
     /** 测速并切换到最快节点。 */
     public static void pickFastest(final List<ProxyEntry> list, final SpeedCallback cb) {
+        final long token = ProxyManager.beginRouting();
         testAll(list, (tested, ok, best, msg) -> {
+            if (!ProxyManager.isRoutingCurrent(token)) {
+                if (cb != null) cb.onDone(tested, ok, null, "Routing request superseded");
+                return;
+            }
             if (best == null) {
                 if (cb != null) cb.onDone(tested, ok, null, msg);
                 return;
             }
             final ProxyEntry target = best;
             POOL.execute(() -> {
-                boolean done = viaTarget(target.name);
+                boolean done = MihomoCore.switchNode(target.name, token);
                 MAIN.post(() -> {
+                    if (!ProxyManager.isRoutingCurrent(token)) {
+                        if (cb != null) cb.onDone(tested, ok, null, "Routing request superseded");
+                        return;
+                    }
                     if (cb != null) {
                         cb.onDone(tested, ok, target, done
                                 ? I18n.s(R.string.p34_network_picked_fastest, tested, target.name, target.latencyMs)
@@ -231,6 +240,8 @@ public final class ProxyBrain {
     };
 
     private static void probeOnce() {
+        final long token = MihomoCore.routingToken();
+        if (!ProxyManager.isRoutingCurrent(token)) return;
         Context c = appCtx;
         if (c == null || !MihomoCore.isRunning() || !ProxyManager.viaCore) return;
         if (!Prefs.failover(c)) return;
@@ -243,6 +254,7 @@ public final class ProxyBrain {
             cur = now;
         }
         int ms = CoreApi.delay(cur, PROBE_TIMEOUT);
+        if (!ProxyManager.isRoutingCurrent(token)) return;
         if (ms > 0) {
             fails = 0;
             switchedRecently = false;
@@ -252,10 +264,11 @@ public final class ProxyBrain {
         Log.i(TAG, "probe failed for " + cur + " (" + fails + "/" + FAIL_LIMIT + ")");
         if (fails < FAIL_LIMIT) return;
         fails = 0;
-        failover(c, cur);
+        failover(c, cur, token);
     }
 
-    private static void failover(Context c, String from) {
+    private static void failover(Context c, String from, long token) {
+        if (!ProxyManager.isRoutingCurrent(token)) return;
         List<ProxyEntry> all = candidates(c);
         if (all.isEmpty()) return;
         List<ProxyEntry> pool = new ArrayList<>();
@@ -282,25 +295,25 @@ public final class ProxyBrain {
             // 忽略：同上，批量测速被取消
             Thread.currentThread().interrupt();
         }
+        if (!ProxyManager.isRoutingCurrent(token)) return;
         ProxyEntry best = fastestOf(targets);
         if (best == null) {
             Listener l = listener;
             if (l != null && !switchedRecently) {
                 switchedRecently = true;
                 MAIN.post(() -> {
-                    if (listener == l) l.onAllDead(I18n.s(R.string.p34_network_network_unavailable));
+                    if (listener == l && ProxyManager.isRoutingCurrent(token)) l.onAllDead(I18n.s(R.string.p34_network_network_unavailable));
                 });
             }
             return;
         }
-        if (CoreApi.select(MihomoCore.GROUP, best.name)) {
-            MihomoCore.setTarget(best.name);
+        if (MihomoCore.switchNode(best.name, token)) {
             final ProxyEntry nb = best;
             final String nf = from;
             Log.i(TAG, "failover " + from + " -> " + best.name);
             Listener l = listener;
             if (l != null) MAIN.post(() -> {
-                if (listener == l) l.onAutoSwitch(nf, nb.name, nb.latencyMs);
+                if (listener == l && ProxyManager.isRoutingCurrent(token)) l.onAutoSwitch(nf, nb.name, nb.latencyMs);
             });
         }
     }

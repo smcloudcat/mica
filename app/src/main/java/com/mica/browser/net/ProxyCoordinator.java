@@ -41,6 +41,8 @@ public final class ProxyCoordinator {
     private volatile boolean disposed;
     private ProxyBrain.Listener brainListener;
     private MihomoCore.Watcher coreWatcher;
+    private long startupRoutingToken;
+    private boolean startupRequested;
     private final ProxyStartupOwner<StartupPlan> startupOwner;
 
     private static final class StartupPlan {
@@ -81,10 +83,12 @@ public final class ProxyCoordinator {
         return !disposed && startupOwner.current() && !activity.isFinishing() && !activity.isDestroyed();
     }
 
-    /** One background JSON read. Does not arbitrate user routing or already-submitted overrides. */
+    /** One background JSON read, retaining the routing epoch captured before scheduling. */
     public void startup() {
-        if (!startupCurrent()) return;
+        if (!startupCurrent() || startupRequested) return;
+        startupRequested = true;
         Context app = activity.getApplicationContext();
+        startupRoutingToken = ProxyManager.routingEpoch();
         startupOwner.request(() -> new StartupPlan(ProxyStore.startupSnapshot(app)));
     }
 
@@ -143,9 +147,11 @@ public final class ProxyCoordinator {
             @Override
             public void onRestarted(int newPort) {
                 if (disposed) return;
+                long token = MihomoCore.routingToken();
+                if (!ProxyManager.isRoutingCurrent(token)) return;
                 ProxyEntry e = MihomoCore.currentEntry();
                 if (e == null) return;
-                ProxyManager.applyLocal(activity, newPort, e, (ok, msg) -> {
+                ProxyManager.applyLocal(activity, newPort, e, token, (ok, msg) -> {
                     if (disposed) return;
                     host.onProxyChanged();
                     host.toast(ok ? I18n.s(R.string.p34_module_core_recovered, e.name) : I18n.s(R.string.p34_module_recovery_failed, msg));
@@ -155,7 +161,9 @@ public final class ProxyCoordinator {
             @Override
             public void onDead(String reason) {
                 if (disposed) return;
-                ProxyManager.clear(activity, (ok, msg) -> {
+                long token = MihomoCore.routingToken();
+                if (!ProxyManager.isRoutingCurrent(token)) return;
+                ProxyManager.clear(activity, token, (ok, msg) -> {
                     if (disposed) return;
                     host.onProxyChanged();
                     host.toast(I18n.s(R.string.p34_module_proxy_direct_fallback, reason));
@@ -181,21 +189,22 @@ public final class ProxyCoordinator {
     public void restore() { startup(); }
 
     private void restore(StartupPlan plan) {
-        if (!startupCurrent() || plan.selected == null || !ProxyManager.supported()) return;
+        final long token = startupRoutingToken;
+        if (!startupCurrent() || !ProxyManager.isRoutingCurrent(token) || plan.selected == null || !ProxyManager.supported()) return;
         final ProxyEntry entry = plan.selected;
         WeakReference<ProxyCoordinator> target = new WeakReference<>(this);
         if (entry.directlyUsable()) {
-            ProxyManager.apply(activity, entry, (ok, msg) -> {
+            ProxyManager.apply(activity, entry, token, (ok, msg) -> {
                 ProxyCoordinator current = target.get();
                 if (current != null && current.startupCurrent() && ok) current.host.onProxyChanged();
             });
             return;
         }
-        if (!MihomoCore.supported(activity)) return;
-        MihomoCore.start(activity, entry, plan.peers, (ok, msg) -> {
+        // Core binary validation is performed by start() on its background worker.
+        MihomoCore.start(activity, entry, plan.peers, token, (ok, msg) -> {
             ProxyCoordinator current = target.get();
             if (current == null || !current.startupCurrent() || !ok) return;
-            ProxyManager.applyLocal(current.activity, MihomoCore.port(), entry, (ok2, m2) -> {
+            ProxyManager.applyLocal(current.activity, MihomoCore.port(), entry, token, (ok2, m2) -> {
                 ProxyCoordinator owner = target.get();
                 if (owner != null && owner.startupCurrent()) owner.host.onProxyChanged();
             });

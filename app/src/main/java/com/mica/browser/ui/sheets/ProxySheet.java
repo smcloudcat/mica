@@ -372,6 +372,7 @@ public final class ProxySheet {
     }
 
     private static void setRoute(MainActivity a, Theme t, Sheet s, final String mode) {
+        final long token = ProxyManager.beginRouting();
         Prefs.setRouteMode(a, mode);
         if (!MihomoCore.isRunning()) {
             a.toast("global".equals(mode) ? I18n.s(R.string.p34_proxy_global_pending) : I18n.s(R.string.p34_proxy_rules_pending));
@@ -381,8 +382,11 @@ public final class ProxySheet {
         a.toast(I18n.s(R.string.p34_proxy_switching_routing));
         // 控制接口要走网络，必须离开主线程
         AppExecutors.run(() -> {
+            if (!ProxyManager.isRoutingCurrent(token)) return;
             final boolean ok = CoreApi.setMode(mode);
             a.post(() -> {
+                if (!ProxyManager.isRoutingCurrent(token)) return;
+                if (ok) MihomoCore.adoptRoutingToken(token);
                 a.toast(ok
                         ? ("global".equals(mode) ? I18n.s(R.string.p34_proxy_global_switched) : I18n.s(R.string.p34_proxy_rules_switched))
                         : I18n.s(R.string.p34_proxy_switch_retry));
@@ -512,16 +516,18 @@ public final class ProxySheet {
     /** 内核已运行时在线切换节点（毫秒级，不重启进程）。 */
     private static void switchAsync(MainActivity a, Theme t, Sheet s, final String name, final ProxyEntry fallback) {
         if (name == null || name.isEmpty()) return;
+        final long token = ProxyManager.beginRouting();
         a.toast(I18n.s(R.string.p34_proxy_switching));
         AppExecutors.run(() -> {
-            final boolean ok = MihomoCore.switchNode(name);
+            final boolean ok = MihomoCore.switchNode(name, token);
             a.post(() -> {
+                if (!ProxyManager.isRoutingCurrent(token)) return;
                 if (ok) {
                     a.toast(I18n.s(R.string.p34_proxy_node_switched, name));
                     a.updateHomeStatus();
                     refresh(a, t, s);
                 } else if (fallback != null) {
-                    startCore(a, t, s, fallback);
+                    startCore(a, t, s, fallback, token);
                 } else {
                     a.toast(I18n.s(R.string.p34_proxy_switch_select_again));
                 }
@@ -536,16 +542,23 @@ public final class ProxySheet {
 
     /** 用内置 mihomo 内核启用 SS / VMess / Trojan 等节点。 */
     private static void startCore(MainActivity a, Theme t, Sheet s, final ProxyEntry e) {
+        startCore(a, t, s, e, ProxyManager.beginRouting());
+    }
+
+    private static void startCore(MainActivity a, Theme t, Sheet s, final ProxyEntry e, long token) {
+        if (!ProxyManager.isRoutingCurrent(token)) return;
         List<ProxyEntry> peers = siblings(a, e);
         s.dismiss();
         a.toast(I18n.s(R.string.p34_proxy_starting_protocol_core, e.displayType()));
-        MihomoCore.start(a, e, peers, (ok, msg) -> {
+        MihomoCore.start(a, e, peers, token, (ok, msg) -> {
+            if (!ProxyManager.isRoutingCurrent(token)) return;
             if (!ok) {
                 a.toast(I18n.s(R.string.p34_proxy_core_start_failed, msg));
                 a.postDelayed(a::openProxy, 1000);
                 return;
             }
-            ProxyManager.applyLocal(a, MihomoCore.port(), e, (ok2, msg2) -> {
+            ProxyManager.applyLocal(a, MihomoCore.port(), e, token, (ok2, msg2) -> {
+                if (!ProxyManager.isRoutingCurrent(token)) return;
                 a.toast(msg2);
                 a.updateHomeStatus();
                 a.applyWebSettings();
@@ -556,6 +569,7 @@ public final class ProxySheet {
 
     /** 以"自动选择"方式启动内核：节点集合取自最近一次订阅。 */
     private static void startCoreAuto(MainActivity a, Theme t, Sheet s) {
+        final long token = ProxyManager.beginRouting();
         List<ProxyEntry> all = ProxyStore.entries(a);
         if (all.isEmpty()) {
             a.toast(I18n.s(R.string.p34_proxy_import_first));
@@ -565,7 +579,8 @@ public final class ProxySheet {
         List<ProxyEntry> peers = siblings(a, seed);
         s.dismiss();
         a.toast(I18n.s(R.string.p34_proxy_starting_core));
-        MihomoCore.start(a, seed, peers, (ok, msg) -> {
+        MihomoCore.start(a, seed, peers, token, (ok, msg) -> {
+            if (!ProxyManager.isRoutingCurrent(token)) return;
             if (!ok) {
                 a.toast(I18n.s(R.string.p34_proxy_core_start_failed, msg));
                 a.postDelayed(a::openProxy, 1000);
@@ -573,9 +588,16 @@ public final class ProxySheet {
             }
             // 内核刚起来时默认可能停在具体节点上，这里显式切到自动分组（网络调用放到子线程）
             AppExecutors.run(() -> {
-                MihomoCore.switchNode(MihomoCore.GROUP_AUTO);
+                if (!MihomoCore.switchNode(MihomoCore.GROUP_AUTO, token)) {
+                    a.post(() -> {
+                        if (ProxyManager.isRoutingCurrent(token))
+                            a.toast(I18n.s(R.string.p34_proxy_core_start_failed, MihomoCore.GROUP_AUTO));
+                    });
+                    return;
+                }
                 ProxyEntry display = autoEntry();
-                a.post(() -> ProxyManager.applyLocalActive(a, MihomoCore.port(), display, seed.id(), (ok2, msg2) -> {
+                a.post(() -> ProxyManager.applyLocalActive(a, MihomoCore.port(), display, seed.id(), token, (ok2, msg2) -> {
+                    if (!ProxyManager.isRoutingCurrent(token)) return;
                     a.toast(ok2 ? I18n.s(R.string.p34_proxy_auto_enabled) : msg2);
                     a.updateHomeStatus();
                     a.applyWebSettings();

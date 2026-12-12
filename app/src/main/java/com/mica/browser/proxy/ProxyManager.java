@@ -17,7 +17,14 @@ import com.mica.browser.data.Prefs;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
-/** 通过 WebView ProxyController 应用应用级代理。 */
+/**
+ * Applies the process-wide WebView proxy.
+ * Token overloads retain the intent captured before asynchronous startup/core work.
+ * Superseded work reports cancellation rather than success, without publishing route state.
+ * Already-submitted
+ * ProxyController operations cannot be revoked; guards protect subsequent submissions
+ * and application state publication, not every in-flight network effect.
+ */
 public final class ProxyManager {
 
     public interface Callback {
@@ -26,6 +33,37 @@ public final class ProxyManager {
 
     private static final Executor EXEC = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final RoutingEpoch ROUTING = new RoutingEpoch();
+
+    /** Begin user intent before scheduling any asynchronous routing work. */
+    public static long beginRouting() { return ROUTING.begin(); }
+    public static long routingEpoch() { return ROUTING.current(); }
+    public static boolean isRoutingCurrent(long token) { return ROUTING.isCurrent(token); }
+    public static boolean commitRouting(long token, Runnable effect) { return ROUTING.commit(token, effect); }
+
+    private static final RoutingPersistence PERSISTENCE = new RoutingPersistence(ROUTING,
+            Executors.newSingleThreadExecutor(), task -> {
+                if (!MAIN.post(task)) throw new java.util.concurrent.RejectedExecutionException("main shutdown");
+            }, failure -> com.mica.browser.app.Logs.w("proxy", "Selection result dispatch rejected", failure));
+
+    private static void persistSelected(long token, Context ctx, String id, Callback cb, String message) {
+        Context app = ctx.getApplicationContext();
+        PERSISTENCE.submit(token, () -> ProxyStore.setSelectedChecked(app, id), (ok, error) -> {
+            if (isRoutingCurrent(token)) activeError = ok ? "" : error;
+            cb.onDone(ok, ok ? message : error);
+        });
+    }
+
+    private static void cancelled(Callback cb) {
+        MAIN.post(() -> cb.onDone(false, "Routing request superseded"));
+    }
+
+    private static void submitOverride(long token, ProxyConfig config, Runnable completion, Callback cb) {
+        if (!ROUTING.commit(token, () -> ProxyController.getInstance().setProxyOverride(config, EXEC,
+                () -> MAIN.post(() -> {
+                    if (!ROUTING.commit(token, completion)) cancelled(cb);
+                })))) cancelled(cb);
+    }
 
     public static volatile ProxyEntry active;
     public static volatile String activeError = "";
@@ -44,12 +82,17 @@ public final class ProxyManager {
     }
 
     public static void apply(Context ctx, ProxyEntry entry, Callback cb) {
+        apply(ctx, entry, beginRouting(), cb);
+    }
+
+    public static void apply(Context ctx, ProxyEntry entry, long token, Callback cb) {
+        if (!isRoutingCurrent(token)) { cancelled(cb); return; }
         if (!supported()) {
             cb.onDone(false, I18n.s(R.string.p34_network_unsupported_webview));
             return;
         }
         if (entry == null) {
-            clear(ctx, cb);
+            clear(ctx, token, cb);
             return;
         }
         if (!entry.directlyUsable()) {
@@ -62,20 +105,24 @@ public final class ProxyManager {
                 .addBypassRule("127.0.0.1")
                 .addBypassRule("*.local")
                 .build();
-        ProxyController.getInstance().setProxyOverride(config, EXEC, () -> MAIN.post(() -> {
+        submitOverride(token, config, () -> {
             active = entry;
             activeError = "";
             viaCore = false;
             MihomoCore.stop();
             ProxyBrain.stopWatchdog();
-            ProxyStore.setSelected(ctx, entry.id());
-            cb.onDone(true, I18n.s(R.string.p34_network_proxy_enabled, entry.displayType(), entry.server, entry.port));
-        }));
+            persistSelected(token, ctx, entry.id(), cb,
+                    I18n.s(R.string.p34_network_proxy_enabled, entry.displayType(), entry.server, entry.port));
+        }, cb);
     }
 
     /** 把 WebView 指向内置内核的本地混合端口。 */
     public static void applyLocal(Context ctx, int port, ProxyEntry entry, Callback cb) {
-        applyLocalActive(ctx, port, entry, entry == null ? "" : entry.id(), cb);
+        applyLocal(ctx, port, entry, beginRouting(), cb);
+    }
+
+    public static void applyLocal(Context ctx, int port, ProxyEntry entry, long token, Callback cb) {
+        applyLocalActive(ctx, port, entry, entry == null ? "" : entry.id(), token, cb);
     }
 
     /**
@@ -83,6 +130,11 @@ public final class ProxyManager {
      * （例如出口是"自动选择"分组，但下次启动仍需记住用的是哪个订阅）。
      */
     public static void applyLocalActive(Context ctx, int port, ProxyEntry activeEntry, String persistId, Callback cb) {
+        applyLocalActive(ctx, port, activeEntry, persistId, beginRouting(), cb);
+    }
+
+    public static void applyLocalActive(Context ctx, int port, ProxyEntry activeEntry, String persistId, long token, Callback cb) {
+        if (!isRoutingCurrent(token)) { cancelled(cb); return; }
         if (!supported()) {
             cb.onDone(false, I18n.s(R.string.p34_network_unsupported_webview));
             return;
@@ -93,33 +145,37 @@ public final class ProxyManager {
                 .addBypassRule("127.0.0.1")
                 .addBypassRule("*.local")
                 .build();
-        ProxyController.getInstance().setProxyOverride(config, EXEC, () -> MAIN.post(() -> {
+        submitOverride(token, config, () -> {
             active = activeEntry;
             activeError = "";
             viaCore = true;
-            ProxyStore.setSelected(ctx, persistId == null ? "" : persistId);
             if (Prefs.failover(ctx)) ProxyBrain.startWatchdog();
             else ProxyBrain.stopWatchdog();
-            cb.onDone(true, activeEntry == null ? I18n.s(R.string.p34_network_core_proxy_enabled)
+            persistSelected(token, ctx, persistId == null ? "" : persistId, cb,
+                    activeEntry == null ? I18n.s(R.string.p34_network_core_proxy_enabled)
                     : I18n.s(R.string.p34_network_core_node_enabled, activeEntry.displayType(), activeEntry.name));
-        }));
+        }, cb);
     }
 
     public static void clear(Context ctx, Callback cb) {
+        clear(ctx, beginRouting(), cb);
+    }
+
+    public static void clear(Context ctx, long token, Callback cb) {
+        if (!isRoutingCurrent(token)) { cancelled(cb); return; }
         if (!supported()) {
             cb.onDone(false, I18n.s(R.string.p34_network_unsupported_proxy));
             return;
         }
         ProxyConfig config = new ProxyConfig.Builder().build();
-        ProxyController.getInstance().setProxyOverride(config, EXEC, () -> MAIN.post(() -> {
+        submitOverride(token, config, () -> {
             active = null;
             activeError = "";
             viaCore = false;
             MihomoCore.stop();
             ProxyBrain.stopWatchdog();
-            ProxyStore.setSelected(ctx, "");
-            cb.onDone(true, I18n.s(R.string.p34_network_proxy_off));
-        }));
+            persistSelected(token, ctx, "", cb, I18n.s(R.string.p34_network_proxy_off));
+        }, cb);
     }
 
     /** TCP 连接测试（适用于任意节点，判断服务器端口是否可达）。 */

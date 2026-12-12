@@ -79,6 +79,12 @@ public final class MihomoCore {
     private static volatile int restarts;
     private static volatile Watcher watcher;
 
+    private static volatile long routeToken;
+    public static long routingToken() { return routeToken; }
+    public static void adoptRoutingToken(long token) {
+        ProxyManager.commitRouting(token, () -> routeToken = token);
+    }
+    private static final Object BOOT_LOCK = new Object();
     private static volatile Context appCtx;
     private static volatile ProxyEntry lastEntry;
     private static volatile List<ProxyEntry> lastPeers;
@@ -117,11 +123,17 @@ public final class MihomoCore {
      * @return 成功返回 true（节点不在当前配置里会失败，调用方自行决定是否重启内核）
      */
     public static boolean switchNode(String name) {
-        if (name == null || name.isEmpty() || !running) return false;
+        return switchNode(name, ProxyManager.routingEpoch());
+    }
+
+    public static boolean switchNode(String name, long token) {
+        if (name == null || name.isEmpty() || !running || !ProxyManager.isRoutingCurrent(token)) return false;
         if (!CoreApi.select(GROUP, name)) return false;
-        target = name;
-        appendLog("已切换出口节点：" + name + "\n");
-        return true;
+        return ProxyManager.commitRouting(token, () -> {
+            target = name;
+            routeToken = token;
+            appendLog("Selected output node: " + name + "\n");
+        });
     }
 
     public static int restartCount() {
@@ -188,28 +200,45 @@ public final class MihomoCore {
 
     /** 启动内核并把回调抛到主线程。 */
     public static void start(Context ctx, ProxyEntry selected, List<ProxyEntry> peers, Callback cb) {
+        start(ctx, selected, peers, ProxyManager.beginRouting(), cb);
+    }
+
+    public static void start(Context ctx, ProxyEntry selected, List<ProxyEntry> peers, long token, Callback cb) {
+        if (!ProxyManager.isRoutingCurrent(token)) {
+            MAIN.post(() -> cb.onDone(false, "Routing request superseded"));
+            return;
+        }
         if (selected == null && (peers == null || peers.isEmpty())) {
             cb.onDone(false, I18n.s(R.string.p34_network_node_empty));
             return;
         }
-        if (!supported(ctx)) {
-            cb.onDone(false, bundled(ctx)
-                    ? I18n.s(R.string.p34_network_core_incomplete)
-                    : I18n.s(R.string.p34_network_lite_core));
-            return;
-        }
-        appCtx = ctx.getApplicationContext();
-        lastEntry = selected;
-        lastPeers = peers;
+        Context app = ctx.getApplicationContext();
         AppExecutors.run(() -> {
-            String err = boot();
+            String err;
+            synchronized (BOOT_LOCK) {
+                if (!ProxyManager.isRoutingCurrent(token)) err = "Routing request superseded";
+                else if (!supported(app)) err = bundled(app)
+                        ? I18n.s(R.string.p34_network_core_incomplete)
+                        : I18n.s(R.string.p34_network_lite_core);
+                else {
+                    appCtx = app;
+                    lastEntry = selected;
+                    lastPeers = peers;
+                    routeToken = token;
+                    err = boot(token);
+                }
+            }
             final String e = err;
-            MAIN.post(() -> cb.onDone(e.isEmpty(), e.isEmpty() ? I18n.s(R.string.p34_network_core_ready, port) : e));
+            MAIN.post(() -> {
+                if (!ProxyManager.isRoutingCurrent(token)) cb.onDone(false, "Routing request superseded");
+                else cb.onDone(e.isEmpty(), e.isEmpty() ? I18n.s(R.string.p34_network_core_ready, port) : e);
+            });
         });
     }
 
     /** 真正拉起内核并等到端口就绪，返回错误描述（空串=成功）。 */
-    private static String boot() {
+    private static String boot(long token) {
+        if (!ProxyManager.isRoutingCurrent(token)) return "Routing request superseded";
         Context app = appCtx;
         ProxyEntry selected = lastEntry;
         List<ProxyEntry> peers = lastPeers;
@@ -221,26 +250,34 @@ public final class MihomoCore {
             int p = pickPort();
             File cfg = new File(dir(app), "config.yaml");
             writeText(cfg, buildConfig(app, selected, peers, p));
+            if (!ProxyManager.isRoutingCurrent(token)) return "Routing request superseded";
             launch(app, cfg, p);
             if (!waitPort(p, 9000)) {
                 String tail = tailError();
                 err = tail.isEmpty() ? I18n.s(R.string.p34_network_core_start_failed)
                         : I18n.s(R.string.p34_network_core_start_detail, tail);
                 stopInternal();
+            } else if (!ProxyManager.isRoutingCurrent(token)) {
+                stopInternal();
+                return "Routing request superseded";
             } else {
-                port = p;
-                running = true;
-                restarts = 0;
-                userStopped = false;
-                String want = (selected != null && !Prefs.autoBest(app)) ? selected.name : GROUP_AUTO;
-                target = want;
-                if (!CoreApi.select(GROUP, want)) {
-                    // 节点名可能被内核改写（重名等），退回自动分组
-                    target = GROUP_AUTO;
-                    CoreApi.select(GROUP, GROUP_AUTO);
+                if (!ProxyManager.commitRouting(token, () -> {
+                    port = p;
+                    running = true;
+                    restarts = 0;
+                    userStopped = false;
+                })) {
+                    stopInternal();
+                    return "Routing request superseded";
                 }
+                String want = (selected != null && !Prefs.autoBest(app)) ? selected.name : GROUP_AUTO;
+                if (!ProxyManager.isRoutingCurrent(token)) return "Routing request superseded";
+                boolean selectedOk = CoreApi.select(GROUP, want);
+                if (!selectedOk && ProxyManager.isRoutingCurrent(token)) CoreApi.select(GROUP, GROUP_AUTO);
+                final String actual = selectedOk ? want : GROUP_AUTO;
+                ProxyManager.commitRouting(token, () -> target = actual);
                 // 全局模式下 GLOBAL 组默认是 DIRECT，需要指到出口组
-                if ("global".equals(Prefs.routeMode(app))) {
+                if (ProxyManager.isRoutingCurrent(token) && "global".equals(Prefs.routeMode(app))) {
                     CoreApi.select("GLOBAL", GROUP);
                 }
             }
@@ -253,21 +290,28 @@ public final class MihomoCore {
 
     /** 看门狗检测到内核非预期退出后重启，成功后通知外部重新指向新端口。 */
     private static void restartAsync(int attempt) {
+        final long token = routeToken;
+        if (!ProxyManager.isRoutingCurrent(token)) return;
         long delay = 700L * (1L << (attempt - 1));
         restarts = attempt;
         appendLog("内核异常退出，第 " + attempt + " 次自动重启（" + delay + "ms 后）\n");
         Watcher w = watcher;
         if (w != null) MAIN.post(() -> {
-            if (watcher == w) w.onRestarting(attempt, delay);
+            if (watcher == w && ProxyManager.isRoutingCurrent(token)) w.onRestarting(attempt, delay);
         });
         MAIN.postDelayed(() -> AppExecutors.run(() -> {
-            String err = boot();
+            String err;
+            synchronized (BOOT_LOCK) {
+                if (!ProxyManager.isRoutingCurrent(token)) return;
+                err = boot(token);
+            }
+            if (!ProxyManager.isRoutingCurrent(token)) return;
             if (err.isEmpty()) {
                 appendLog("内核已自动恢复 · 端口 " + port + "\n");
                 Watcher w2 = watcher;
                 final int np = port;
                 if (w2 != null) MAIN.post(() -> {
-                    if (watcher == w2) w2.onRestarted(np);
+                    if (watcher == w2 && ProxyManager.isRoutingCurrent(token)) w2.onRestarted(np);
                 });
             } else if (attempt < MAX_RESTARTS) {
                 restartAsync(attempt + 1);
@@ -278,12 +322,14 @@ public final class MihomoCore {
     }
 
     private static void giveUp(String reason) {
+        final long token = routeToken;
+        if (!ProxyManager.isRoutingCurrent(token)) return;
         running = false;
         userStopped = true;
         appendLog("内核重启失败，代理已回退直连：" + reason + "\n");
         Watcher w = watcher;
         if (w != null) MAIN.post(() -> {
-            if (watcher == w) w.onDead(reason);
+            if (watcher == w && ProxyManager.isRoutingCurrent(token)) w.onDead(reason);
         });
     }
 
