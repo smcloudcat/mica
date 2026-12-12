@@ -174,15 +174,15 @@ public final class ProxyStoreCheckedDeviceTest extends InstrumentationTestCase {
         assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(config().toPath())));
     }
 
-    public void testImportJsonSerializationFailureMayLeaveNewYamlButKeepsJson() throws Exception {
+    public void testImportSerializationFailureKeepsBothPreviousFiles() throws Exception {
         ProxyStore.saveAllChecked(isolated, Collections.singletonList(original()), Collections.emptyList(), "selected");
         byte[] before = Files.readAllBytes(config().toPath());
         ProxyStore.saveSubYamlChecked(isolated, "sub", "old yaml");
         try {
             ProxyStore.importSubChecked(isolated, original(), Collections.<ProxyEntry>singletonList(null), "new yaml");
-            fail("JSON failure must propagate even when YAML committed");
+            fail("JSON failure must propagate without replacing either file");
         } catch (IOException expected) { assertNotNull(expected.getCause()); }
-        assertEquals("new yaml", ProxyStore.subYaml(isolated, "sub"));
+        assertEquals("old yaml", ProxyStore.subYaml(isolated, "sub"));
         assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(config().toPath())));
     }
 
@@ -205,15 +205,17 @@ public final class ProxyStoreCheckedDeviceTest extends InstrumentationTestCase {
         assertEquals("old yaml", ProxyStore.subYaml(isolated, "sub"));
     }
 
-    public void testRemoveYamlDeleteFailureReportsPartialJsonCommit() throws Exception {
+    public void testRemoveYamlConflictKeepsJsonSubscriptionAndExistingPath() throws Exception {
         ProxyStore.saveAllChecked(isolated, Collections.singletonList(original()), Collections.emptyList(), "selected");
+        byte[] before = Files.readAllBytes(config().toPath());
         assertTrue(yaml().mkdir());
         Files.write(new File(yaml(), "marker").toPath(), new byte[]{1});
-        try { ProxyStore.removeSubChecked(isolated, "sub"); fail("Delete failure must propagate"); }
+        try { ProxyStore.removeSubChecked(isolated, "sub"); fail("Directory conflict must be reported"); }
         catch (IOException expected) { assertNotNull(expected.getMessage()); }
-        assertTrue(ProxyStore.subs(isolated).isEmpty());
-        assertEquals("selected", ProxyStore.selectedId(isolated));
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(config().toPath())));
+        assertEquals(1, ProxyStore.subs(isolated).size());
         assertTrue(yaml().isDirectory());
+        assertTrue(new File(yaml(), "marker").isFile());
     }
 
     public void testImportUsesFreeNameInsteadOfReplacingNumberedSubscription() throws Exception {

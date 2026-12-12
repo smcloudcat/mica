@@ -381,7 +381,8 @@ public final class MihomoCore {
         final List<String> names = new ArrayList<>();
     }
 
-    private static String buildConfig(Context c, ProxyEntry sel, List<ProxyEntry> peers, int p) {
+    private static String buildConfig(Context c, ProxyEntry sel, List<ProxyEntry> peers, int p)
+            throws java.io.IOException {
         boolean autoBest = Prefs.autoBest(c);
         boolean global = "global".equals(Prefs.routeMode(c));
         StringBuilder sb = new StringBuilder(16384);
@@ -422,7 +423,7 @@ public final class MihomoCore {
         sb.append("      - 240.0.0.0/4\n");
 
         String subYaml = sel == null || sel.subName == null || sel.subName.isEmpty()
-                ? "" : ProxyStore.subYaml(c, sel.subName);
+                ? "" : ProxyStore.subYamlChecked(c, sel.subName);
         Cfg cfg = new Cfg();
         if (!subYaml.isEmpty()) {
             String block = extractProxies(subYaml);

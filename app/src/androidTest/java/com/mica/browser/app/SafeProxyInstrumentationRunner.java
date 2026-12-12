@@ -23,6 +23,12 @@ public final class SafeProxyInstrumentationRunner extends InstrumentationTestRun
             "testNameAllocationDoesNotAliasExistingOrConcurrentImports",
             "testLocalizedNameAllocatorPreservesLocalizedFormat"
     };
+    private static final String TX_CHECK =
+            "com.mica.browser.proxy.ProxyStoreTransactionDeviceTest";
+    private static final String[] TX_METHODS = {
+            "testProxyStoreReadRecoversInterruptedYamlAndJsonCommit",
+            "testProxyStoreReadKeepsCommittedYamlAndJson"
+    };
     private static final String[] STORE_METHODS = {
             "testYamlCommitFailureThrowsAndKeepsJsonAndPreviousYaml",
             "testStaleResultDoesNotTouchEitherFileAndSuccessPreservesSelection",
@@ -33,11 +39,11 @@ public final class SafeProxyInstrumentationRunner extends InstrumentationTestRun
             "testDirectoryConfigurationIsReadFailureNotMissingGeneration",
             "testImportBadJsonDoesNotTouchYaml",
             "testImportYamlFailureKeepsJson",
-            "testImportJsonSerializationFailureMayLeaveNewYamlButKeepsJson",
+            "testImportSerializationFailureKeepsBothPreviousFiles",
             "testImportPreservesOtherSubscriptionsAndSelection",
             "testImportUsesFreeNameInsteadOfReplacingNumberedSubscription",
             "testRemoveBadJsonDoesNotDeleteYaml",
-            "testRemoveYamlDeleteFailureReportsPartialJsonCommit"
+            "testRemoveYamlConflictKeepsJsonSubscriptionAndExistingPath"
     };
 
     private static boolean allowedSelection(String selected) {
@@ -46,7 +52,9 @@ public final class SafeProxyInstrumentationRunner extends InstrumentationTestRun
         if (NAME_CHECK.equals(selected)) return true;
         if (matchesMethod(NAME_CHECK, NAME_METHODS, selected)) return true;
         if (STORE_CHECK.equals(selected)) return true;
-        return matchesMethod(STORE_CHECK, STORE_METHODS, selected);
+        if (matchesMethod(STORE_CHECK, STORE_METHODS, selected)) return true;
+        if (TX_CHECK.equals(selected)) return true;
+        return matchesMethod(TX_CHECK, TX_METHODS, selected);
     }
 
     private static boolean matchesMethod(String className, String[] methods, String selected) {
