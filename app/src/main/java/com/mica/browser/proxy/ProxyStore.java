@@ -8,8 +8,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -31,25 +32,27 @@ public final class ProxyStore {
     }
 
     private static JSONObject load(Context c) {
-        File f = file(c);
-        if (!f.exists()) return new JSONObject();
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[(int) f.length()];
-            int read = in.read(buf);
-            if (read <= 0) return new JSONObject();
-            return new JSONObject(new String(buf, 0, read, "UTF-8"));
-        } catch (Exception e) {
+        try {
+            return loadChecked(c);
+        } catch (IOException e) {
             Log.w("ProxyStore", "load fail", e);
             return new JSONObject();
         }
     }
 
-    private static void save(Context c, JSONObject o) {
-        try (FileOutputStream out = new FileOutputStream(file(c))) {
-            out.write(o.toString().getBytes("UTF-8"));
-        } catch (Exception e) {
-            Log.w("ProxyStore", "save fail", e);
+    private static JSONObject loadChecked(Context c) throws IOException {
+        File f = file(c);
+        try {
+            return new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+        } catch (java.nio.file.NoSuchFileException missing) {
+            return new JSONObject();
+        } catch (org.json.JSONException e) {
+            throw new IOException("Invalid proxy configuration", e);
         }
+    }
+
+    private static void saveChecked(Context c, JSONObject root) throws IOException {
+        AtomicConfigFile.write(file(c), root.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     /** One immutable JSON generation; getters return fresh mutable model copies, off-main. */
@@ -110,6 +113,15 @@ public final class ProxyStore {
     }
 
     public static synchronized void saveAll(Context c, List<Sub> subs, List<ProxyEntry> entries, String selectedId) {
+        try {
+            saveAllChecked(c, subs, entries, selectedId);
+        } catch (IOException e) {
+            Logs.e("proxy", "Cannot save proxy configuration; previous file retained", e);
+        }
+    }
+
+    public static synchronized void saveAllChecked(Context c, List<Sub> subs,
+            List<ProxyEntry> entries, String selectedId) throws IOException {
         JSONObject root = new JSONObject();
         try {
             JSONArray sa = new JSONArray();
@@ -128,9 +140,9 @@ public final class ProxyStore {
             root.put("entries", ea);
             root.put("selected", selectedId == null ? "" : selectedId);
         } catch (Exception e) {
-            Logs.e("proxy", "保存节点配置失败，用户新增的订阅可能丢失", e);
+            throw new IOException("Cannot serialize proxy configuration", e);
         }
-        save(c, root);
+        saveChecked(c, root);
     }
 
     public static synchronized String selectedId(Context c) {
@@ -138,24 +150,44 @@ public final class ProxyStore {
     }
 
     public static synchronized void setSelected(Context c, String id) {
-        JSONObject o = load(c);
+        try {
+            setSelectedChecked(c, id);
+        } catch (IOException e) {
+            Logs.w("proxy", "Cannot persist selected proxy; previous file retained", e);
+        }
+    }
+
+    public static synchronized void setSelectedChecked(Context c, String id) throws IOException {
+        JSONObject o = loadChecked(c);
         try {
             o.put("selected", id == null ? "" : id);
-        } catch (Exception e) {
-            Logs.w("proxy", "写入当前节点失败", e);
+        } catch (org.json.JSONException e) {
+            throw new IOException("Cannot serialize selected proxy", e);
         }
-        save(c, o);
+        saveChecked(c, o);
+    }
+
+    /** Compatibility wrapper: false means stale OR failed; use checked API to distinguish. */
+    public static synchronized boolean mergeSubIfCurrent(Context c, Sub expected,
+            List<ProxyEntry> entries, String yaml) {
+        try {
+            return mergeSubIfCurrentChecked(c, expected, entries, yaml);
+        } catch (IOException e) {
+            Logs.e("proxy", "Cannot persist subscription update", e);
+            return false;
+        }
     }
 
     /**
-     * Reject stale fetches before either YAML or JSON is written. The class lock serializes
-     * configuration RMW, but the two files are NOT a cross-file atomic transaction. Existing
-     * save methods log disk failures; true means accepted, not guaranteed durable persistence.
+     * False means stale, IOException means persistence failed. Both files are individually
+     * atomic, NOT a cross-file transaction: a JSON failure may follow a successful YAML save.
+     * The class lock covers the freshness check and both writes.
      */
-    public static synchronized boolean mergeSubIfCurrent(Context c, Sub expected,
-            List<ProxyEntry> entries, String yaml) {
+    public static synchronized boolean mergeSubIfCurrentChecked(Context c, Sub expected,
+            List<ProxyEntry> entries, String yaml) throws IOException {
+        JSONObject root = loadChecked(c);
         Sub current = null;
-        for (Sub candidate : subs(c)) {
+        for (Sub candidate : parseSubs(root)) {
             if (java.util.Objects.equals(candidate.id, expected.id)
                     && java.util.Objects.equals(candidate.name, expected.name)) {
                 current = candidate;
@@ -170,20 +202,37 @@ public final class ProxyStore {
         updated.url = current.url;
         updated.ts = System.currentTimeMillis();
         updated.count = entries.size();
-        saveSubYaml(c, updated.name, yaml);
-        mergeSub(c, updated, entries);
+        saveSubYamlChecked(c, updated.name, yaml);
+        mergeSubChecked(c, updated, entries, true);
         return true;
     }
 
     /** 用新订阅结果替换该订阅的旧节点，返回合并后的全部节点。 */
     public static synchronized List<ProxyEntry> mergeSub(Context c, Sub sub, List<ProxyEntry> newOnes) {
-        List<ProxyEntry> all = entries(c);
+        try {
+            return mergeSubChecked(c, sub, newOnes);
+        } catch (IOException e) {
+            Logs.e("proxy", "Cannot merge subscription; previous JSON retained", e);
+            return entries(c);
+        }
+    }
+
+    public static synchronized List<ProxyEntry> mergeSubChecked(Context c, Sub sub,
+            List<ProxyEntry> newOnes) throws IOException {
+        return mergeSubChecked(c, sub, newOnes, false);
+    }
+
+    /** Caller holds the Store class lock throughout RMW and selection invalidation. */
+    private static List<ProxyEntry> mergeSubChecked(Context c, Sub sub,
+            List<ProxyEntry> newOnes, boolean clearRemovedSelection) throws IOException {
+        JSONObject root = loadChecked(c);
+        List<ProxyEntry> all = parseEntries(root);
         List<ProxyEntry> kept = new ArrayList<>();
         for (ProxyEntry e : all) {
             if (!sub.name.equals(e.subName)) kept.add(e);
         }
         kept.addAll(newOnes);
-        List<Sub> subs = subs(c);
+        List<Sub> subs = parseSubs(root);
         boolean found = false;
         for (Sub s : subs) {
             if (s.name.equals(sub.name)) {
@@ -195,43 +244,69 @@ public final class ProxyStore {
             }
         }
         if (!found) subs.add(sub);
-        saveAll(c, subs, kept, selectedId(c));
+        String selected = root.optString("selected", "");
+        if (clearRemovedSelection && !selected.isEmpty()) {
+            boolean selectedBefore = false;
+            boolean selectedAfter = false;
+            for (ProxyEntry entry : all) {
+                if (sub.name.equals(entry.subName) && selected.equals(entry.id())) selectedBefore = true;
+            }
+            for (ProxyEntry entry : kept) {
+                if (selected.equals(entry.id())) selectedAfter = true;
+            }
+            if (selectedBefore && !selectedAfter) selected = "";
+        }
+        saveAllChecked(c, subs, kept, selected);
         return kept;
     }
 
     public static synchronized void removeSub(Context c, String subName) {
-        List<ProxyEntry> all = entries(c);
+        try {
+            removeSubChecked(c, subName);
+        } catch (IOException e) {
+            Logs.e("proxy", "Cannot remove subscription", e);
+        }
+    }
+
+    public static synchronized void removeSubChecked(Context c, String subName) throws IOException {
+        JSONObject root = loadChecked(c);
+        List<ProxyEntry> all = parseEntries(root);
         List<ProxyEntry> kept = new ArrayList<>();
         for (ProxyEntry e : all) if (!subName.equals(e.subName)) kept.add(e);
-        List<Sub> subs = subs(c);
+        List<Sub> subs = parseSubs(root);
         List<Sub> keptSubs = new ArrayList<>();
         for (Sub s : subs) if (!subName.equals(s.name)) keptSubs.add(s);
-        saveAll(c, keptSubs, kept, selectedId(c));
-        File yaml = yamlFile(c, subName);
-        if (yaml.exists()) yaml.delete();
+        saveAllChecked(c, keptSubs, kept, root.optString("selected", ""));
+        Files.deleteIfExists(yamlFile(c, subName).toPath());
     }
 
     // ---------------------------------------------------------- 订阅原文
 
     /** 保存订阅原文（内核需要用完整的节点参数，如 ws-opts / plugin）。 */
-    public static void saveSubYaml(Context c, String subName, String yaml) {
-        if (subName == null || subName.isEmpty() || yaml == null || yaml.isEmpty()) return;
-        try (FileOutputStream out = new FileOutputStream(yamlFile(c, subName))) {
-            out.write(yaml.getBytes("UTF-8"));
-        } catch (Exception e) {
+    public static synchronized void saveSubYaml(Context c, String subName, String yaml) {
+        try {
+            saveSubYamlChecked(c, subName, yaml);
+        } catch (IOException e) {
             Log.w("ProxyStore", "save yaml fail", e);
         }
     }
 
-    public static String subYaml(Context c, String subName) {
+    public static synchronized void saveSubYamlChecked(Context c, String subName, String yaml)
+            throws IOException {
+        if (subName == null || subName.isEmpty() || yaml == null || yaml.isEmpty()) {
+            throw new IOException("Subscription name and YAML must not be empty");
+        }
+        AtomicConfigFile.write(yamlFile(c, subName), yaml.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static synchronized String subYaml(Context c, String subName) {
         if (subName == null || subName.isEmpty()) return "";
         File f = yamlFile(c, subName);
         if (!f.exists()) return "";
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[(int) f.length()];
-            int read = in.read(buf);
-            return read <= 0 ? "" : new String(buf, 0, read, "UTF-8");
-        } catch (Exception e) {
+        try {
+            return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            Log.w("ProxyStore", "load yaml fail", e);
             return "";
         }
     }

@@ -121,17 +121,13 @@ public final class ProxyUpdater {
                     continue;
                 }
                 Set<String> before = ids(ProxyStore.entries(app), sub.name);
-                if (!ProxyStore.mergeSubIfCurrent(app, sub, r.entries,
+                if (!ProxyStore.mergeSubIfCurrentChecked(app, sub, r.entries,
                         r.source.isEmpty() ? text : r.source)) continue;
                 Set<String> after = ids(ProxyStore.entries(app), sub.name);
+                // Store clears a removed selection in the same locked JSON commit.
                 updated++;
                 if (!before.equals(after)) changed++;
-                // 更新后若选中的节点已消失，清掉选中态避免"看着选中其实无效"
-                String sel = ProxyStore.selectedId(app);
-                if (!sel.isEmpty() && !after.contains(sel) && before.contains(sel)) {
-                    ProxyStore.setSelected(app, "");
-                }
-            } catch (Throwable t) {
+            } catch (Exception t) {
                 String m = t.getMessage() == null ? t.toString() : t.getMessage();
                 errors.add(sub.name + "：" + m);
             }
