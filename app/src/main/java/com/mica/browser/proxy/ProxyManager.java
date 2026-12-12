@@ -58,11 +58,13 @@ public final class ProxyManager {
         MAIN.post(() -> cb.onDone(false, "Routing request superseded"));
     }
 
+    private static final RoutingDispatch DISPATCH = new RoutingDispatch(ROUTING, task -> {
+        if (!MAIN.post(task)) throw new java.util.concurrent.RejectedExecutionException("main shutdown");
+    }, failure -> com.mica.browser.app.Logs.w("proxy", "Routing result dispatch rejected", failure));
+
     private static void submitOverride(long token, ProxyConfig config, Runnable completion, Callback cb) {
-        if (!ROUTING.commit(token, () -> ProxyController.getInstance().setProxyOverride(config, EXEC,
-                () -> MAIN.post(() -> {
-                    if (!ROUTING.commit(token, completion)) cancelled(cb);
-                })))) cancelled(cb);
+        DISPATCH.submit(token, done -> ProxyController.getInstance().setProxyOverride(config, EXEC, done),
+                completion, () -> cb.onDone(false, "Routing request superseded"));
     }
 
     public static volatile ProxyEntry active;
