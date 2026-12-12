@@ -55,10 +55,11 @@ public final class ProxySheet {
         return e;
     }
 
-    private static int cnRuleCount;
+    private static volatile int cnRuleCount;
+    private static java.lang.ref.WeakReference<Sheet> currentPanel = new java.lang.ref.WeakReference<>(null);
 
     /** 内置的国内域名直连规则条数（.cn + 域名表）。 */
-    private static String cnCount(MainActivity a) {
+    private static String cnCount(android.content.Context a) throws java.io.IOException {
         if (cnRuleCount <= 0) {
             int n = 0;
             try (java.io.BufferedReader r = new java.io.BufferedReader(
@@ -68,10 +69,8 @@ public final class ProxySheet {
                     String s = line.trim();
                     if (!s.isEmpty() && !s.startsWith("#")) n++;
                 }
-            } catch (Throwable e) {
-                Logs.d("proxy", "统计订阅节点数失败", e);
             }
-            cnRuleCount = Math.max(1, n + 1);   // +1：DOMAIN-SUFFIX,cn
+            cnRuleCount = n + 1;   // +1：DOMAIN-SUFFIX,cn
         }
         return String.valueOf(cnRuleCount);
     }
@@ -81,18 +80,95 @@ public final class ProxySheet {
         return ProxyManager.active == null ? "" : ProxyManager.active.name;
     }
 
+    private static final class PanelSnapshot {
+        final List<ProxyStore.Sub> subs;
+        final List<ProxyEntry> entries;
+        final boolean lite;
+        final String cnCount;
+
+        PanelSnapshot(android.content.Context context) throws java.io.IOException {
+            ProxyStore.StartupSnapshot store = ProxyStore.startupSnapshotChecked(context);
+            subs = store.subs();
+            entries = store.entries();
+            lite = !MihomoCore.bundled(context);
+            cnCount = cnCount(context);
+        }
+    }
+
+    private static boolean alive(MainActivity a) {
+        return !a.isFinishing() && !a.isDestroyed();
+    }
+
+    private static boolean visible(MainActivity a, Sheet s) {
+        return alive(a) && currentPanel.get() == s && s.isShown()
+                && s.overlayView().isAttachedToWindow();
+    }
+
+    private static final class PanelSheet extends Sheet {
+        ProxyPanelQuery<?> query;
+        PanelSheet(MainActivity a, Theme t) {
+            super(a, t);
+            overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View view) {}
+                @Override public void onViewDetachedFromWindow(View view) {
+                    if (query != null) query.close();
+                }
+            });
+        }
+    }
+
+    private static <T> void read(MainActivity a, Sheet s, java.util.concurrent.Callable<T> source,
+            java.util.function.Consumer<T> result) {
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        ProxyPanelQuery<T> query = new ProxyPanelQuery<>(AppExecutors::run, r -> {
+                    if (!main.post(r)) throw new java.util.concurrent.RejectedExecutionException();
+                },
+                () -> visible(a, s), result, error -> {
+                    Logs.w("proxy", "Cannot read proxy panel configuration", error);
+                    if (visible(a, s)) {
+                        s.body().removeAllViews();
+                        s.body().addView(Widgets.label(a, s.theme,
+                                I18n.s(R.string.p34_proxy_import_failed, error.getMessage())));
+                    }
+                });
+        if (s instanceof PanelSheet) {
+            PanelSheet panel = (PanelSheet) s;
+            if (panel.query != null) panel.query.close();
+            panel.query = query;
+        }
+        s.onDismissing(query::close);
+        query.load(source);
+    }
+
     public static void show(MainActivity a, Theme t) {
-        Sheet s = new Sheet(a, t);
+        if (!alive(a)) return;
+        Sheet previous = currentPanel.get();
+        if (previous != null && previous.isShown()) previous.dismiss();
+        Sheet s = new PanelSheet(a, t);
+        currentPanel = new java.lang.ref.WeakReference<>(s);
         s.title(I18n.s(R.string.p34_proxy_title));
-        s.subtitle(LiteSheet.needed(a)
+        s.body().addView(Widgets.label(a, t, I18n.s(R.string.p34_proxy_updating)));
+        s.show();
+        loadPanel(a, t, s);
+    }
+
+    private static void loadPanel(MainActivity a, Theme t, Sheet s) {
+        android.content.Context context = a.getApplicationContext();
+        read(a, s, () -> new PanelSnapshot(context), snapshot -> render(a, t, s, snapshot));
+    }
+
+    private static void render(MainActivity a, Theme t, Sheet s, PanelSnapshot snapshot) {
+        s.title(I18n.s(R.string.p34_proxy_title));
+        s.subtitle(snapshot.lite
                 ? I18n.s(R.string.p34_proxy_lite_subtitle)
                 : I18n.s(R.string.p34_proxy_subtitle));
 
         LinearLayout body = s.body();
+        body.removeAllViews();
         body.setPadding(0, 0, 0, Ui.dpi(a, 24));
 
         // 精简版：先插一条提示，说明哪些协议要完整版，点击直达下载面板
-        if (LiteSheet.needed(a)) {
+        if (snapshot.lite) {
             body.addView(LiteSheet.banner(a, t, v -> {
                 s.dismiss();
                 a.postDelayed(a::openLite, 130);
@@ -189,7 +265,7 @@ public final class ProxySheet {
         routeHead.addView(Ui.text(a, global ? I18n.s(R.string.p34_proxy_global_proxy) : I18n.s(R.string.p34_proxy_china_direct), 12f, t.accent));
         routeRow.addView(routeHead);
         TextView routeSub = Ui.text(a,
-                global ? I18n.s(R.string.p34_proxy_global_desc) : I18n.s(R.string.p34_proxy_rules_desc, cnCount(a)),
+                global ? I18n.s(R.string.p34_proxy_global_desc) : I18n.s(R.string.p34_proxy_rules_desc, snapshot.cnCount),
                 12f, t.textSecondary);
         routeSub.setPadding(0, Ui.dpi(a, 2), 0, 0);
         routeRow.addView(routeSub);
@@ -250,8 +326,8 @@ public final class ProxySheet {
         body.addView(quick);
 
         // ---------------- 订阅
-        List<ProxyStore.Sub> subs = ProxyStore.subs(a);
-        List<ProxyEntry> entries = ProxyStore.entries(a);
+        List<ProxyStore.Sub> subs = snapshot.subs;
+        List<ProxyEntry> entries = snapshot.entries;
         if (!subs.isEmpty()) {
             String subAction = ProxyUpdater.busy() ? I18n.s(R.string.p34_proxy_updating) : I18n.s(R.string.p34_proxy_update_all);
             android.view.View.OnClickListener subClick = v -> {
@@ -272,10 +348,9 @@ public final class ProxySheet {
                 final String subName = sb.name;
                 LinearLayout row = Widgets.row(a, t, Icons.DNS, sb.name,
                         I18n.s(R.string.p34_proxy_subscription_summary, sb.count, ago(sb.ts)), null, v -> {
-                            s.dismiss();
                             a.promptUrl(I18n.s(R.string.p34_proxy_refresh_subscription), I18n.s(R.string.p34_proxy_subscription_url_hint), sb.url, (value, ok) -> {
                                 if (!ok || value.isEmpty()) return;
-                                fetchSub(a, t, subName, value, null);
+                                fetchSub(a, t, subName, value, s);
                             });
                         });
                 row.setOnLongClickListener(v -> {
@@ -294,7 +369,6 @@ public final class ProxySheet {
             body.addView(subCard);
         }
         showNodes(a, t, s, entries, global);
-        s.show();
         autoRefresh(a, t, s);
     }
 
@@ -385,7 +459,7 @@ public final class ProxySheet {
             if (!ProxyManager.isRoutingCurrent(token)) return;
             final boolean ok = CoreApi.setMode(mode);
             a.post(() -> {
-                if (!ProxyManager.isRoutingCurrent(token)) return;
+                if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
                 if (ok) MihomoCore.adoptRoutingToken(token);
                 a.toast(ok
                         ? ("global".equals(mode) ? I18n.s(R.string.p34_proxy_global_switched) : I18n.s(R.string.p34_proxy_rules_switched))
@@ -400,8 +474,11 @@ public final class ProxySheet {
         PromptSheet.show(a, t, I18n.s(R.string.p34_proxy_import_clash), I18n.s(R.string.p34_proxy_import_url_hint), "", I18n.s(R.string.p34_proxy_import),
                 android.text.InputType.TYPE_TEXT_VARIATION_URI, (value, ok) -> {
                     if (!ok || value.isEmpty()) return;
-                    String name = I18n.s(R.string.p34_proxy_subscription_default_name, ProxyStore.subs(a).size() + 1);
-                    fetchSub(a, t, name, value, old);
+                    android.content.Context context = a.getApplicationContext();
+                    read(a, old, () -> ProxyStore.startupSnapshotChecked(context).subs().size(), count -> {
+                        String name = I18n.s(R.string.p34_proxy_subscription_default_name, count + 1);
+                        fetchSub(a, t, name, value, old);
+                    });
                 });
     }
 
@@ -421,8 +498,7 @@ public final class ProxySheet {
             ProxyStore.mergeSub(a, sub, result.entries);
             ProxyStore.saveSubYaml(a, name, result.source);
             a.toast(I18n.s(R.string.p34_proxy_nodes_imported, result.entries.size()));
-            if (old != null) old.dismiss();
-            a.postDelayed(a::openProxy, 260);
+            if (old != null) refresh(a, t, old);
         });
     }
 
@@ -504,12 +580,12 @@ public final class ProxySheet {
     }
 
     private static void applyDirect(MainActivity a, Sheet s, ProxyEntry e) {
-        s.dismiss();
         ProxyManager.apply(a, e, (ok, msg) -> {
+            if (!visible(a, s)) return;
             a.toast(msg);
             a.updateHomeStatus();
             a.applyWebSettings();
-            a.postDelayed(a::openProxy, 240);
+            refresh(a, s.theme, s);
         });
     }
 
@@ -521,7 +597,7 @@ public final class ProxySheet {
         AppExecutors.run(() -> {
             final boolean ok = MihomoCore.switchNode(name, token);
             a.post(() -> {
-                if (!ProxyManager.isRoutingCurrent(token)) return;
+                if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
                 if (ok) {
                     a.toast(I18n.s(R.string.p34_proxy_node_switched, name));
                     a.updateHomeStatus();
@@ -536,8 +612,7 @@ public final class ProxySheet {
     }
 
     private static void refresh(MainActivity a, Theme t, Sheet old) {
-        old.dismiss();
-        a.postDelayed(a::openProxy, 130);
+        if (visible(a, old)) loadPanel(a, t, old);
     }
 
     /** 用内置 mihomo 内核启用 SS / VMess / Trojan 等节点。 */
@@ -546,23 +621,30 @@ public final class ProxySheet {
     }
 
     private static void startCore(MainActivity a, Theme t, Sheet s, final ProxyEntry e, long token) {
-        if (!ProxyManager.isRoutingCurrent(token)) return;
-        List<ProxyEntry> peers = siblings(a, e);
-        s.dismiss();
+        if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
+        android.content.Context context = a.getApplicationContext();
+        read(a, s, () -> siblings(ProxyStore.startupSnapshotChecked(context).entries(), e), peers -> {
+            if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
+            startCoreWithPeers(a, t, s, e, peers, token);
+        });
+    }
+
+    private static void startCoreWithPeers(MainActivity a, Theme t, Sheet s, ProxyEntry e,
+            List<ProxyEntry> peers, long token) {
         a.toast(I18n.s(R.string.p34_proxy_starting_protocol_core, e.displayType()));
         MihomoCore.start(a, e, peers, token, (ok, msg) -> {
-            if (!ProxyManager.isRoutingCurrent(token)) return;
+            if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
             if (!ok) {
                 a.toast(I18n.s(R.string.p34_proxy_core_start_failed, msg));
-                a.postDelayed(a::openProxy, 1000);
+                refresh(a, t, s);
                 return;
             }
             ProxyManager.applyLocal(a, MihomoCore.port(), e, token, (ok2, msg2) -> {
-                if (!ProxyManager.isRoutingCurrent(token)) return;
+                if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
                 a.toast(msg2);
                 a.updateHomeStatus();
                 a.applyWebSettings();
-                a.postDelayed(a::openProxy, 320);
+                refresh(a, t, s);
             });
         });
     }
@@ -570,20 +652,27 @@ public final class ProxySheet {
     /** 以"自动选择"方式启动内核：节点集合取自最近一次订阅。 */
     private static void startCoreAuto(MainActivity a, Theme t, Sheet s) {
         final long token = ProxyManager.beginRouting();
-        List<ProxyEntry> all = ProxyStore.entries(a);
+        android.content.Context context = a.getApplicationContext();
+        read(a, s, () -> ProxyStore.startupSnapshotChecked(context).entries(), all -> {
+            if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
+            startCoreAutoWithEntries(a, t, s, token, all);
+        });
+    }
+
+    private static void startCoreAutoWithEntries(MainActivity a, Theme t, Sheet s,
+            long token, List<ProxyEntry> all) {
         if (all.isEmpty()) {
             a.toast(I18n.s(R.string.p34_proxy_import_first));
             return;
         }
         ProxyEntry seed = all.get(0);
-        List<ProxyEntry> peers = siblings(a, seed);
-        s.dismiss();
+        List<ProxyEntry> peers = siblings(all, seed);
         a.toast(I18n.s(R.string.p34_proxy_starting_core));
         MihomoCore.start(a, seed, peers, token, (ok, msg) -> {
-            if (!ProxyManager.isRoutingCurrent(token)) return;
+            if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
             if (!ok) {
                 a.toast(I18n.s(R.string.p34_proxy_core_start_failed, msg));
-                a.postDelayed(a::openProxy, 1000);
+                refresh(a, t, s);
                 return;
             }
             // 内核刚起来时默认可能停在具体节点上，这里显式切到自动分组（网络调用放到子线程）
@@ -597,21 +686,21 @@ public final class ProxySheet {
                 }
                 ProxyEntry display = autoEntry();
                 a.post(() -> ProxyManager.applyLocalActive(a, MihomoCore.port(), display, seed.id(), token, (ok2, msg2) -> {
-                    if (!ProxyManager.isRoutingCurrent(token)) return;
+                    if (!visible(a, s) || !ProxyManager.isRoutingCurrent(token)) return;
                     a.toast(ok2 ? I18n.s(R.string.p34_proxy_auto_enabled) : msg2);
                     a.updateHomeStatus();
                     a.applyWebSettings();
-                    a.postDelayed(a::openProxy, 320);
+                    refresh(a, t, s);
                 }));
             });
         });
     }
 
     /** 同一订阅下的节点（内核配置里只会包含这些）。 */
-    private static List<ProxyEntry> siblings(MainActivity a, ProxyEntry e) {
+    private static List<ProxyEntry> siblings(List<ProxyEntry> entries, ProxyEntry e) {
         List<ProxyEntry> peers = new ArrayList<>();
         String sub = e == null || e.subName == null ? "" : e.subName;
-        for (ProxyEntry x : ProxyStore.entries(a)) {
+        for (ProxyEntry x : entries) {
             String xs = x.subName == null ? "" : x.subName;
             if (xs.equals(sub)) peers.add(x);
         }
