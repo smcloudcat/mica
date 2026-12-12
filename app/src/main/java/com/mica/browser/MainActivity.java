@@ -98,7 +98,7 @@ public class MainActivity extends Activity
             w.setStatusBarContrastEnforced(false);
         }
         applySystemUi();
-        PluginStore.seedBuiltins(this);
+        com.mica.browser.plugin.PluginEngine.seedBuiltins(this);
         // 内核回调先有个实体，TabManager/Navigator 建标签时要拿到它
         page = new PageCallbacks(this, this);
         tabManager = new TabManager(this, page, this);
@@ -537,9 +537,10 @@ public class MainActivity extends Activity
         return com.mica.browser.plugin.PluginImportBudget.readInput(in, deadline);
     }
 
-    /** 取文件选择器里的文件名（用来给脚本起名）。 */
-    private String displayNameOf(Uri uri) {
-        try (android.database.Cursor cur = getContentResolver().query(uri, null, null, null, null)) {
+    /** Worker-only metadata lookup; the caller supplies the application context. */
+    static String displayNameOf(Context appContext, Uri uri) {
+        try (android.database.Cursor cur = appContext.getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cur != null && cur.moveToFirst()) {
                 int idx = cur.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
                 if (idx >= 0) {
@@ -548,7 +549,7 @@ public class MainActivity extends Activity
                 }
             }
         } catch (Throwable e) {
-            Logs.d("intent", "读取分享来源应用名失败", e);
+            Logs.d("intent", "Failed to read plugin display name", e);
         }
         String path = uri.getLastPathSegment();
         return path == null ? "script.user.js" : path;
@@ -558,24 +559,29 @@ public class MainActivity extends Activity
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     private void installPlugin(final Uri uri) {
+        if (isFinishing() || isDestroyed()) return;
         toast(I18n.s(R.string.toast_plugin_installing));
-        final String displayName = displayNameOf(uri);
+        final Context appContext = getApplicationContext();
         AppExecutors.run(() -> {
-            PluginStore.Result r = null;
             final com.mica.browser.plugin.PluginImportBudget.Deadline deadline =
                     com.mica.browser.plugin.PluginImportBudget.deadline();
-            try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
-                if (in != null) {
-                    byte[] data = readAll(in, deadline);
-                    boolean zip = data.length > 1 && data[0] == 'P' && data[1] == 'K';
-                    if (zip) {
-                        r = PluginStore.installZip(this,
-                                new java.io.ByteArrayInputStream(data), deadline);
-                    } else {
-                        // 不是 zip 就当成油猴脚本（.user.js）安装
-                        r = PluginStore.installUserscript(this, displayName,
-                                com.mica.browser.plugin.PluginImportBudget.readText(
-                                        new java.io.ByteArrayInputStream(data), deadline), deadline);
+            final String displayName = displayNameOf(appContext, uri);
+            PluginStore.Result r = null;
+            try {
+                deadline.check();
+                try (java.io.InputStream in = appContext.getContentResolver().openInputStream(uri)) {
+                    if (in != null) {
+                        byte[] data = readAll(in, deadline);
+                        boolean zip = data.length > 1 && data[0] == 'P' && data[1] == 'K';
+                        if (zip) {
+                            r = PluginStore.installZip(appContext,
+                                    new java.io.ByteArrayInputStream(data), deadline);
+                        } else {
+                            // 不是 zip 就当成油猴脚本（.user.js）安装
+                            r = PluginStore.installUserscript(appContext, displayName,
+                                    com.mica.browser.plugin.PluginImportBudget.readText(
+                                            new java.io.ByteArrayInputStream(data), deadline), deadline);
+                        }
                     }
                 }
             } catch (java.io.IOException e) {
@@ -587,6 +593,10 @@ public class MainActivity extends Activity
             }
             final PluginStore.Result res = r;
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    if (res != null) AppExecutors.run(() -> PluginStore.cancel(res));
+                    return;
+                }
                 if (res == null) {
                     toast(I18n.s(R.string.toast_plugin_read_failed));
                     return;
@@ -595,17 +605,17 @@ public class MainActivity extends Activity
                     toast(res.message);
                     return;
                 }
-                if (isFinishing() || isDestroyed()) {
-                    PluginStore.cancel(res);
-                    return;
-                }
                 pendingPluginInstalls.add(res);
                 final com.mica.browser.plugin.Plugin p = res.preview();
                 com.mica.browser.ui.sheets.PluginConsentSheet.show(this, theme, p,
                         () -> {
                             pendingPluginInstalls.remove(res);
+                            if (isFinishing() || isDestroyed()) {
+                                AppExecutors.run(() -> PluginStore.cancel(res));
+                                return;
+                            }
                             AppExecutors.run(() -> {
-                                PluginStore.Result committed = PluginStore.commit(getApplicationContext(), res);
+                                PluginStore.Result committed = PluginStore.commit(appContext, res);
                                 runOnUiThread(() -> {
                                     if (isFinishing() || isDestroyed()) return;
                                     toast(committed.message);
@@ -619,6 +629,7 @@ public class MainActivity extends Activity
                         () -> {
                             pendingPluginInstalls.remove(res);
                             AppExecutors.run(() -> PluginStore.cancel(res));
+                            if (isFinishing() || isDestroyed()) return;
                             toast(I18n.s(R.string.toast_plugin_cancelled));
                         });
             });

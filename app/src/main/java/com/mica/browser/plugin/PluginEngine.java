@@ -7,10 +7,12 @@ import android.webkit.WebView;
 
 import org.json.JSONObject;
 
-import java.io.File;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.lang.ref.WeakReference;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import android.os.Handler;
+import android.os.Looper;
 
 /**
  * 插件注入引擎。
@@ -22,15 +24,35 @@ import java.util.Map;
 public final class PluginEngine {
 
     private static final String TAG = "PluginEngine";
-    /** 文件内容缓存：key = 路径 + 修改时间。 */
-    private static final Map<String, String> cache = new HashMap<>();
+    private static final ThreadPoolExecutor WORKER = new ThreadPoolExecutor(1, 1, 0,
+            TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(128),
+            com.mica.browser.app.AppExecutors.factory("plugin-snapshot"),
+            new ThreadPoolExecutor.AbortPolicy());
+    private static volatile PluginSnapshotPipeline<PluginSnapshot> pipeline;
 
     private PluginEngine() {}
 
-    public static void clearCache() {
-        synchronized (cache) {
-            cache.clear();
+    private static synchronized PluginSnapshotPipeline<PluginSnapshot> pipeline(Context c) {
+        if (pipeline == null) {
+            Context app = c.getApplicationContext();
+            if (app == null) throw new IllegalStateException("Application context unavailable");
+            Handler main = new Handler(Looper.getMainLooper());
+            pipeline = new PluginSnapshotPipeline<>(WORKER, task -> {
+                if (!main.post(task)) throw new java.util.concurrent.RejectedExecutionException("Main looper rejected plugin delivery");
+            }, () -> PluginStore.seedBuiltins(app), () -> PluginSnapshot.load(app),
+                    failure -> Logs.w("plugin", "Plugin snapshot rejected (fail closed)", failure));
         }
+        return pipeline;
+    }
+
+    /** Schedules seeding on the same serial worker that gates every injection. */
+    public static void seedBuiltins(Context c) {
+        pipeline(c).request(ignored -> { });
+    }
+
+    public static void clearCache() {
+        PluginSnapshotPipeline<PluginSnapshot> current = pipeline;
+        if (current != null) current.invalidate();
     }
 
     public static void onPageStarted(Context c, WebView w, String url) {
@@ -43,57 +65,61 @@ public final class PluginEngine {
 
     /** 当前地址命中的、已启用的插件数量（面板上显示用）。 */
     public static int activeCount(Context c, String url) {
-        int n = 0;
+        int count = 0;
         try {
-            for (Plugin p : PluginStore.list(c)) {
-                if (p.enabled && p.manifest.matches(url)) n++;
+            // PluginsSheet is still a synchronous caller; preserve its exact count semantics.
+            for (Plugin plugin : PluginStore.list(c)) {
+                if (plugin.enabled && plugin.manifest.matches(url)) count++;
             }
-        } catch (Throwable e) {
-            Logs.d("plugin", "统计匹配插件数失败", e);
+        } catch (Throwable failure) {
+            Logs.d("plugin", "统计匹配插件数失败", failure);
         }
-        return n;
+        return count;
     }
 
     private static void inject(Context c, WebView w, String url, boolean atStart) {
         if (w == null || url == null) return;
         if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+        PluginBridge bridge = PluginBridge.of(w);
+        long document = bridge == null ? -1 : bridge.document(url);
+        if (document < 0) return;
+        WeakReference<WebView> target = new WeakReference<>(w);
+        WeakReference<PluginBridge> expectedBridge = new WeakReference<>(bridge);
+        PluginSnapshotPipeline<PluginSnapshot> source = pipeline(c);
+        // Neither worker task nor delivery closure owns an Activity, WebView or bridge.
+        source.request(snapshot -> deliver(source, target, expectedBridge, url, document, atStart, snapshot));
+    }
+
+    private static void deliver(PluginSnapshotPipeline<PluginSnapshot> source,
+            WeakReference<WebView> target, WeakReference<PluginBridge> expectedBridge,
+            String url, long document, boolean atStart, PluginSnapshot snapshot) {
+        WebView w = target.get();
+        if (w == null || !source.isCurrent(snapshot)) return;
+        PluginBridge bridge = PluginBridge.of(w);
+        if (bridge == null || bridge != expectedBridge.get()
+                || bridge.document(url) != document || !url.equals(w.getUrl())) return;
         try {
-            List<Plugin> all = PluginStore.list(c);
-            if (all.isEmpty()) return;
-            PluginBridge bridge = PluginBridge.of(w);
-            long document = bridge == null ? -1 : bridge.document(url);
-            // A late finish for a different URL must not mint capabilities for this document.
-            if (document < 0) return;
             StringBuilder css = new StringBuilder();
             StringBuilder js = new StringBuilder();
-            for (Plugin p : all) {
-                if (!p.enabled || !p.manifest.matches(url)) continue;
-                if (p.manifest.runsAtStart() != atStart) continue;
-                String shim = p.manifest.userscript ? gmShim(p.manifest) : "";
-                String style = read(p, p.manifest.css);
-                if (!style.isEmpty()) css.append(style).append('\n');
-                String code = read(p, p.manifest.js);
-                if (p.builtin() && "builtin-video-speed".equals(p.id())) {
-                    // 旧安装保留原脚本；只替换内置倍速提示的已知字面量，保留其余用户改动。
-                    String speed = JSONObject.quote(com.mica.browser.i18n.I18n.s(
-                            com.mica.browser.R.string.p34_module_speed_prefix));
-                    code = code.replace("'倍速 '", speed).replace("'Speed '", speed);
-                }
+            for (PluginSnapshot.Entry p : snapshot.entries) {
+                if (!p.matches(url) || p.atStart != atStart) continue;
+                if (!p.css.isEmpty()) css.append(p.css).append('\n');
+                String code = p.code;
                 if (!code.isEmpty()) {
-                    String token = bridge.tokenFor(p.id(), document);
+                    if (!source.isCurrent(snapshot)) return;
+                    String token = bridge.tokenFor(p.id, document);
                     if (token.isEmpty()) return;
-                    code = apiShim(p.manifest, token) + shim + code;
-                    // 同一个文档里只跑一次，避免重复挂载
-                    js.append("(function(){if(window.__mica_plg_").append(safeVar(p.id()))
-                            .append(")return;window.__mica_plg_").append(safeVar(p.id()))
+                    code = p.shim.replace(")(window.Mica," + JSONObject.quote(PluginSnapshot.TOKEN) + ",",
+                            ")(window.Mica," + JSONObject.quote(token) + ",") + code;
+                    js.append("(function(){if(window.__mica_plg_").append(safeVar(p.id))
+                            .append(")return;window.__mica_plg_").append(safeVar(p.id))
                             .append("=1;try{\n").append(code).append("\n}catch(e){"
                                     + "try{Mica.log('error','插件[")
-                            .append(escapeJs(p.manifest.name))
+                            .append(escapeJs(p.name))
                             .append("]出错: '+(e&&e.message?e.message:e));}catch(_){}}})();\n");
                 }
             }
             if (css.length() == 0 && js.length() == 0) return;
-
             StringBuilder body = new StringBuilder();
             if (css.length() > 0) {
                 body.append("(function(){var d=document;var s=d.getElementById('mica-plg-css');")
@@ -102,16 +128,18 @@ public final class PluginEngine {
                         .append("s.textContent+=").append(JSONObject.quote(css.toString())).append(";})();");
             }
             body.append(js);
-
-            if (bridge.document(url) != document) return;
-            // evaluateJavascript is asynchronous: do not deliberately run in another URL.
-            // This is only a best-effort guard, not proof of same-URL document/frame identity.
+            if (!source.isCurrent(snapshot) || PluginBridge.of(w) != bridge
+                    || bridge.document(url) != document || !url.equals(w.getUrl())) return;
+            // evaluateJavascript is asynchronous: URL is best effort only, not a same-URL
+            // document/frame identity proof. Native generations reject late worker results.
             String guard = "if(String(location.href)!==" + JSONObject.quote(url) + ")return;";
             String script = atStart
-                    // 文档刚开始时 documentElement 可能还没建好，轮询等一下（最多 2s）
                     ? "(function(){var n=0;function g(){try{" + guard + "if(document.documentElement){"
                     + body + "return;}}catch(e){}if(++n<200)setTimeout(g,10);}g();})();"
                     : "(function(){try{" + guard + body + "}catch(e){}})();";
+            // Last native gate; concurrent invalidation after this check cannot retract an
+            // evaluate already submitted to the renderer. Never lock across token/evaluate.
+            if (!source.isCurrent(snapshot)) return;
             w.evaluateJavascript(script, null);
         } catch (Throwable t) {
             Log.w(TAG, "注入失败：" + t);
@@ -173,7 +201,7 @@ public final class PluginEngine {
                 + ");}catch(e){}}";
     }
 
-    /** 油猴脚本的 GM_* 兼容垫片（用 localStorage / Mica 桥实现常用几个）。 */    private static String gmShim(PluginManifest m) {
+    /** 油猴脚本的 GM_* 兼容垫片（用 localStorage / Mica 桥实现常用几个）。 */    static String gmShim(PluginManifest m) {
         return "(function(){if(!window.__mica_gm){window.__mica_gm=1;var P='__mica_gm_';"
                 + "window.unsafeWindow=window;"
                 + "window.GM_addStyle=function(css){var d=document,s=d.createElement('style');"
@@ -197,28 +225,6 @@ public final class PluginEngine {
                 + "window.GM_info={script:{name:" + JSONObject.quote(m.name)
                 + ",version:" + JSONObject.quote(m.version) + "},scriptHandler:'Mica',version:'1.0'};"
                 + "}})();";
-    }
-
-    private static String read(Plugin plugin, String reference) {
-        try {
-            // Revalidate before every cache lookup, including existing installations and symlinks.
-            File file = PluginResource.resolve(plugin.dir, reference);
-            if (file == null) return "";
-            String key = plugin.dir.getCanonicalPath() + "|" + file.getCanonicalPath()
-                    + "|" + file.lastModified() + "|" + file.length();
-            synchronized (cache) {
-                String value = cache.get(key);
-                if (value != null) return value;
-            }
-            String text = PluginResource.read(plugin.dir, reference);
-            synchronized (cache) {
-                cache.put(key, text);
-            }
-            return text;
-        } catch (java.io.IOException e) {
-            Logs.w("plugin", "Rejected plugin resource", e);
-            return "";
-        }
     }
 
     private static String safeVar(String id) {

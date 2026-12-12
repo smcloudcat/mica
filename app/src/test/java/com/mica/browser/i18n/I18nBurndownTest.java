@@ -40,7 +40,7 @@ public class I18nBurndownTest {
         // 首页快捷方式的站点名是品牌（百度 / 知乎 / 哔哩哔哩…），翻成英文反而认不出
         DONE.put("ui/HomeView.java", 7);
         // MainActivity 只剩 Logs.* 里的诊断文案（给开发者看，不进资源）
-        DONE.put("MainActivity.java", 3);
+        DONE.put("MainActivity.java", 2);
         DONE.put("ui/sheets/TabsOverlay.java", 0);
         DONE.put("ui/sheets/PromptSheet.java", 0);
         DONE.put("ui/sheets/CrashSheet.java", 0);

@@ -37,12 +37,20 @@ public final class PluginStore {
     }
 
     public static synchronized List<Plugin> list(Context c) {
+        try { return listForSnapshot(c, Integer.MAX_VALUE); }
+        catch (java.io.IOException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    /** Snapshot-only bounded enumeration; reject before parsing more than the permitted count. */
+    static synchronized List<Plugin> listForSnapshot(Context c, int limit) throws java.io.IOException {
         recover(c);
         List<Plugin> out = new ArrayList<>();
         File[] dirs = root(c).listFiles();
         if (dirs == null) return out;
+        int count = 0;
         for (File d : dirs) {
             if (!d.isDirectory()) continue;
+            if (++count > limit) throw new java.io.IOException("Plugin snapshot exceeds " + limit + " directories");
             Plugin p = load(c, d);
             if (p != null) out.add(p);
         }
@@ -134,7 +142,8 @@ public final class PluginStore {
     }
 
     public static synchronized void setEnabled(Context c, String id, boolean on) {
-        Prefs.setBool(c, key(id), on);
+        try { Prefs.setBool(c, key(id), on); }
+        finally { PluginEngine.clearCache(); }
     }
 
     // ---------------------------------------------------------------- 安装
