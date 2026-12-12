@@ -378,42 +378,50 @@ public final class PluginStore {
 
     // ---------------------------------------------------------------- 内置插件
 
-    /** 首次启动把 assets/plugins 下的内置插件铺到 filesDir（不覆盖用户改动）。 */
+    /** Compatibility entry point; the snapshot pipeline uses the failure-propagating variant. */
     public static synchronized void seedBuiltins(Context c) {
-        AssetManager am = c.getAssets();
+        try { seedBuiltinsChecked(c); }
+        catch (java.io.IOException failure) {
+            Logs.w("plugin", "Builtin plugin initialization failed", failure);
+        }
+    }
+
+    /** Failure leaves pipeline seeding incomplete so the next request can retry. */
+    public static synchronized void seedBuiltinsChecked(Context c) throws java.io.IOException {
+        File staging = new File(c.getFilesDir(), "plugins-builtin-staging");
         try {
+            BuiltinSeedTransaction.prepare(staging);
+            AssetManager am = c.getAssets();
             String[] ids = am.list(ROOT);
-            if (ids == null || ids.length == 0) return;
+            if (ids == null) throw new java.io.IOException("Cannot enumerate builtin assets");
             for (String id : ids) {
-                File dest = new File(root(c), "builtin-" + id);
-                String[] files = am.list(ROOT + "/" + id);
-                if (files == null || files.length == 0) continue;
-                if (!dest.exists()) {
-                    if (!dest.mkdirs()) continue;
-                    for (String f : files) {
-                        copyAsset(am, ROOT + "/" + id + "/" + f, new File(dest, f));
+                // IDs come exclusively from the APK asset allowlist, never caller input.
+                if (!safeId(id)) throw new java.io.IOException("Invalid builtin asset id");
+                String assetRoot = ROOT + "/" + id;
+                String[] files = am.list(assetRoot);
+                if (files == null || files.length == 0)
+                    throw new java.io.IOException("Empty builtin asset package");
+                BuiltinSeedTransaction.seed(staging, new File(root(c), "builtin-" + id), payload -> {
+                    for (String name : files) {
+                        if (name.isEmpty() || name.contains("/") || name.contains("\\")
+                                || name.equals(".") || name.equals(".."))
+                            throw new java.io.IOException("Invalid builtin asset filename");
+                        String[] children = am.list(assetRoot + "/" + name);
+                        if (children == null || children.length != 0)
+                            throw new java.io.IOException("Nested builtin assets are not supported");
+                        copyAsset(am, assetRoot + "/" + name, new File(payload, name));
                     }
-                } else {
-                    // 已经装过：只同步清单。内置插件的清单由 APK 提供，不归用户管；
-                    // 权限声明改了（或新增 permissions 字段）必须跟着版本走，否则老用户
-                    // 会一直停在「未声明权限」的旧状态。
-                    copyAsset(am, ROOT + "/" + id + "/manifest.json",
-                            new File(dest, "manifest.json"));
-                }
-                // 内置插件的 id 以 builtin- 开头，避免和用户装的撞车
-                File mf = new File(dest, "manifest.json");
-                if (mf.exists()) {
-                    try {
-                        PluginManifest m = PluginManifest.parse(readManifest(mf));
-                        m.id = "builtin-" + id;
-                        writeText(mf, m.toJson());
-                    } catch (Throwable e) {
-                        Logs.w("plugin", "重写内置插件清单失败", e);
-                    }
-                }
+                    File manifest = new File(payload, "manifest.json");
+                    PluginManifest m = PluginManifest.parse(readManifest(manifest));
+                    m.id = "builtin-" + id;
+                    writeText(manifest, m.toJson());
+                    PluginResource.validate(payload, m.js, m.css);
+                });
             }
-        } catch (Throwable t) {
-            Log.w(TAG, "内置插件初始化失败：" + t);
+        } catch (java.io.IOException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new java.io.IOException("Cannot seed builtin plugins", failure);
         }
     }
 
@@ -451,13 +459,18 @@ public final class PluginStore {
         }
     }
 
-    private static void copyAsset(AssetManager am, String path, File dest) {
+    private static void copyAsset(AssetManager am, String path, File dest) throws java.io.IOException {
         try (InputStream in = am.open(path); OutputStream os = new FileOutputStream(dest)) {
             byte[] buf = new byte[8192];
+            long total = 0;
+            long limit = "manifest.json".equals(dest.getName()) ? 64L * 1024 : 1024L * 1024;
             int n;
-            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
-        } catch (Throwable t) {
-            Log.w(TAG, "复制内置资源失败 " + path);
+            while ((n = in.read(buf)) != -1) {
+                if (n == 0) continue;
+                total += n;
+                if (total > limit) throw new java.io.IOException("Builtin asset exceeds resource budget");
+                os.write(buf, 0, n);
+            }
         }
     }
 

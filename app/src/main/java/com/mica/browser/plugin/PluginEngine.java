@@ -39,7 +39,7 @@ public final class PluginEngine {
             Handler main = new Handler(Looper.getMainLooper());
             pipeline = new PluginSnapshotPipeline<>(WORKER, task -> {
                 if (!main.post(task)) throw new java.util.concurrent.RejectedExecutionException("Main looper rejected plugin delivery");
-            }, () -> PluginStore.seedBuiltins(app), () -> PluginSnapshot.load(app),
+            }, () -> { try { PluginStore.seedBuiltinsChecked(app); } catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); } }, () -> PluginSnapshot.load(app),
                     failure -> Logs.w("plugin", "Plugin snapshot rejected (fail closed)", failure));
         }
         return pipeline;
