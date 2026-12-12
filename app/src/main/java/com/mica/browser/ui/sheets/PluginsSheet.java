@@ -1,6 +1,6 @@
 package com.mica.browser.ui.sheets;
 
-import android.graphics.drawable.GradientDrawable;
+import android.content.Context;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,7 +13,7 @@ import com.mica.browser.R;
 import com.mica.browser.i18n.I18n;
 import com.mica.browser.browser.BrowserTab;
 import com.mica.browser.plugin.Plugin;
-import com.mica.browser.plugin.PluginEngine;
+import com.mica.browser.app.AppExecutors;
 import com.mica.browser.plugin.PluginStore;
 import com.mica.browser.ui.IconView;
 import com.mica.browser.ui.Icons;
@@ -38,11 +38,23 @@ public final class PluginsSheet {
         LinearLayout body = s.body();
         body.setPadding(0, 0, 0, Ui.dpi(a, 22));
 
-        List<Plugin> plugins = PluginStore.list(a);
         String pageUrl = "";
         BrowserTab tab = a.currentTab();
         if (tab != null && !tab.isHome && tab.url != null) pageUrl = tab.url;
-        int hit = PluginEngine.activeCount(a, pageUrl);
+        Source source = new Source(a.getApplicationContext(), pageUrl);
+        PluginPanelBinding[] binding = new PluginPanelBinding[1];
+        binding[0] = new PluginPanelBinding(a, t, pageUrl, AppExecutors.single(), AppExecutors::main,
+                source, () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
+                        && s.overlayView().isAttachedToWindow(),
+                plugin -> pluginRow(a, t, s, plugin, binding[0], source), state -> {
+                    if (state.message != null) a.toast(state.message);
+                    if (state.reload) a.reload();
+                });
+        s.onDismissing(binding[0]::close);
+        s.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) { binding[0].close(); }
+        });
 
         // 状态卡
         LinearLayout status = Ui.column(a);
@@ -60,26 +72,28 @@ public final class PluginsSheet {
         ilp.rightMargin = Ui.dpi(a, 12);
         head.addView(ic, ilp);
         LinearLayout col = Ui.column(a);
-        col.addView(Ui.boldText(a, I18n.s(R.string.p34_plugins_count, plugins.size()), 16f, 0xFFFFFFFF));
-        String sub = pageUrl.isEmpty()
-                ? I18n.s(R.string.p34_plugins_auto_apply)
-                : I18n.s(R.string.p34_plugins_page_matches, hit, shortUrl(pageUrl));
-        col.addView(Ui.ellipsize(Ui.text(a, sub, 11.5f, 0xCCFFFFFF)));
+        col.addView(binding[0].count);
+        col.addView(binding[0].subtitle);
         head.addView(col, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         status.addView(head);
 
         LinearLayout actions = Ui.row(a);
         actions.setPadding(0, Ui.dpi(a, 14), 0, 0);
         actions.addView(pill(a, t, I18n.s(R.string.p34_plugins_install), 0xFFFFFFFF, t.accent, v -> {
+            if (!binding[0].isActive()) return;
             s.dismiss();
-            a.postDelayed(a::installPluginPackage, 160);
+            a.postDelayed(() -> {
+                if (!a.isFinishing() && !a.isDestroyed()) a.installPluginPackage();
+            }, 160);
         }));
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gap.leftMargin = Ui.dpi(a, 10);
         actions.addView(pill(a, t, I18n.s(R.string.p34_plugins_reload), 0x33FFFFFF, 0xFFFFFFFF, v -> {
+            if (!binding[0].isActive()) return;
             s.dismiss();
             a.postDelayed(() -> {
+                if (a.isFinishing() || a.isDestroyed()) return;
                 a.reload();
                 a.toast(I18n.s(R.string.p34_plugins_reloaded));
             }, 160);
@@ -89,22 +103,10 @@ public final class PluginsSheet {
 
         // 列表
         body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_plugins_installed), null, null));
-        if (plugins.isEmpty()) {
-            LinearLayout empty = Widgets.card(a, t);
-            margin(empty, 16, 0, 16, 0);
-            empty.setPadding(Ui.dpi(a, 18), Ui.dpi(a, 16), Ui.dpi(a, 18), Ui.dpi(a, 16));
-            empty.addView(Ui.text(a, I18n.s(R.string.p34_plugins_empty), 12.5f, t.textSecondary));
-            body.addView(empty);
-        } else {
-            LinearLayout card = Widgets.card(a, t);
-            margin(card, 16, 0, 16, 0);
-            body.addView(card);
-            for (int i = 0; i < plugins.size(); i++) {
-                final Plugin p = plugins.get(i);
-                card.addView(pluginRow(a, t, s, p, plugins));
-                if (i < plugins.size() - 1) card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 16)));
-            }
-        }
+        LinearLayout card = Widgets.card(a, t);
+        margin(card, 16, 0, 16, 0);
+        card.addView(binding[0].list);
+        body.addView(card);
 
         // 写法说明
         body.addView(Widgets.sectionTitle(a, t, I18n.s(R.string.p34_plugins_authoring), null, null));
@@ -135,9 +137,43 @@ public final class PluginsSheet {
         body.addView(doc);
 
         s.show();
+        binding[0].refresh();
     }
 
-    private static View pluginRow(MainActivity a, Theme t, Sheet s, Plugin p, List<Plugin> all) {
+    /** App context and worker-owned feedback only: never retains an Activity or View. */
+    private static final class Source implements ListQueryOwner.Source<PluginPanelBinding.State> {
+        final Context app;
+        final String pageUrl;
+        String message;
+        boolean reload;
+        Source(Context app, String pageUrl) { this.app = app; this.pageUrl = pageUrl; }
+        @Override public PluginPanelBinding.State query(String ignored) {
+            List<Plugin> plugins = PluginStore.list(app);
+            int matches = 0;
+            for (Plugin plugin : plugins) {
+                if (plugin.enabled && plugin.manifest.matches(pageUrl)) matches++;
+            }
+            PluginPanelBinding.State result = new PluginPanelBinding.State(plugins, matches, message, reload);
+            message = null;
+            reload = false;
+            return result;
+        }
+        void enable(String id, String name, boolean enabled) {
+            try {
+                PluginStore.setEnabled(app, id, enabled);
+                message = I18n.s(enabled ? R.string.p34_plugins_enabled_named
+                        : R.string.p34_plugins_disabled_named, name);
+                reload = enabled;
+            } catch (RuntimeException failure) {
+                com.mica.browser.app.Logs.w("plugin", "Plugin toggle failed", failure);
+                message = I18n.s(R.string.settings_plugins_error);
+                reload = false;
+            }
+        }
+    }
+
+    private static View pluginRow(MainActivity a, Theme t, Sheet s, Plugin p,
+            PluginPanelBinding binding, Source source) {
         Widgets.Toggle tg = new Widgets.Toggle(a)
                 .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
                 .checked(p.enabled)
@@ -184,15 +220,17 @@ public final class PluginsSheet {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         row.setOnClickListener(v -> {
+            if (!binding.isActive() || !row.isEnabled()) return;
             boolean next = !tg.isChecked();
-            tg.set(next);
-            p.enabled = next;
-            PluginStore.setEnabled(a, p.id(), next);
-            PluginEngine.clearCache();
-            a.toast(I18n.s(next ? R.string.p34_plugins_enabled_named : R.string.p34_plugins_disabled_named, p.displayName()));
-            if (next) a.reload();
+            // Keep persisted state authoritative; refresh replaces this row after the write.
+            row.setEnabled(false);
+            String id = p.id();
+            String name = p.displayName();
+            binding.mutate(() -> source.enable(id, name, next));
         });
+        tg.setOnClickListener(v -> row.performClick());
         row.setOnLongClickListener(v -> {
+            if (!binding.isActive()) return true;
             confirmDelete(a, t, s, p);
             return true;
         });
@@ -202,11 +240,36 @@ public final class PluginsSheet {
     }
 
     private static void confirmDelete(MainActivity a, Theme t, Sheet old, Plugin p) {
+        String pluginId = p.id();
         String msg = I18n.s(p.builtin() ? R.string.p34_plugins_confirm_disable_builtin
                 : R.string.p34_plugins_confirm_delete, p.displayName());
         old.dismiss();
         a.postDelayed(() -> {
+            if (a.isFinishing() || a.isDestroyed()) return;
             Sheet c = new Sheet(a, t);
+            Context app = a.getApplicationContext();
+            PluginStore.Result[] result = new PluginStore.Result[1];
+            ListQueryOwner<PluginStore.Result> owner = new ListQueryOwner<>(
+                    AppExecutors.single(), AppExecutors::main, ignored -> result[0],
+                    () -> c.isShown() && !a.isFinishing() && !a.isDestroyed()
+                            && c.overlayView().isAttachedToWindow(), r -> {
+                        // Store's normal-delete success message incorrectly says installed.
+                        // Builtin deletion intentionally returns fail with a successful-disable message.
+                        if (!r.ok) a.toast(r.message);
+                        c.dismiss();
+                        a.postDelayed(() -> {
+                            if (!a.isFinishing() && !a.isDestroyed()) a.openPlugins();
+                        }, 150);
+                    }, error -> {
+                        com.mica.browser.app.Logs.w("plugin", "Plugin deletion failed", error);
+                        a.toast(I18n.s(R.string.settings_plugins_error));
+                        c.dismiss();
+                    });
+            c.onDismissing(owner::close);
+            c.overlayView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View view) {}
+                @Override public void onViewDetachedFromWindow(View view) { owner.close(); }
+            });
             c.title(p.builtin() ? I18n.s(R.string.p34_plugins_disable_title) : I18n.s(R.string.p34_plugins_delete_title));
             LinearLayout body = c.body();
             body.setPadding(Ui.dpi(a, 22), Ui.dpi(a, 4), Ui.dpi(a, 22), Ui.dpi(a, 10));
@@ -223,10 +286,14 @@ public final class PluginsSheet {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
             TextView ok = pill(a, t, p.builtin() ? I18n.s(R.string.p34_plugins_disable) : I18n.s(R.string.p34_plugins_delete), 0xFFFF5B5B, 0xFFFFFFFF, v -> {
-                PluginStore.Result r = PluginStore.delete(a, p);
-                a.toast(r.message);
-                c.dismiss();
-                a.postDelayed(a::openPlugins, 150);
+                if (!owner.isActive() || !v.isEnabled()) return;
+                v.setEnabled(false);
+                owner.mutate(() -> {
+                    synchronized (PluginStore.class) {
+                        Plugin fresh = PluginStore.find(app, pluginId);
+                        result[0] = PluginStore.delete(app, fresh);
+                    }
+                });
             });
             ok.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
@@ -255,10 +322,5 @@ public final class PluginsSheet {
                     Ui.dpi(v.getContext(), tp), Ui.dpi(v.getContext(), r), Ui.dpi(v.getContext(), b));
             v.setLayoutParams(lp);
         }
-    }
-
-    private static String shortUrl(String url) {
-        String s = url.replace("https://", "").replace("http://", "");
-        return s.length() > 42 ? s.substring(0, 42) + "…" : s;
     }
 }

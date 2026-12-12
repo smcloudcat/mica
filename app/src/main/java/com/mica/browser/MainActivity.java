@@ -555,8 +555,29 @@ public class MainActivity extends Activity
         return path == null ? "script.user.js" : path;
     }
 
-    private final java.util.Set<PluginStore.Result> pendingPluginInstalls =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private final com.mica.browser.plugin.PluginImportSession<PluginStore.Result> pendingPluginInstalls =
+            new com.mica.browser.plugin.PluginImportSession<>();
+
+    /** Only enqueue here: cancel may recursively delete a large staged package. */
+    private static void cleanupPluginStage(PluginStore.Result result) {
+        if (result == null) return;
+        try {
+            AppExecutors.run(() -> {
+                try {
+                    PluginStore.cancelChecked(result);
+                } catch (Throwable failure) {
+                    Logs.w("plugin", "Failed to clean abandoned plugin stage", failure);
+                }
+            });
+        } catch (RuntimeException rejected) {
+            // Never fall back to deleting files on the caller (which may be the UI thread).
+            Logs.w("plugin", "Failed to enqueue plugin stage cleanup", rejected);
+        }
+    }
+
+    private void cancelPendingPlugin(PluginStore.Result result) {
+        if (pendingPluginInstalls.take(result)) cleanupPluginStage(result);
+    }
 
     private void installPlugin(final Uri uri) {
         if (isFinishing() || isDestroyed()) return;
@@ -585,16 +606,23 @@ public class MainActivity extends Activity
                     }
                 }
             } catch (java.io.IOException e) {
+                cleanupPluginStage(r);
                 Logs.w("plugin", "Plugin input rejected: " + displayName, e);
                 r = PluginStore.Result.fail(I18n.s(R.string.plugin_input_rejected));
             } catch (Throwable t) {
+                cleanupPluginStage(r);
                 Logs.w("plugin", "读取插件包失败：" + displayName, t);
                 r = null;
             }
             final PluginStore.Result res = r;
+            // Register before posting: onDestroy must also own results whose UI delivery is queued.
+            if (res != null && res.ok && !pendingPluginInstalls.register(res)) {
+                cleanupPluginStage(res);
+                return;
+            }
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) {
-                    if (res != null) AppExecutors.run(() -> PluginStore.cancel(res));
+                    cancelPendingPlugin(res);
                     return;
                 }
                 if (res == null) {
@@ -605,33 +633,52 @@ public class MainActivity extends Activity
                     toast(res.message);
                     return;
                 }
-                pendingPluginInstalls.add(res);
+                if (!pendingPluginInstalls.contains(res)) return;
                 final com.mica.browser.plugin.Plugin p = res.preview();
-                com.mica.browser.ui.sheets.PluginConsentSheet.show(this, theme, p,
+                try {
+                    com.mica.browser.ui.sheets.PluginConsentSheet.show(this, theme, p,
                         () -> {
-                            pendingPluginInstalls.remove(res);
+                            if (!pendingPluginInstalls.take(res)) return;
                             if (isFinishing() || isDestroyed()) {
-                                AppExecutors.run(() -> PluginStore.cancel(res));
+                                cleanupPluginStage(res);
                                 return;
                             }
-                            AppExecutors.run(() -> {
-                                PluginStore.Result committed = PluginStore.commit(appContext, res);
-                                runOnUiThread(() -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    toast(committed.message);
-                                    if (committed.ok) {
-                                        reload();
-                                        openPlugins();
+                            try {
+                                AppExecutors.run(() -> {
+                                    PluginStore.Result committed;
+                                    try {
+                                        committed = PluginStore.commit(appContext, res);
+                                    } catch (Throwable failure) {
+                                        cleanupPluginStage(res);
+                                        Logs.w("plugin", "Failed to commit confirmed plugin", failure);
+                                        committed = PluginStore.Result.fail(
+                                                I18n.s(R.string.toast_plugin_read_failed));
                                     }
+                                    final PluginStore.Result outcome = committed;
+                                    runOnUiThread(() -> {
+                                        if (isFinishing() || isDestroyed()) return;
+                                        toast(outcome.message);
+                                        if (outcome.ok) {
+                                            reload();
+                                            openPlugins();
+                                        }
+                                    });
                                 });
-                            });
+                            } catch (RuntimeException rejected) {
+                                cleanupPluginStage(res);
+                                Logs.w("plugin", "Failed to enqueue confirmed plugin install", rejected);
+                            }
                         },
                         () -> {
-                            pendingPluginInstalls.remove(res);
-                            AppExecutors.run(() -> PluginStore.cancel(res));
+                            if (!pendingPluginInstalls.take(res)) return;
+                            cleanupPluginStage(res);
                             if (isFinishing() || isDestroyed()) return;
                             toast(I18n.s(R.string.toast_plugin_cancelled));
                         });
+                } catch (Throwable failure) {
+                    cancelPendingPlugin(res);
+                    Logs.w("plugin", "Failed to show plugin consent", failure);
+                }
             });
         });
     }
@@ -1053,11 +1100,9 @@ public class MainActivity extends Activity
     @Override
     protected void onDestroy() {
         if (chrome != null) chrome.dispose();
-        synchronized (pendingPluginInstalls) {
-            for (PluginStore.Result pending : pendingPluginInstalls) {
-                AppExecutors.run(() -> PluginStore.cancel(pending));
-            }
-            pendingPluginInstalls.clear();
+        // Close before disposing sheets: their dismiss callbacks must not claim cleanup twice.
+        for (PluginStore.Result pending : pendingPluginInstalls.close()) {
+            cleanupPluginStage(pending);
         }
         if (unregisterBackCallback != null) {
             unregisterBackCallback.run();

@@ -278,9 +278,26 @@ public final class PluginStore {
 
     /** Cancels only this stage; installed files and preferences are never touched. */
     public static synchronized void cancel(Result r) {
+        try {
+            cancelChecked(r);
+        } catch (java.io.IOException failure) {
+            Logs.w("plugin", "Failed to clean cancelled plugin stage", failure);
+        }
+    }
+
+    /**
+     * Consumes before cleanup, so a failed deletion cannot later authorize commit.
+     * Failure is observable, but does not automatically retry or recover orphaned stages.
+     * Must be called off the UI thread: deletion recursively walks the staged package.
+     */
+    public static synchronized void cancelChecked(Result r) throws java.io.IOException {
         if (r == null || r.consumed) return;
         r.consumed = true;
-        deleteDir(r.stage);
+        try {
+            if (!deleteDir(r.stage)) throw new java.io.IOException("Cannot delete plugin stage");
+        } catch (SecurityException denied) {
+            throw new java.io.IOException("Cannot access plugin stage for cleanup", denied);
+        }
     }
 
     /** Publishes complete directories under the same lock as list/load/delete. */
