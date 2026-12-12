@@ -5,6 +5,7 @@ import android.content.ContextWrapper;
 import android.test.InstrumentationTestCase;
 import com.mica.browser.proxy.ProxyEntry;
 import com.mica.browser.proxy.ProxyStore;
+import com.mica.browser.proxy.ProxySubscriptionName;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -213,6 +214,38 @@ public final class ProxyStoreCheckedDeviceTest extends InstrumentationTestCase {
         assertTrue(ProxyStore.subs(isolated).isEmpty());
         assertEquals("selected", ProxyStore.selectedId(isolated));
         assertTrue(yaml().isDirectory());
+    }
+
+    public void testImportUsesFreeNameInsteadOfReplacingNumberedSubscription() throws Exception {
+        java.util.List<ProxyStore.Sub> existing = new java.util.ArrayList<>();
+        for (String name : java.util.Arrays.asList("Subscription 1", "Subscription 2", "Subscription 4")) {
+            ProxyStore.Sub sub = new ProxyStore.Sub();
+            sub.id = name; sub.name = name; sub.url = "https://example.invalid/" + name; sub.ts = 10;
+            existing.add(sub);
+        }
+        ProxyStore.saveAllChecked(isolated, existing, Collections.emptyList(), "selected");
+        ProxyStore.saveSubYamlChecked(isolated, "Subscription 4", "preserve existing yaml");
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (ProxyStore.Sub sub : ProxyStore.startupSnapshotChecked(isolated).subs()) names.add(sub.name);
+        ProxySubscriptionName.Allocator allocator = new ProxySubscriptionName.Allocator();
+        String newName = allocator.reserve(names.size() + 1L, names,
+                ordinal -> "Subscription " + ordinal);
+        assertEquals("Subscription 5", newName);
+
+        ProxyStore.Sub imported = new ProxyStore.Sub();
+        imported.id = "new"; imported.name = newName;
+        imported.url = "https://example.invalid/new"; imported.ts = 20;
+        ProxyStore.importSubChecked(isolated, imported, Collections.emptyList(), "new yaml");
+
+        java.util.List<String> after = new java.util.ArrayList<>();
+        for (ProxyStore.Sub sub : ProxyStore.startupSnapshotChecked(isolated).subs()) after.add(sub.name);
+        assertTrue(after.containsAll(existingNames("Subscription 1", "Subscription 2", "Subscription 4", "Subscription 5")));
+        assertEquals("preserve existing yaml", ProxyStore.subYaml(isolated, "Subscription 4"));
+        assertEquals("new yaml", ProxyStore.subYaml(isolated, newName));
+    }
+
+    private java.util.List<String> existingNames(String... values) {
+        return java.util.Arrays.asList(values);
     }
 
     private ProxyStore.Sub original() {

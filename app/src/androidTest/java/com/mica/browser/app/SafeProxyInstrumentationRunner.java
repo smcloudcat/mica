@@ -17,6 +17,12 @@ public final class SafeProxyInstrumentationRunner extends InstrumentationTestRun
             "testExplicitRunnerReplacesTargetApplicationBeforeOnCreate";
     private static final String STORE_CHECK =
             "com.mica.browser.app.ProxyStoreCheckedDeviceTest";
+    private static final String NAME_CHECK =
+            "com.mica.browser.app.ProxySubscriptionNameDeviceTest";
+    private static final String[] NAME_METHODS = {
+            "testNameAllocationDoesNotAliasExistingOrConcurrentImports",
+            "testLocalizedNameAllocatorPreservesLocalizedFormat"
+    };
     private static final String[] STORE_METHODS = {
             "testYamlCommitFailureThrowsAndKeepsJsonAndPreviousYaml",
             "testStaleResultDoesNotTouchEitherFileAndSuccessPreservesSelection",
@@ -29,6 +35,7 @@ public final class SafeProxyInstrumentationRunner extends InstrumentationTestRun
             "testImportYamlFailureKeepsJson",
             "testImportJsonSerializationFailureMayLeaveNewYamlButKeepsJson",
             "testImportPreservesOtherSubscriptionsAndSelection",
+            "testImportUsesFreeNameInsteadOfReplacingNumberedSubscription",
             "testRemoveBadJsonDoesNotDeleteYaml",
             "testRemoveYamlDeleteFailureReportsPartialJsonCommit"
     };
@@ -36,13 +43,19 @@ public final class SafeProxyInstrumentationRunner extends InstrumentationTestRun
     private static boolean allowedSelection(String selected) {
         if (SELF_CHECK.equals(selected)
                 || (SELF_CHECK + "#" + SELF_CHECK_METHOD).equals(selected)) return true;
+        if (NAME_CHECK.equals(selected)) return true;
+        if (matchesMethod(NAME_CHECK, NAME_METHODS, selected)) return true;
         if (STORE_CHECK.equals(selected)) return true;
-        String prefix = STORE_CHECK + "#";
+        return matchesMethod(STORE_CHECK, STORE_METHODS, selected);
+    }
+
+    private static boolean matchesMethod(String className, String[] methods, String selected) {
+        String prefix = className + "#";
         if (selected == null || !selected.startsWith(prefix)
                 || selected.length() == prefix.length()
                 || selected.indexOf('#', prefix.length()) >= 0) return false;
         String method = selected.substring(prefix.length());
-        for (String allowed : STORE_METHODS) {
+        for (String allowed : methods) {
             if (allowed.equals(method)) return true;
         }
         return false;

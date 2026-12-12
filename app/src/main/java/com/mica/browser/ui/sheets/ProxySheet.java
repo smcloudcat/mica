@@ -19,6 +19,7 @@ import com.mica.browser.proxy.ProxyBrain;
 import com.mica.browser.proxy.ProxyEntry;
 import com.mica.browser.proxy.ProxyManager;
 import com.mica.browser.proxy.ProxyStore;
+import com.mica.browser.proxy.ProxySubscriptionName;
 import com.mica.browser.proxy.ProxyUpdater;
 import com.mica.browser.proxy.SubscriptionFetcher;
 import com.mica.browser.ui.IconView;
@@ -485,8 +486,11 @@ public final class ProxySheet {
                 android.text.InputType.TYPE_TEXT_VARIATION_URI, (value, ok) -> {
                     if (!ok || value.isEmpty()) return;
                     android.content.Context context = a.getApplicationContext();
-                    read(a, old, () -> ProxyStore.startupSnapshotChecked(context).subs().size(), count -> {
-                        String name = I18n.s(R.string.p34_proxy_subscription_default_name, count + 1);
+                    read(a, old, () -> ProxyStore.startupSnapshotChecked(context).subs(), subs -> {
+                        List<String> existingNames = new ArrayList<>();
+                        for (ProxyStore.Sub sub : subs) existingNames.add(sub.name);
+                        String name = ProxySubscriptionName.reserve(subs.size() + 1L, existingNames,
+                                ordinal -> I18n.s(R.string.p34_proxy_subscription_default_name, ordinal));
                         fetchSub(a, t, name, value, old);
                     });
                 });
