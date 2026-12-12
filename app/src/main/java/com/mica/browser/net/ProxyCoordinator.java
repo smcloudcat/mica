@@ -14,6 +14,12 @@ import com.mica.browser.proxy.ProxyUpdater;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.lang.ref.WeakReference;
+import java.util.concurrent.RejectedExecutionException;
+import com.mica.browser.app.AppExecutors;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 
 /**
  * 代理子系统与界面的粘合层：内核看门狗、断流自动切换、订阅自动更新、冷启动恢复节点。
@@ -35,10 +41,71 @@ public final class ProxyCoordinator {
     private volatile boolean disposed;
     private ProxyBrain.Listener brainListener;
     private MihomoCore.Watcher coreWatcher;
+    private final ProxyStartupOwner<StartupPlan> startupOwner;
+
+    private static final class StartupPlan {
+        final ProxyEntry selected;
+        final List<ProxyEntry> peers;
+        final List<ProxyStore.Sub> subs;
+
+        StartupPlan(ProxyStore.StartupSnapshot snapshot) {
+            String id = snapshot.selectedId();
+            List<ProxyEntry> entries = snapshot.entries();
+            ProxyEntry found = null;
+            for (ProxyEntry entry : entries) if (id.equals(entry.id())) { found = entry; break; }
+            selected = found;
+            peers = new ArrayList<>();
+            if (found != null) {
+                String group = found.subName == null ? "" : found.subName;
+                for (ProxyEntry entry : entries) {
+                    if (group.equals(entry.subName == null ? "" : entry.subName)) peers.add(entry);
+                }
+            }
+            subs = snapshot.subs(); // Fresh copies; transferred exclusively to the update worker.
+        }
+    }
 
     public ProxyCoordinator(Activity activity, Host host) {
         this.activity = activity;
         this.host = host;
+        Handler main = new Handler(Looper.getMainLooper());
+        startupOwner = new ProxyStartupOwner<>(AppExecutors.io(), task -> {
+            if (!main.post(task)) throw new RejectedExecutionException("main shutdown");
+        }, new ProxyStartupOwner.Delivery<StartupPlan>() {
+            @Override public void restore(StartupPlan plan) { ProxyCoordinator.this.restore(plan); }
+            @Override public void update(StartupPlan plan) { deliverStartupUpdate(plan); }
+        }, failure -> com.mica.browser.app.Logs.w("proxy", "Startup snapshot rejected", failure));
+    }
+
+    private boolean startupCurrent() {
+        return !disposed && startupOwner.current() && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    /** One background JSON read. Does not arbitrate user routing or already-submitted overrides. */
+    public void startup() {
+        if (!startupCurrent()) return;
+        Context app = activity.getApplicationContext();
+        startupOwner.request(() -> new StartupPlan(ProxyStore.startupSnapshot(app)));
+    }
+
+    private void deliverStartupUpdate(StartupPlan plan) {
+        if (!startupCurrent()) return;
+        Context app = activity.getApplicationContext();
+        WeakReference<ProxyCoordinator> target = new WeakReference<>(this);
+        try {
+            AppExecutors.io().execute(() -> {
+                ProxyCoordinator owner = target.get();
+                if (owner == null || !owner.startupOwner.current() || owner.disposed) return;
+                owner = null;
+                ProxyUpdater.updateFromSnapshot(app, plan.subs, false, (n, changed, msg) -> {
+                    ProxyCoordinator current = target.get();
+                    if (current != null && current.startupCurrent() && n > 0 && changed > 0)
+                        current.host.onProxyChanged();
+                });
+            });
+        } catch (RejectedExecutionException failure) {
+            com.mica.browser.app.Logs.w("proxy", "Startup subscription scheduling rejected", failure);
+        }
     }
 
     /** 接上断流自动切换到提示与状态刷新。 */
@@ -102,59 +169,35 @@ public final class ProxyCoordinator {
     public synchronized void dispose() {
         if (disposed) return;
         disposed = true;
+        startupOwner.dispose();
         ProxyBrain.clearListener(brainListener);
         MihomoCore.clearWatcher(coreWatcher);
         brainListener = null;
         coreWatcher = null;
     }
 
-    /** 启动时按需刷新过期订阅（12 小时一次，失败不打扰用户）。 */
-    public void autoUpdateSubs() {
-        if (disposed) return;
-        if (!ProxyUpdater.hasDue(activity)) return;
-        ProxyUpdater.update(activity, false, (n, changed, msg) -> {
-            if (!disposed && n > 0 && changed > 0) host.onProxyChanged();
-        });
-    }
+    /** Compatibility callers now share the one-shot background startup request. */
+    public void autoUpdateSubs() { startup(); }
+    public void restore() { startup(); }
 
-    /** 冷启动时恢复上次选中的代理节点（进程重启后 WebView 的代理覆盖会丢失）。 */
-    public void restore() {
-        if (disposed) return;
-        if (!ProxyManager.supported()) return;
-        final String id = ProxyStore.selectedId(activity);
-        if (id == null || id.isEmpty()) return;
-
-        ProxyEntry found = null;
-        for (ProxyEntry x : ProxyStore.entries(activity)) {
-            if (id.equals(x.id())) {
-                found = x;
-                break;
-            }
-        }
-        if (found == null) return;
-        final ProxyEntry entry = found;
-
-        // 直连型节点（如 clash 的 DIRECT / 本地 socks）不需要起内核
+    private void restore(StartupPlan plan) {
+        if (!startupCurrent() || plan.selected == null || !ProxyManager.supported()) return;
+        final ProxyEntry entry = plan.selected;
+        WeakReference<ProxyCoordinator> target = new WeakReference<>(this);
         if (entry.directlyUsable()) {
             ProxyManager.apply(activity, entry, (ok, msg) -> {
-                if (!disposed && ok) host.onProxyChanged();
+                ProxyCoordinator current = target.get();
+                if (current != null && current.startupCurrent() && ok) current.host.onProxyChanged();
             });
             return;
         }
         if (!MihomoCore.supported(activity)) return;
-
-        // 同一订阅下的节点一起喂给内核，切节点时不用重启进程
-        List<ProxyEntry> peers = new ArrayList<>();
-        for (ProxyEntry x : ProxyStore.entries(activity)) {
-            boolean same = entry.subName == null || entry.subName.isEmpty()
-                    ? (x.subName == null || x.subName.isEmpty())
-                    : entry.subName.equals(x.subName);
-            if (same) peers.add(x);
-        }
-        MihomoCore.start(activity, entry, peers, (ok, msg) -> {
-            if (disposed || !ok) return;
-            ProxyManager.applyLocal(activity, MihomoCore.port(), entry, (ok2, m2) -> {
-                if (!disposed) host.onProxyChanged();
+        MihomoCore.start(activity, entry, plan.peers, (ok, msg) -> {
+            ProxyCoordinator current = target.get();
+            if (current == null || !current.startupCurrent() || !ok) return;
+            ProxyManager.applyLocal(current.activity, MihomoCore.port(), entry, (ok2, m2) -> {
+                ProxyCoordinator owner = target.get();
+                if (owner != null && owner.startupCurrent()) owner.host.onProxyChanged();
             });
         });
     }

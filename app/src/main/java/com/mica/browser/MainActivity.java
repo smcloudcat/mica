@@ -121,8 +121,7 @@ public class MainActivity extends Activity
         maybeAskNotify();
         proxy.bindCoreWatcher();
         proxy.bindBrain();
-        proxy.restore();
-        proxy.autoUpdateSubs();
+        proxy.startup();
         if (Build.VERSION.SDK_INT >= 33) {
             unregisterBackCallback = Api33Back.register(this);
         }

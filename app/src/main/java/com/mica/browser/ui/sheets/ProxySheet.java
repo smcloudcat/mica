@@ -360,10 +360,10 @@ public final class ProxySheet {
         body.addView(nodeCard);
     }
 
-    /** 面板打开时按需自动更新订阅（12 小时一次，失败后 10 分钟内不重试）。 */
+    /** 面板每 10 分钟最多发起一次后台到期检查（订阅仍为 12 小时过期）。 */
     private static void autoRefresh(MainActivity a, Theme t, Sheet s) {
         long now = System.currentTimeMillis();
-        if (ProxyUpdater.hasDue(a) && now - lastAutoAttempt > 10 * 60 * 1000L) {
+        if (now - lastAutoAttempt > 10 * 60 * 1000L) {
             lastAutoAttempt = now;
             ProxyUpdater.update(a, false, (n, changed, msg) -> {
                 if (n > 0 && s.isShown()) refresh(a, t, s);

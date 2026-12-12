@@ -31,12 +31,26 @@ public final class ProxyUpdater {
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    private static volatile boolean busy;
+    private static final SubscriptionUpdateRunner<Outcome> RUNNER = new SubscriptionUpdateRunner<>(
+            EXEC, command -> {
+                if (!MAIN.post(command)) throw new java.util.concurrent.RejectedExecutionException("Main looper stopped");
+            }, () -> new Outcome(0, 0, I18n.s(R.string.p34_network_subs_updating)),
+            error -> new Outcome(0, 0, I18n.s(R.string.p34_network_update_failed,
+                    error.getMessage() == null ? error.toString() : error.getMessage())),
+            error -> com.mica.browser.app.Logs.w("proxy", "Subscription update dispatch failed", error));
+
+    private static final class Outcome {
+        final int updated, changed;
+        final String message;
+        Outcome(int updated, int changed, String message) {
+            this.updated = updated; this.changed = changed; this.message = message;
+        }
+    }
 
     private ProxyUpdater() {}
 
     public static boolean busy() {
-        return busy;
+        return RUNNER.busy();
     }
 
     /** 是否已有订阅过期。 */
@@ -63,65 +77,76 @@ public final class ProxyUpdater {
      * @param force true 时忽略时间戳，强制刷新全部订阅
      */
     public static void update(Context c, boolean force, Callback cb) {
-        if (busy) {
-            if (cb != null) cb.onDone(0, 0, I18n.s(R.string.p34_network_subs_updating));
-            return;
-        }
         final Context app = c.getApplicationContext();
-        final List<ProxyStore.Sub> subs = ProxyStore.subs(app);
-        if (subs.isEmpty()) {
-            if (cb != null) cb.onDone(0, 0, I18n.s(R.string.p34_network_no_subs));
-            return;
+        RUNNER.submit(() -> perform(app, ProxyStore.subs(app), force),
+                cb == null ? null : result -> cb.onDone(result.updated, result.changed, result.message));
+    }
+
+    /** Reuses one startup read. The queued operation owns a deep metadata copy, never caller objects. */
+    public static void updateFromSnapshot(Context c, List<ProxyStore.Sub> subs, boolean force, Callback cb) {
+        final Context app = c.getApplicationContext();
+        final List<ProxyStore.Sub> snapshot = copySubscriptions(subs);
+        RUNNER.submit(() -> perform(app, snapshot, force),
+                cb == null ? null : result -> cb.onDone(result.updated, result.changed, result.message));
+    }
+
+    static List<ProxyStore.Sub> copySubscriptions(List<ProxyStore.Sub> subs) {
+        List<ProxyStore.Sub> result = new ArrayList<>();
+        for (ProxyStore.Sub sub : subs) {
+            ProxyStore.Sub copy = new ProxyStore.Sub();
+            copy.id = sub.id; copy.name = sub.name; copy.url = sub.url;
+            copy.ts = sub.ts; copy.count = sub.count;
+            result.add(copy);
         }
-        busy = true;
-        EXEC.execute(() -> {
-            int updated = 0;
-            int changed = 0;
-            List<String> errors = new ArrayList<>();
-            long now = System.currentTimeMillis();
-            for (ProxyStore.Sub sub : subs) {
-                if (sub.url == null || sub.url.isEmpty()) continue;
-                if (!force && now - sub.ts < INTERVAL_MS) continue;
-                try {
-                    String text = SubscriptionFetcher.fetchText(sub.url, "");
-                    ClashParser.Result r = ClashParser.parse(text, sub.name);
-                    if (r.entries.isEmpty()) {
-                        errors.add(sub.name + "：" + (r.error.isEmpty() ? I18n.s(R.string.p34_network_no_nodes) : r.error));
-                        continue;
-                    }
-                    Set<String> before = ids(ProxyStore.entries(app), sub.name);
-                    ProxyStore.saveSubYaml(app, sub.name, r.source.isEmpty() ? text : r.source);
-                    ProxyStore.mergeSub(app, sub, r.entries);
-                    Set<String> after = ids(ProxyStore.entries(app), sub.name);
-                    updated++;
-                    if (!before.equals(after)) changed++;
-                    // 更新后若选中的节点已消失，清掉选中态避免"看着选中其实无效"
-                    String sel = ProxyStore.selectedId(app);
-                    if (!sel.isEmpty() && !after.contains(sel) && before.contains(sel)) {
-                        ProxyStore.setSelected(app, "");
-                    }
-                } catch (Throwable t) {
-                    String m = t.getMessage() == null ? t.toString() : t.getMessage();
-                    errors.add(sub.name + "：" + m);
+        return result;
+    }
+
+    static boolean shouldUpdate(ProxyStore.Sub sub, boolean force, long now) {
+        return sub.url != null && !sub.url.isEmpty() && (force || now - sub.ts >= INTERVAL_MS);
+    }
+
+    private static Outcome perform(Context app, List<ProxyStore.Sub> subs, boolean force) {
+        if (subs.isEmpty()) return new Outcome(0, 0, I18n.s(R.string.p34_network_no_subs));
+        int updated = 0;
+        int changed = 0;
+        List<String> errors = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        for (ProxyStore.Sub sub : subs) {
+            if (!shouldUpdate(sub, force, now)) continue;
+            try {
+                String text = SubscriptionFetcher.fetchText(sub.url, "");
+                ClashParser.Result r = ClashParser.parse(text, sub.name);
+                if (r.entries.isEmpty()) {
+                    errors.add(sub.name + "：" + (r.error.isEmpty() ? I18n.s(R.string.p34_network_no_nodes) : r.error));
+                    continue;
                 }
+                Set<String> before = ids(ProxyStore.entries(app), sub.name);
+                if (!ProxyStore.mergeSubIfCurrent(app, sub, r.entries,
+                        r.source.isEmpty() ? text : r.source)) continue;
+                Set<String> after = ids(ProxyStore.entries(app), sub.name);
+                updated++;
+                if (!before.equals(after)) changed++;
+                // 更新后若选中的节点已消失，清掉选中态避免"看着选中其实无效"
+                String sel = ProxyStore.selectedId(app);
+                if (!sel.isEmpty() && !after.contains(sel) && before.contains(sel)) {
+                    ProxyStore.setSelected(app, "");
+                }
+            } catch (Throwable t) {
+                String m = t.getMessage() == null ? t.toString() : t.getMessage();
+                errors.add(sub.name + "：" + m);
             }
-            final int u = updated;
-            final int ch = changed;
-            final String msg;
-            if (updated == 0 && errors.isEmpty()) {
-                msg = force ? I18n.s(R.string.p34_network_sub_empty_urls) : I18n.s(R.string.p34_network_subs_current);
-            } else if (errors.isEmpty()) {
-                msg = I18n.s(R.string.p34_network_subs_updated, updated, I18n.s(changed > 0 ? R.string.p34_network_nodes_changed : R.string.p34_network_nodes_unchanged));
-            } else if (updated == 0) {
-                msg = I18n.s(R.string.p34_network_update_failed, errors.get(0));
-            } else {
-                msg = I18n.s(R.string.p34_network_update_partial, updated, errors.size(), errors.get(0));
-            }
-            busy = false;
-            MAIN.post(() -> {
-                if (cb != null) cb.onDone(u, ch, msg);
-            });
-        });
+        }
+        final String msg;
+        if (updated == 0 && errors.isEmpty()) {
+            msg = force ? I18n.s(R.string.p34_network_sub_empty_urls) : I18n.s(R.string.p34_network_subs_current);
+        } else if (errors.isEmpty()) {
+            msg = I18n.s(R.string.p34_network_subs_updated, updated, I18n.s(changed > 0 ? R.string.p34_network_nodes_changed : R.string.p34_network_nodes_unchanged));
+        } else if (updated == 0) {
+            msg = I18n.s(R.string.p34_network_update_failed, errors.get(0));
+        } else {
+            msg = I18n.s(R.string.p34_network_update_partial, updated, errors.size(), errors.get(0));
+        }
+        return new Outcome(updated, changed, msg);
     }
 
     private static Set<String> ids(List<ProxyEntry> all, String subName) {
