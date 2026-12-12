@@ -75,6 +75,11 @@ public final class ProxyStore {
         return new StartupSnapshot(load(c));
     }
 
+    /** A single generation without disguising malformed or unreadable files as empty. */
+    public static synchronized StartupSnapshot startupSnapshotChecked(Context c) throws IOException {
+        return new StartupSnapshot(loadChecked(c));
+    }
+
     public static synchronized List<Sub> subs(Context c) {
         return parseSubs(load(c));
     }

@@ -89,7 +89,10 @@ public final class ProxyCoordinator {
         startupRequested = true;
         Context app = activity.getApplicationContext();
         startupRoutingToken = ProxyManager.routingEpoch();
-        startupOwner.request(() -> new StartupPlan(ProxyStore.startupSnapshot(app)));
+        startupOwner.request(() -> {
+            try { return new StartupPlan(ProxyStore.startupSnapshotChecked(app)); }
+            catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); }
+        });
     }
 
     private void deliverStartupUpdate(StartupPlan plan) {
