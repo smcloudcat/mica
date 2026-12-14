@@ -260,6 +260,7 @@ public final class SettingsSheet {
                         // Clear's linearization point is worker acquisition of Db's mutation lock,
                         // not this panel's confirmation click. New visits after it may remain.
                         Db.get(app).clearHistoryChecked();
+                        com.mica.browser.browser.TabManager.clearRecentlyClosedAfterHistoryClear();
                     }
                 }, () -> s.isShown() && !a.isFinishing() && !a.isDestroyed()
                         && s.overlayView().isAttachedToWindow(), (count, cleared) -> {

@@ -24,8 +24,8 @@ The goal is not to clone a desktop browser, but to build one that opens fast, do
 
 | Area | Capability |
 | --- | --- |
-| Interface | Frosted-glass sheets and toolbar (custom blur with on-demand sampling and no redraw while idle), aurora gradient home, quick sites, tab switcher overlay, tablet and landscape layout, light/dark themes |
-| Browsing | Multiple tabs, bookmarks, history, downloads, find in page, incognito, desktop UA, night mode for web pages, scroll-to-hide toolbar |
+| Interface | Frosted-glass sheets and toolbar (custom blur with on-demand sampling and no redraw while idle), aurora gradient home, quick sites, tab switcher with tab search, tablet and landscape layout, light/dark themes |
+| Browsing | Multiple tabs, recently closed tabs, bookmarks, history, downloads, find in page, incognito, desktop UA, night mode for web pages, scroll-to-hide toolbar, clean-link sharing, volume-key reader paging |
 | Proxy | Bundled mihomo core with working SS / VMess / Trojan; Clash subscription import and auto-update, latency probing to pick the fastest node, automatic failover when a node stalls, rule-based split between direct and proxied traffic, core auto-restart with direct fallback |
 | DNS | Built-in DoH client and local DNS server over `VpnService`, switchable between providers, with system DNS as fallback |
 | Blocking | Ad and tracker blocking by domain and path rules, individually switchable; optional image blocking |
@@ -46,7 +46,7 @@ Use the **Assets** of the [latest release](https://github.com/smcloudcat/mica/re
 | Android x86_64 | `Mica-<version>-android-x86_64.apk` | Emulators and x86_64 tablets |
 
 - **Requirements**: Android 10 (API 29) or newer, `targetSdk=36`. There is no 32-bit build; armv7 devices cannot install it.
-- **Size**: roughly 31–33 MB per APK, mostly the bundled mihomo core (one copy per ABI). The core is not downloaded on demand, so the browser never depends on a system proxy.
+- **Size**: roughly 24–27 MB per APK depending on ABI, mostly the bundled mihomo core (one copy per ABI). The core is not downloaded on demand, so the browser never depends on a system proxy. A Lite build without the core is also published.
 - **Installing**: use the system installer and allow "install unknown apps" when asked. Later releases are signed with the same certificate, so they upgrade in place and keep bookmarks, history, subscriptions and plugins.
 - **Permissions**: DNS switching creates a local VPN service (device-local TUN, traffic is not routed through any server); subscriptions, core downloads and plugin installation need access to the file you pick.
 

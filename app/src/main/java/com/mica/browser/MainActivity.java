@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -41,11 +42,14 @@ import com.mica.browser.ui.HomeView;
 import com.mica.browser.ui.Sheet;
 import com.mica.browser.ui.Theme;
 import com.mica.browser.ui.Ui;
+import com.mica.browser.ui.sheets.ListSheet;
 import com.mica.browser.ui.sheets.MenuSheet;
 import com.mica.browser.ui.sheets.PromptSheet;
 import com.mica.browser.ui.sheets.TabsOverlay;
 import com.mica.browser.web.BrowserFactory;
+import com.mica.browser.web.CleanLink;
 import com.mica.browser.web.PageCallbacks;
+import com.mica.browser.web.ReaderKeys;
 import com.mica.browser.web.ReadMode;
 
 import java.util.List;
@@ -70,7 +74,6 @@ public class MainActivity extends Activity
     private ChromeController chrome;
 
     private SheetHost sheets;
-    private TabsOverlay tabsOverlay;
 
     private PageCallbacks page;
     private static final int REQ_PLUGIN = 0x44;
@@ -273,6 +276,21 @@ public class MainActivity extends Activity
         tabManager.closeAll();
     }
 
+    public List<com.mica.browser.browser.ClosedTabs.Entry> recentlyClosedTabs() {
+        BrowserTab tab = current();
+        return tabManager.recentlyClosed(tab != null && tab.incognito);
+    }
+
+    public boolean reopenRecentlyClosedTab(com.mica.browser.browser.ClosedTabs.Entry entry) {
+        BrowserTab tab = current();
+        if (tab != null && tab.incognito) return false;
+        return tabManager.reopenRecentlyClosed(entry);
+    }
+
+    public void clearRecentlyClosedTabs() {
+        tabManager.clearRecentlyClosed();
+    }
+
     public void reopenAsIncognito() {
         tabManager.reopenAsIncognito();
     }
@@ -448,9 +466,13 @@ public class MainActivity extends Activity
             toast(I18n.s(R.string.toast_page_failed));
             return;
         }
-        ReadMode.toggle(this, t.web, r -> {
+        android.webkit.WebView web = t.web;
+        long generation = ++t.readerGeneration;
+        ReadMode.toggle(this, web, r -> {
+            if (!alive() || t.web != web || t.readerGeneration != generation) return;
             if (!r.ok) {
                 t.reading = false;
+                if (current() != t) return;
                 if ("no-content".equals(r.reason) || "too-short".equals(r.reason)) {
                     toast(I18n.s(R.string.toast_reader_empty));
                 } else {
@@ -459,7 +481,7 @@ public class MainActivity extends Activity
                 return;
             }
             t.reading = r.entered;
-            if (r.entered) {
+            if (r.entered && current() == t) {
                 String label = r.label();
                 toast(label.isEmpty() ? I18n.s(R.string.toast_reader_on) : label);
             }
@@ -728,19 +750,42 @@ public class MainActivity extends Activity
 
     public void shareCurrent() {
         BrowserTab t = current();
-        if (t == null || t.isHome) return;
+        if (t == null || t.isHome || t.url == null || t.url.isEmpty()) return;
+        String original = t.url;
+        String clean = CleanLink.clean(original);
+        if (original.equals(clean)) {
+            shareLink(original);
+            return;
+        }
+        showSheet(ListSheet.actions(this, theme, new String[]{I18n.s(R.string.link_share_clean),
+                I18n.s(R.string.link_share_original), I18n.s(R.string.link_copy_clean),
+                I18n.s(R.string.list_copy_link)}, index -> {
+            if (!alive() || current() != t || !original.equals(t.url) || t.isHome) return;
+            switch (index) {
+                case 0: shareLink(clean); break;
+                case 1: shareLink(original); break;
+                case 2: copyLink(clean); break;
+                case 3: copyLink(original); break;
+            }
+        }));
+    }
+
+    private void shareLink(String url) {
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_TEXT, t.url);
+        i.putExtra(Intent.EXTRA_TEXT, url);
         startActivity(Intent.createChooser(i, I18n.s(R.string.share_link)));
     }
 
     public void copyCurrentUrl() {
         BrowserTab t = current();
-        if (t == null || t.url == null) return;
-        android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                getSystemService(Context.CLIPBOARD_SERVICE);
-        cm.setPrimaryClip(android.content.ClipData.newPlainText("url", t.url));
+        if (t != null && !t.isHome && t.url != null) copyLink(t.url);
+    }
+
+    private void copyLink(String url) {
+        android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+        if (cm == null) return;
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url));
         toast(I18n.s(R.string.toast_link_copied));
     }
 
@@ -1088,8 +1133,30 @@ public class MainActivity extends Activity
         if (tabManager != null) tabManager.onTrimMemory(level);
     }
 
+    private final ReaderKeys readerKeys = new ReaderKeys();
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return super.dispatchKeyEvent(event);
+        }
+        BrowserTab tab = tabManager == null ? null : current();
+        boolean enabled = tab != null && tab.reading && !tab.isHome && !tab.error && tab.web != null
+                && tab.web.isShown() && hasWindowFocus() && !page.isFullscreen() && !sheets.blocksPageKeys()
+                && !(getCurrentFocus() instanceof android.widget.EditText) && Prefs.readVolumeKeys(this);
+        ReaderKeys.Action action = readerKeys.handle(code, event.getAction(), event.getRepeatCount(), enabled);
+        if (action == ReaderKeys.Action.SYSTEM) return super.dispatchKeyEvent(event);
+        if (action == ReaderKeys.Action.CONSUME) return true;
+        long generation = tab.readerGeneration;
+        ReadMode.turnPage(tab.web, action == ReaderKeys.Action.NEXT, result -> {
+            if (generation == tab.readerGeneration && !"true".equals(result)) tab.reading = false;
+        });
+        return true;
+    }
+
     @Override
     protected void onPause() {
+        readerKeys.reset();
         tabManager.onHostPause();
         // 提交后台快照；不阻塞主线程，也不承诺立即杀进程时最后一次提交已落盘。
         saveTabs();

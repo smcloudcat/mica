@@ -78,6 +78,15 @@
     <string name="menu_history">历史</string>
     <string name="menu_downloads">下载</string>
     <string name="menu_share">分享</string>
+    <string name="link_copy_clean">复制净化链接</string>
+    <string name="link_share_clean">分享净化链接</string>
+    <string name="link_share_original">分享原链接</string>
+    <string name="tabs_search">搜索标题或域名</string>
+    <string name="tabs_search_private">搜索无痕标签的标题或域名</string>
+    <string name="tabs_clear_search">清空搜索</string>
+    <string name="tabs_no_results">当前模式下没有匹配的标签</string>
+    <string name="reader_volume">音量键翻页</string>
+    <string name="reader_volume_hint">仅在阅读模式生效，音量减翻到下一页，音量加返回上一页。</string>
     <string name="menu_find">页内查找</string>
     <string name="menu_reader">阅读模式</string>
     <string name="menu_reader_settings">阅读设置</string>
@@ -232,6 +241,11 @@
     <string name="tabs_close_all">全部关闭</string>
     <string name="tabs_close_one">关闭这个标签页</string>
     <string name="tabs_start_page">Mica 起始页</string>
+    <string name="tabs_recently_closed">最近关闭的标签</string>
+    <string name="tabs_recently_closed_empty">此会话尚无最近关闭的网页</string>
+    <string name="tabs_recently_closed_clear">清空列表</string>
+    <string name="tabs_recently_closed_note">仅恢复网址和标题；页面历史、表单、POST 数据和登录状态不会恢复。</string>
+    <string name="tabs_recently_closed_failed">无法恢复，记录已保留</string>
     <string name="crash_section_latest">最近一次崩溃</string>
     <string name="crash_note_single">只记录 Java 层未捕获异常，日志留在本机，不会自动上传。</string>
     <string name="crash_note_many">本机共 %1$d 份日志，只保留最近 5 份；日志不会自动上传。</string>

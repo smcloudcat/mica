@@ -13,6 +13,10 @@ final class SheetAccessibility {
 
     private SheetAccessibility() {}
 
+    static boolean hasOverlay(View root) {
+        return STATES.containsKey(root);
+    }
+
     static Lease acquire(ViewGroup root, View overlay, View focusTarget) {
         State state = STATES.get(root);
         if (state == null) {

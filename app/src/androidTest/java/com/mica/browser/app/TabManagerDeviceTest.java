@@ -15,6 +15,7 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 import com.mica.browser.browser.BrowserTab;
+import com.mica.browser.browser.ClosedTabs;
 import com.mica.browser.browser.TabManager;
 import com.mica.browser.browser.TabSessionRepository;
 import com.mica.browser.data.Db;
@@ -102,6 +103,8 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
         int selections;
         int countChanges;
         int toasts;
+        /** Injects one host callback failure to exercise the reopen rollback path. */
+        boolean throwOnceOnSelect;
 
         Fixture() throws Exception {
             context = new IsolatedContext(getInstrumentation().getTargetContext());
@@ -141,6 +144,8 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
                         return null;
                     });
             manager = new TabManager(new TestActivity(context), browserHost, this);
+            // The undo stack is process-wide; keep each test in an isolated state.
+            manager.clearRecentlyClosed();
             } catch (Exception | AssertionError error) {
                 if (repository != null) repository.shutdownForTests();
                 database.close();
@@ -161,6 +166,10 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
         @Override public void onTabSelected(BrowserTab tab) {
             selections++;
             if (!created.contains(tab.web)) created.add(tab.web);
+            if (throwOnceOnSelect) {
+                throwOnceOnSelect = false;
+                throw new IllegalStateException("injected host callback failure");
+            }
         }
         @Override public void onTabCountChanged() { countChanges++; }
 
@@ -676,6 +685,107 @@ public final class TabManagerDeviceTest extends InstrumentationTestCase {
             assertEquals(1, one.resumes);
             assertEquals(1, two.resumes);
             assertEquals(selections, f.selections);
+        });
+    }
+
+    public void testExplicitCloseRecordsOnlyNormalWebTabAndCloseAllClears() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            BrowserTab page = f.manager.at(1);
+            page.isHome = false;
+            page.url = "https://isolated.invalid/closed";
+            page.title = "closed-title";
+            f.manager.select(1);
+            f.manager.close(1);
+            List<ClosedTabs.Entry> entries = f.manager.recentlyClosed(false);
+            assertEquals(1, entries.size());
+            assertEquals("https://isolated.invalid/closed", entries.get(0).url);
+            assertEquals("closed-title", entries.get(0).title);
+            assertEquals("private UI must never receive the stack", 0,
+                    f.manager.recentlyClosed(true).size());
+
+            BrowserTab crashed = f.manager.current();
+            crashed.isHome = false;
+            crashed.url = "https://isolated.invalid/crashed";
+            f.manager.onRenderGone(crashed);
+            assertEquals("renderer crashes are not user closes", 1,
+                    f.manager.recentlyClosed(false).size());
+
+            f.manager.newTab(true);
+            BrowserTab privatePage = f.manager.current();
+            privatePage.isHome = false;
+            privatePage.url = "https://isolated.invalid/private";
+            f.manager.close(f.manager.all().indexOf(privatePage));
+            assertEquals("incognito tabs never enter the stack", 1,
+                    f.manager.recentlyClosed(false).size());
+
+            f.manager.closeAll();
+            assertEquals(0, f.manager.recentlyClosed(false).size());
+        });
+    }
+
+    public void testReopenCreatesNormalTabAndConsumesEntryOnce() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            BrowserTab page = f.manager.at(1);
+            page.isHome = false;
+            page.url = "https://isolated.invalid/reopen";
+            page.title = "reopen-title";
+            f.manager.select(1);
+            f.manager.close(1);
+            int before = f.manager.all().size();
+            ClosedTabs.Entry entry = f.manager.recentlyClosed(false).get(0);
+
+            assertTrue(f.manager.reopenRecentlyClosed(entry));
+            assertEquals(before + 1, f.manager.all().size());
+            BrowserTab reopened = f.manager.current();
+            assertEquals("https://isolated.invalid/reopen", reopened.url);
+            assertEquals("reopen-title", reopened.title);
+            assertFalse(reopened.isHome);
+            assertFalse(reopened.incognito);
+            assertNotNull(reopened.web);
+            f.assertMounted(reopened);
+            assertEquals(0, f.manager.recentlyClosed(false).size());
+
+            assertFalse("a consumed entry cannot be reopened again",
+                    f.manager.reopenRecentlyClosed(entry));
+            assertEquals(before + 1, f.manager.all().size());
+        });
+    }
+
+    public void testReopenFailureRollsBackOnlyAttemptAndKeepsEntry() throws Throwable {
+        runTestOnUiThread(() -> {
+            Fixture f = fixture;
+            f.threeHomeTabs();
+            BrowserTab page = f.manager.at(1);
+            page.isHome = false;
+            page.url = "https://isolated.invalid/rollback";
+            page.title = "rollback-title";
+            f.manager.select(1);
+            f.manager.close(1);
+            ClosedTabs.Entry entry = f.manager.recentlyClosed(false).get(0);
+            BrowserTab active = f.manager.current();
+            WebView activeWeb = active.web;
+            int count = f.manager.all().size();
+            int index = f.manager.currentIndex();
+
+            f.throwOnceOnSelect = true;
+            try {
+                assertFalse("host failure must fail the reopen", f.manager.reopenRecentlyClosed(entry));
+            } finally {
+                f.throwOnceOnSelect = false;
+            }
+            assertEquals("failed reopen must not leave a partial tab", count,
+                    f.manager.all().size());
+            assertEquals(index, f.manager.currentIndex());
+            assertSame(active, f.manager.current());
+            assertSame(activeWeb, active.web);
+            f.assertMounted(active);
+            assertEquals("failed reopen must keep the undo entry", 1,
+                    f.manager.recentlyClosed(false).size());
+            assertSame(entry, f.manager.recentlyClosed(false).get(0));
         });
     }
 

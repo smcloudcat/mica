@@ -23,6 +23,8 @@ import java.util.function.Consumer;
  */
 public final class TabManager {
 
+    private static final ClosedTabs CLOSED_TABS = new ClosedTabs();
+
     private final TabSessionRepository sessions;
     private final long sessionOwner;
     private TabSessionRestore.Request restoreRequest;
@@ -114,8 +116,83 @@ public final class TabManager {
     public void close(int index) {
         invalidatePendingRestore();
         if (index < 0 || index >= tabs.size()) return;
+        BrowserTab removed = tabs.get(index);
+        BrowserTab active = current();
+        if (active != null && !active.incognito) {
+            CLOSED_TABS.record(removed.title, removed.url, removed.incognito, removed.isHome,
+                    removed.error, ClosedTabs.CloseCause.EXPLICIT_USER_ACTION);
+        }
         removeTab(index);
         save();
+    }
+
+    /** Return a stable newest-first list for normal-mode UI; never reveals it to private tabs. */
+    public List<ClosedTabs.Entry> recentlyClosed(boolean incognitoMode) {
+        return incognitoMode ? java.util.Collections.emptyList() : CLOSED_TABS.snapshot();
+    }
+
+    public void clearRecentlyClosed() {
+        CLOSED_TABS.clear();
+    }
+
+    /** Clear the session-only tab undo stack only after the history transaction commits. */
+    public static void clearRecentlyClosedAfterHistoryClear() {
+        CLOSED_TABS.clear();
+    }
+
+    /**
+     * Reopen an entry as a new normal tab. It is consumed once WebView accepts the navigation;
+     * this is dispatch success only, not a guarantee that an asynchronous network load finishes.
+     * WebView history/form state is not retained by this session-only URL/title undo feature.
+     */
+    public boolean reopenRecentlyClosed(ClosedTabs.Entry entry) {
+        if (disposed || entry == null || !CLOSED_TABS.contains(entry)
+                || !ClosedTabs.isRestorableWebUrl(entry.url)) return false;
+        invalidatePendingRestore();
+        BrowserTab previous = current();
+        int previousIndex = currentIndex;
+        BrowserTab tab = new BrowserTab(System.nanoTime(), false);
+        tab.isHome = false;
+        tab.error = false;
+        tab.title = entry.title;
+        tab.url = entry.url;
+        tabs.add(tab);
+        int tabIndex = tabs.size() - 1;
+        try {
+            select(tabIndex);
+            if (tab.web == null || !CLOSED_TABS.consume(entry)) {
+                rollbackReopenedTab(tab, previous, previousIndex);
+                return false;
+            }
+            save();
+            return true;
+        } catch (RuntimeException error) {
+            com.mica.browser.app.Logs.w("tabs", "最近关闭标签恢复失败，保留记录", error);
+            rollbackReopenedTab(tab, previous, previousIndex);
+            return false;
+        }
+    }
+
+    /** Roll back only the exact attempted identity and restore the exact previous selection. */
+    private void rollbackReopenedTab(BrowserTab failed, BrowserTab previous, int previousIndex) {
+        int failedIndex = tabs.indexOf(failed);
+        if (failedIndex >= 0) tabs.remove(failedIndex);
+        destroy(failed);
+        if (previous != null) {
+            int restoreIndex = tabs.indexOf(previous);
+            if (restoreIndex >= 0) {
+                currentIndex = restoreIndex;
+                select(restoreIndex);
+                return;
+            }
+        }
+        if (tabs.isEmpty()) {
+            currentIndex = -1;
+            newTab(false);
+            return;
+        }
+        currentIndex = Math.max(0, Math.min(previousIndex, tabs.size() - 1));
+        select(currentIndex);
     }
 
     /** Keep the selected tab's identity until the old list indices have been resolved. */
@@ -142,6 +219,7 @@ public final class TabManager {
 
     public void closeAll() {
         invalidatePendingRestore();
+        CLOSED_TABS.clear();
         for (BrowserTab t : new ArrayList<>(tabs)) destroy(t);
         tabs.clear();
         currentIndex = -1;

@@ -141,6 +141,19 @@ public final class ReadSheet {
         card3.setLayoutParams(copyOf(clp));
         body.addView(card3);
 
+        String volumeLabel = I18n.s(R.string.reader_volume);
+        Widgets.Toggle volume = new Widgets.Toggle(a)
+                .colors(t.accent, t.dark ? 0x33FFFFFF : 0x22000000, 0xFFFFFFFF)
+                .checked(Prefs.readVolumeKeys(a)).label(volumeLabel);
+        View.OnClickListener toggleVolume = v -> {
+            volume.set(!volume.isChecked());
+            Prefs.setReadVolumeKeys(a, volume.isChecked());
+        };
+        volume.setOnClickListener(toggleVolume);
+        card3.addView(Widgets.row(a, t, Icons.CHEVRON_UP, volumeLabel,
+                I18n.s(R.string.reader_volume_hint), volume, toggleVolume));
+        card3.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
+
         String action = cur != null && cur.reading ? I18n.s(R.string.read_exit)
                 : I18n.s(R.string.read_enter);
         String sub = canRead ? I18n.s(R.string.read_enter_sub)
@@ -164,7 +177,7 @@ public final class ReadSheet {
         tip.addView(Ui.text(a, I18n.s(R.string.read_note), 11.5f, t.textTertiary));
         body.addView(tip);
 
-        s.show();
+        a.showSheet(s);
     }
 
     // ---------------------------------------------------------------- 辅助

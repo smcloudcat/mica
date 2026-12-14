@@ -36,6 +36,17 @@ public class LongPressMenuTest {
     }
 
     @Test
+    public void cleanCopyIsOfferedOnlyForCleanableLinks() {
+        int link = WebView.HitTestResult.SRC_ANCHOR_TYPE;
+        String[] labels = LongPressMenu.items(link, true, com.mica.browser.i18n.TestStrings.EN);
+        org.junit.Assert.assertArrayEquals(new String[]{"Open in new tab", "Copy link", "Copy clean link", "Download link"}, labels);
+        org.junit.Assert.assertArrayEquals(new String[]{LongPressMenu.ACT_NEW_TAB, LongPressMenu.ACT_COPY,
+                LongPressMenu.ACT_COPY_CLEAN, LongPressMenu.ACT_DOWNLOAD}, LongPressMenu.actions(link, true));
+        int image = WebView.HitTestResult.IMAGE_TYPE;
+        org.junit.Assert.assertArrayEquals(LongPressMenu.actions(image), LongPressMenu.actions(image, true));
+    }
+
+    @Test
     public void 链接_三个动作() {
         int type = WebView.HitTestResult.SRC_ANCHOR_TYPE;
         String[] items = items(type);

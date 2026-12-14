@@ -185,7 +185,11 @@ public final class ListSheet {
                     I18n.s(R.string.common_clear), () -> {
                 // Pending-history invalidation starts when this worker acquires Db's
                 // mutation lock, not when the confirmation button was pressed.
-                owner[0].mutate(() -> Db.get(app).clearHistory());
+                owner[0].mutate(() -> {
+                    // Retain the undo stack if the checked SQLite transaction fails.
+                    Db.get(app).clearHistoryChecked();
+                    com.mica.browser.browser.TabManager.clearRecentlyClosedAfterHistoryClear();
+                });
             }));
             body.addView(clear);
         }
@@ -289,6 +293,10 @@ public final class ListSheet {
     }
 
     public static void showActions(Activity a, Theme t, String[] items, ItemCallback cb) {
+        actions(a, t, items, cb).show();
+    }
+
+    public static Sheet actions(Activity a, Theme t, String[] items, ItemCallback cb) {
         Sheet s = new Sheet(a, t);
         s.title(I18n.s(R.string.list_actions));
         LinearLayout body = s.body();
@@ -313,7 +321,7 @@ public final class ListSheet {
             if (i < items.length - 1) card.addView(Ui.divider(a, t.divider, Ui.dpi(a, 20)));
         }
         body.addView(card);
-        s.show();
+        return s;
     }
 
     private static String time(long ts) {

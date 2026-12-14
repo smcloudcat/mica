@@ -148,6 +148,9 @@ public final class Prefs {
     public static int readFont(Context c) { return getInt(c, "read_font", 110); }
     public static void setReadFont(Context c, int v) { setInt(c, "read_font", v); }
 
+    public static boolean readVolumeKeys(Context c) { return getBool(c, "read_volume_keys", false); }
+    public static void setReadVolumeKeys(Context c, boolean v) { setBool(c, "read_volume_keys", v); }
+
     /** 阅读模式配色：0 浅色 1 护眼 2 深色；-1 表示没设过，跟随应用深浅。 */
     public static int readTheme(Context c) { return getInt(c, "read_theme", -1); }
     public static void setReadTheme(Context c, int v) { setInt(c, "read_theme", v); }

@@ -24,6 +24,8 @@ public class BrowserTab {
     public Bitmap favicon;
     /** 当前页开着阅读模式（页面内覆盖层）；换页/刷新时置 false。 */
     public boolean reading;
+    /** Reader callbacks from an older document or toggle must not change this tab. */
+    public long readerGeneration;
     /** 本页被拦下的混合内容条数（https 页面里的 http 子资源）。换页时归零。 */
     public int mixedBlocked;
 

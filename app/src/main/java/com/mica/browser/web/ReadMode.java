@@ -109,6 +109,18 @@ public final class ReadMode {
         }
     }
 
+    /** Scroll the reader layer, never the document hidden underneath it. */
+    public static void turnPage(WebView web, boolean forward, android.webkit.ValueCallback<String> result) {
+        web.evaluateJavascript(pageScript(forward), result);
+    }
+
+    static String pageScript(boolean forward) {
+        return "(function(){var r=document.getElementById('" + ROOT_ID + "');"
+                + "if(!r || !r.clientHeight)return false;"
+                + "r.scrollTop += " + (forward ? "1" : "-1")
+                + " * Math.max(1, Math.floor(r.clientHeight * 0.9));return true;})();";
+    }
+
     /** 字号或主题变了：已经打开的阅读版要立刻跟着变，不用退出重进。 */
     public static void restyle(Context c, WebView w) {
         if (w == null) return;

@@ -79,6 +79,11 @@ public final class SheetHost {
         MenuSheet.show(activity, host.theme());
     }
 
+    /** Include sheets presented directly, even while their exit animation is running. */
+    public boolean blocksPageKeys() {
+        return SheetAccessibility.hasOverlay(activity.getWindow().getDecorView()) || TabsOverlay.isShowing();
+    }
+
     public void openTabs() {
         TabsOverlay.show(activity, host.theme());
     }

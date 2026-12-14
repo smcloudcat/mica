@@ -101,6 +101,7 @@ public final class PageCallbacks implements BrowserHost {
     public void onPageStarted(BrowserTab tab, String url) {
         if (state.isDisposed()) return;
         // 换页/刷新后覆盖层随旧文档一起没了，状态要复位
+        tab.readerGeneration++;
         tab.reading = false;
         if (state.isDisposed() || tab != host.current()) return;
         host.setHomeVisible(tab.isHome);
@@ -338,9 +339,12 @@ public final class PageCallbacks implements BrowserHost {
         if (state.isDisposed()) return;
         final String extra = result.getExtra();
         final int type = result.getType();
-        final String[] items = LongPressMenu.items(type);
-        final String[] actions = LongPressMenu.actions(type);
-        if (extra == null || items == null || actions == null) return;
+        if (extra == null) return;
+        final String clean = CleanLink.clean(extra);
+        final boolean canClean = !extra.equals(clean);
+        final String[] items = LongPressMenu.items(type, canClean);
+        final String[] actions = LongPressMenu.actions(type, canClean);
+        if (items == null || actions == null) return;
         ListSheet.showActions(act, host.theme(), items, index -> {
             if (state.isDisposed()) return;
             switch (actions[index]) {
@@ -351,8 +355,11 @@ public final class PageCallbacks implements BrowserHost {
                     host.openUrl(extra);
                     break;
                 case LongPressMenu.ACT_COPY:
+                case LongPressMenu.ACT_COPY_CLEAN:
                     ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("url", extra));
+                    if (cm == null) return;
+                    String link = LongPressMenu.ACT_COPY_CLEAN.equals(actions[index]) ? clean : extra;
+                    cm.setPrimaryClip(ClipData.newPlainText("url", link));
                     host.toast(I18n.s(R.string.p34_module_copied));
                     break;
                 case LongPressMenu.ACT_DOWNLOAD:

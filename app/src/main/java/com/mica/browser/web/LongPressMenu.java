@@ -18,6 +18,7 @@ final class LongPressMenu {
     static final String ACT_NEW_TAB = "newtab";
     static final String ACT_VIEW = "view";
     static final String ACT_COPY = "copy";
+    static final String ACT_COPY_CLEAN = "copy_clean";
     static final String ACT_DOWNLOAD = "download";
 
     private static final int LINK = 1;
@@ -27,13 +28,20 @@ final class LongPressMenu {
     }
 
     /** 菜单文案；不支持的类型返回 null。 */
-    static String[] items(int hitType) {
-        return items(hitType, I18n::s);
+    static String[] items(int hitType, boolean canClean) {
+        return items(hitType, canClean, I18n::s);
     }
 
     static String[] items(int hitType, IntFunction<String> text) {
+        return items(hitType, false, text);
+    }
+
+    static String[] items(int hitType, boolean canClean, IntFunction<String> text) {
         switch (kindOf(hitType)) {
             case LINK:
+                if (canClean) return new String[]{text.apply(R.string.p34_module_open_new_tab),
+                        text.apply(R.string.p34_module_copy_link), text.apply(R.string.link_copy_clean),
+                        text.apply(R.string.p34_module_download_link)};
                 return new String[]{text.apply(R.string.p34_module_open_new_tab), text.apply(R.string.p34_module_copy_link), text.apply(R.string.p34_module_download_link)};
             case IMAGE:
                 return new String[]{text.apply(R.string.p34_module_view_image), text.apply(R.string.p34_module_copy_image_url), text.apply(R.string.p34_module_download_image)};
@@ -44,8 +52,13 @@ final class LongPressMenu {
 
     /** 与 {@link #items} 一一对应的动作标识。 */
     static String[] actions(int hitType) {
+        return actions(hitType, false);
+    }
+
+    static String[] actions(int hitType, boolean canClean) {
         switch (kindOf(hitType)) {
             case LINK:
+                if (canClean) return new String[]{ACT_NEW_TAB, ACT_COPY, ACT_COPY_CLEAN, ACT_DOWNLOAD};
                 return new String[]{ACT_NEW_TAB, ACT_COPY, ACT_DOWNLOAD};
             case IMAGE:
                 return new String[]{ACT_VIEW, ACT_COPY, ACT_DOWNLOAD};

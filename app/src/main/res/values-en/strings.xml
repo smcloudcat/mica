@@ -69,6 +69,15 @@
     <string name="menu_history">History</string>
     <string name="menu_downloads">Downloads</string>
     <string name="menu_share">Share</string>
+    <string name="link_copy_clean">Copy clean link</string>
+    <string name="link_share_clean">Share clean link</string>
+    <string name="link_share_original">Share original link</string>
+    <string name="tabs_search">Search by title or domain</string>
+    <string name="tabs_search_private">Search private tabs by title or domain</string>
+    <string name="tabs_clear_search">Clear search</string>
+    <string name="tabs_no_results">No matching tabs in this mode</string>
+    <string name="reader_volume">Turn pages with volume keys</string>
+    <string name="reader_volume_hint">Reader mode only. Volume down moves forward, volume up moves back.</string>
     <string name="menu_find">Find in page</string>
     <string name="menu_reader">Reader mode</string>
     <string name="menu_reader_settings">Reader settings</string>
@@ -223,6 +232,11 @@
     <string name="tabs_close_all">Close all</string>
     <string name="tabs_close_one">Close this tab</string>
     <string name="tabs_start_page">Mica Start page</string>
+    <string name="tabs_recently_closed">Recently closed tabs</string>
+    <string name="tabs_recently_closed_empty">No recently closed pages in this session</string>
+    <string name="tabs_recently_closed_clear">Clear list</string>
+    <string name="tabs_recently_closed_note">Only URL and title are restored. Page history, forms, POST data and sign-in state are not restored.</string>
+    <string name="tabs_recently_closed_failed">Could not reopen; the entry was kept</string>
     <string name="crash_section_latest">Last crash</string>
     <string name="crash_note_single">Only uncaught Java exceptions are recorded. Logs stay on this device and are never uploaded.</string>
     <string name="crash_note_many">%1$d logs on this device, only the latest 5 are kept. Logs are never uploaded.</string>
