@@ -208,7 +208,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
-          name: Mica ${{ env.VERSION }}
+          name: Mica v${{ env.VERSION }}
           body_path: releases/v${{ env.VERSION }}.md
           fail_on_unmatched_files: true
           files: |
