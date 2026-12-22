@@ -1,0 +1,13 @@
+const { contextBridge, ipcRenderer } = require('electron');
+const actions = new Set(['snapshot','viewport','newTab','switchTab','closeTab','navigate','back','forward','reload','bookmark','removeBookmark','clearHistory','settings','download','downloadAction','openDownload','openFolder','importProfile','removeProfile','connectProxy','disconnectProxy','selectNode','checkUpdate','openRelease','window','openExternal']);
+contextBridge.exposeInMainWorld('mica', {
+  invoke(action, payload = {}) {
+    if (!actions.has(action)) return Promise.reject(new Error('Unknown action'));
+    return ipcRenderer.invoke('mica:invoke', action, payload);
+  },
+  onEvent(listener) {
+    const handler = (_event, data) => listener(data);
+    ipcRenderer.on('mica:event', handler);
+    return () => ipcRenderer.removeListener('mica:event', handler);
+  },
+});

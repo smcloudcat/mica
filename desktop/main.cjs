@@ -1,0 +1,1531 @@
+const {
+  app,
+  BrowserWindow,
+  WebContentsView,
+  ipcMain,
+  session,
+  shell,
+  dialog,
+  nativeTheme,
+  Menu,
+  net,
+  powerSaveBlocker,
+} = require("electron");
+const fs = require("node:fs");
+const fsp = fs.promises;
+const path = require("node:path");
+const crypto = require("node:crypto");
+if (process.argv.includes("--smoke-test"))
+  app.setPath(
+    "userData",
+    path.join(app.getPath("temp"), `mica-smoke-${crypto.randomUUID()}`),
+  );
+const {
+  normalizeUrl,
+  httpUrl,
+  parseProfile,
+  runtimeConfig,
+  compareVersions,
+  publicAddress,
+  publicHostname,
+} = require("../shared/core.cjs");
+const { DownloadManager } = require("./downloads.cjs");
+const isDev = !app.isPackaged && process.argv.includes("--dev");
+const isAndroid = process.platform === "android";
+const PORT = Number(process.env.MICA_DEV_PORT || 5173);
+let mainWindow = null,
+  downloadManager = null,
+  partition = null,
+  windowViews = new Map(),
+  state = {
+    tabs: [],
+    activeId: "",
+    bookmarks: [],
+    history: [],
+    downloads: [],
+    profiles: [],
+    proxy: { enabled: false, status: "未连接", coreAvailable: false },
+    settings: {
+      theme: "system",
+      connections: 8,
+      searchEngine: "bing",
+      restoreSession: true,
+    },
+  };
+const WEB_PARTITION = "persist:mica-browser-v1";
+const DEFAULT_SETTINGS = {
+  theme: "system",
+  connections: 8,
+  searchEngine: "bing",
+  restoreSession: true,
+};
+const lockedHosts = new Set();
+let coreProcess = null,
+  coreController = null,
+  coreSecret = null;
+let coreCfgFile = null;
+let lastTelemetry = Date.now();
+let historiesByUrl = new Map();
+let historyWriteTimer = null;
+const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || min));
+function send(data) {
+  if (mainWindow && !mainWindow.isDestroyed())
+    mainWindow.webContents.send("mica:event", data);
+}
+function notify(message) {
+  send({ type: "toast", message: String(message).slice(0, 500) });
+}
+function snapshot() {
+  return {
+    platform: "windows",
+    version: app.getVersion(),
+    ...state,
+    profiles: state.profiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      count: p.nodes.length,
+      updated: p.updated,
+      nodes: p.nodes.map((n) => n.name),
+    })),
+    downloads: downloadManager ? downloadManager.snapshot() : [],
+    tabs: state.tabs.map(({ view, ...tab }) => ({
+      ...tab,
+      loading: tab.loading || false,
+      canGoBack: view?.webContents?.navigationHistory?.canGoBack() || false,
+      canGoForward:
+        view?.webContents?.navigationHistory?.canGoForward() || false,
+    })),
+    bookmarks: state.bookmarks.slice(0, 2000),
+    history: state.history.slice(0, 5000),
+  };
+}
+function emitSnapshot() {
+  send({ type: "snapshot", data: snapshot() });
+}
+function dataPath(...p) {
+  return path.join(app.getPath("userData"), ...p);
+}
+function atomicJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(data, null, 2));
+  fs.renameSync(temp, file);
+}
+function loadJson(file, fallback, validate = (v) => v) {
+  try {
+    return validate(JSON.parse(fs.readFileSync(file, "utf8")));
+  } catch {
+    return fallback;
+  }
+}
+function validExternal(value, { httpsOnly = false } = {}) {
+  try {
+    const u = new URL(value);
+    return (
+      (httpsOnly
+        ? u.protocol === "https:"
+        : ["https:", "http:"].includes(u.protocol)) &&
+      !u.username &&
+      !u.password &&
+      u.hostname
+    );
+  } catch {
+    return false;
+  }
+}
+function validTabUrl(value) {
+  try {
+    const u = new URL(value);
+    return (
+      ["http:", "https:"].includes(u.protocol) &&
+      u.hostname &&
+      !u.username &&
+      !u.password
+    );
+  } catch {
+    return false;
+  }
+}
+function scheduleHistory() {
+  clearTimeout(historyWriteTimer);
+  historyWriteTimer = setTimeout(
+    () => atomicJson(dataPath("history.json"), state.history),
+    450,
+  );
+}
+function saveBrowserState() {
+  atomicJson(dataPath("browser.json"), {
+    bookmarks: state.bookmarks,
+    settings: state.settings,
+  });
+}
+function pickHeaderFilename(header, fallback) {
+  const m =
+    /filename\*=UTF-8''([^;]+)/i.exec(header || "") ||
+    /filename="?([^";]+)"?/i.exec(header || "");
+  try {
+    return path.basename(
+      decodeURIComponent(m ? m[1] : fallback).replaceAll("\\", "/"),
+    );
+  } catch {
+    return path.basename(fallback);
+  }
+}
+async function readBodyLimited(response, limit, timeout = 15000) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("服务器未返回内容");
+  const chunks = [];
+  let total = 0;
+  const timer = setTimeout(() => reader.cancel().catch(() => {}), timeout);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        throw new Error(`订阅超过 ${Math.round(limit / 1024 / 1024)} MB`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock?.();
+  }
+  return Buffer.concat(chunks);
+}
+async function publicLookup(host) {
+  host = host.replace(/^\[|\]$/g, "");
+  if (!publicHostname(host))
+    throw new Error("订阅或节点地址不能指向本机或私有网络");
+  const addresses = await require("node:dns").promises.lookup(host, {
+    all: true,
+  });
+  if (
+    !addresses.length ||
+    addresses.some((item) => !publicAddress(item.address))
+  )
+    throw new Error("订阅或节点解析到私有或保留网络");
+  return addresses[0];
+}
+async function publicSubscriptionFetch(raw, headers, timeout, maxBytes) {
+  const url = new URL(httpUrl(raw, true));
+  const pinned = await publicLookup(url.hostname);
+  return new Promise((resolve, reject) => {
+    const request = require("node:https").get(
+      url,
+      {
+        headers,
+        timeout,
+        lookup: (_host, options, callback) =>
+          options.all
+            ? callback(null, [pinned])
+            : callback(null, pinned.address, pinned.family),
+      },
+      (res) => {
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(res.headers))
+          if (value !== undefined)
+            responseHeaders.set(
+              key,
+              Array.isArray(value) ? value.join(",") : value,
+            );
+        if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
+          res.destroy();
+          resolve({
+            status: res.statusCode,
+            ok: false,
+            headers: responseHeaders,
+            body: null,
+          });
+          return;
+        }
+        let length = 0;
+        const chunks = [];
+        res.on("data", (chunk) => {
+          length += chunk.length;
+          if (length > maxBytes)
+            request.destroy(new Error("订阅响应超过大小限制"));
+          else chunks.push(chunk);
+        });
+        res.once("error", reject);
+        res.once("end", () =>
+          resolve(
+            new Response(Buffer.concat(chunks), {
+              status: res.statusCode,
+              headers: responseHeaders,
+            }),
+          ),
+        );
+      },
+    );
+    request.once("timeout", () => request.destroy(new Error("订阅请求超时")));
+    request.once("error", reject);
+  });
+}
+async function safeFetchExternal(
+  raw,
+  { maxBytes = 4 * 1024 * 1024, headers = {}, timeout = 20000 } = {},
+) {
+  let url = httpUrl(raw, true),
+    response;
+  for (let i = 0; i < 6; i++) {
+    response = await publicSubscriptionFetch(url, headers, timeout, maxBytes);
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+      if (!location) throw new Error("重定向缺少目标");
+      const next = new URL(location, url);
+      if (
+        next.protocol !== "https:" ||
+        next.username ||
+        next.password ||
+        ["localhost", "127.0.0.1", "::1"].includes(
+          next.hostname.toLowerCase(),
+        ) ||
+        /^127\./.test(next.hostname) ||
+        /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(
+          next.hostname,
+        )
+      )
+        throw new Error("订阅重定向至不安全地址");
+      url = next.href;
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`请求失败（HTTP ${response.status}）`);
+    }
+    const size = Number(response.headers.get("content-length") || 0);
+    if (size > maxBytes) {
+      await response.body?.cancel();
+      throw new Error("服务器响应过大");
+    }
+    return { response, body: await readBodyLimited(response, maxBytes) };
+  }
+  throw new Error("订阅重定向次数过多");
+}
+async function saveProfiles() {
+  await fsp.mkdir(dataPath("profiles"), { recursive: true });
+  for (const p of state.profiles)
+    atomicJson(dataPath("profiles", `${p.id}.json`), p);
+}
+function loadProfiles() {
+  const dir = dataPath("profiles");
+  try {
+    state.profiles = fs
+      .readdirSync(dir)
+      .filter((n) => n.endsWith(".json"))
+      .slice(0, 80)
+      .map((n) => {
+        const p = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8"));
+        if (
+          !p ||
+          typeof p.id !== "string" ||
+          typeof p.name !== "string" ||
+          !Array.isArray(p.nodes) ||
+          !p.nodes.length
+        )
+          throw new Error("invalid");
+        return p;
+      });
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      console.error("Failed to load profile metadata:", error.message);
+  }
+}
+function chromiumFontScale() {
+  return state.settings.theme === "system" ? "default" : state.settings.theme;
+}
+function publishSnapshotSoon() {
+  setTimeout(() => emitSnapshot(), 120);
+}
+function createMicaMenu() {
+  const template = [
+    {
+      label: "Mica",
+      submenu: [
+        {
+          label: "关于 Mica",
+          click: () => {
+            notify(`Mica ${app.getVersion()} · GPL-3.0`);
+          },
+        },
+        { type: "separator" },
+        { role: "quit" },
+      ],
+    },
+    {
+      label: "文件",
+      submenu: [
+        {
+          label: "新建标签页",
+          accelerator: "CmdOrCtrl+T",
+          click: () => newTab(),
+        },
+        { type: "separator" },
+        {
+          label: "关闭标签页",
+          accelerator: "CmdOrCtrl+W",
+          click: () => closeTab(state.activeId),
+        },
+      ],
+    },
+    {
+      label: "编辑",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "浏览",
+      submenu: [
+        {
+          label: "后退",
+          accelerator: "Alt+Left",
+          click: () => navigation("back"),
+        },
+        {
+          label: "前进",
+          accelerator: "Alt+Right",
+          click: () => navigation("forward"),
+        },
+        {
+          label: "刷新",
+          accelerator: "CmdOrCtrl+R",
+          click: () => navigation("reload"),
+        },
+        { type: "separator" },
+        {
+          label: "下载",
+          accelerator: "CmdOrCtrl+J",
+          click: () => {
+            send({ type: "toast", message: "已打开下载中心" });
+            send({ type: "ui", command: "downloads" });
+          },
+        },
+      ],
+    },
+    {
+      label: "查看",
+      submenu: [
+        { role: "togglefullscreen" },
+        { type: "separator" },
+        { role: "toggleDevTools" },
+      ],
+    },
+  ];
+  if (!isDev) template[4].submenu.pop();
+  return Menu.buildFromTemplate(template);
+}
+function configurePermissions(ses) {
+  ses.setPermissionCheckHandler((_wc, permission, origin) => {
+    if (permission === "media" && typeof origin === "string") {
+      try {
+        return (
+          new URL(origin).protocol === "https:" &&
+          lockedHosts.has(new URL(origin).origin)
+        );
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  });
+  ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    if (permission === "media" && details.requestingUrl) {
+      try {
+        const u = new URL(details.requestingUrl);
+        if (u.protocol === "https:") {
+          dialog
+            .showMessageBox(mainWindow, {
+              type: "question",
+              buttons: ["允许此会话", "阻止"],
+              defaultId: 1,
+              cancelId: 1,
+              title: "网页摄像头与麦克风",
+              message: `允许 ${u.origin} 使用摄像头或麦克风？`,
+              detail: "仅当前应用会话有效；不会授予其他来源。",
+            })
+            .then((r) => {
+              if (r.response === 0) lockedHosts.add(u.origin);
+              callback(r.response === 0);
+            })
+            .catch(() => callback(false));
+          return;
+        }
+      } catch {}
+    }
+    callback(false);
+  });
+  ses.on("will-download", (_event, item, webContents) => {
+    if (!state.tabs.some((t) => t.view?.webContents === webContents)) {
+      item.cancel();
+      return;
+    }
+    const url = item.getURL();
+    const name = item.getFilename();
+    item.cancel();
+    void addDownload(url, {
+      name,
+      referrer: webContents.getURL(),
+      userAgent: webContents.getUserAgent(),
+    }).catch((error) => notify(error.message));
+  });
+}
+async function initializePartition() {
+  partition = session.fromPartition(WEB_PARTITION, { cache: true });
+  configurePermissions(partition);
+  await partition.setProxy({ mode: "system" }).catch(() => {});
+}
+function attachView(tab) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wv = new WebContentsView({
+    webPreferences: {
+      partition: WEB_PARTITION,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webgl: true,
+      backgroundThrottling: false,
+      spellcheck: true,
+    },
+  });
+  tab.view = wv;
+  const wc = wv.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    try {
+      newTab(url);
+    } catch (error) {
+      notify(error.message);
+    }
+    return { action: "deny" };
+  });
+  wc.on("will-navigate", (event, url) => {
+    if (!validTabUrl(url)) {
+      event.preventDefault();
+      notify("安全保护：只允许加载 HTTP／HTTPS 网页。");
+    }
+  });
+  wc.on("will-redirect", (event, url) => {
+    if (!validTabUrl(url)) {
+      event.preventDefault();
+      notify("已阻止跳转至不安全或本地地址。");
+    }
+  });
+  wc.on("did-start-loading", () => {
+    if(tab.url==='mica://newtab')return;
+    tab.loading = true;
+    tab.error = "";
+    if (tab.id === state.activeId) publishSnapshotSoon();
+  });
+  wc.on("did-stop-loading", () => {
+    if(tab.url==='mica://newtab')return;
+    tab.loading = false;
+    tab.title = wc.getTitle() || hostLabel(tab.url);
+    if (tab.id === state.activeId) publishSnapshotSoon();
+  });
+  wc.on("page-title-updated", (_e, title) => {
+    if(tab.url==='mica://newtab')return;
+    tab.title = (title || hostLabel(tab.url)).slice(0, 160);
+    if (tab.id === state.activeId) publishSnapshotSoon();
+  });
+  wc.on("did-navigate", (_e, url) => {
+    if(tab.url==='mica://newtab')return;
+    tab.url = validTabUrl(url) ? url : tab.url;
+    tab.title = wc.getTitle() || hostLabel(url);
+    tab.error = "";
+    const record = { title: tab.title, url, time: Date.now() };
+    if (url && validTabUrl(url)) {
+      state.history.unshift(record);
+      state.history = dedupeHistory(state.history).slice(0, 5000);
+      scheduleHistory();
+      saveSessionState();
+    }
+    if (tab.id === state.activeId) publishSnapshotSoon();
+  });
+  wc.on("did-navigate-in-page", (_e, url) => {
+    if (tab.url!=='mica://newtab' && validTabUrl(url)) {
+      tab.url = url;
+      if (tab.id === state.activeId) publishSnapshotSoon();
+    }
+  });
+  wc.on("did-fail-load", (_e, errorCode, description, url, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || tab.url==='mica://newtab') return;
+    tab.loading = false;
+    tab.error =
+      errorCode === -105
+        ? "无法解析此网站地址，请检查网络或代理设置。"
+        : errorCode === -106
+          ? "网络连接已断开。"
+          : errorCode === -21
+            ? "与网站的连接中断，请稍后重试。"
+            : `无法加载此网页（${String(description || "网络错误").slice(0, 100)}）`;
+    if (tab.id === state.activeId) publishSnapshotSoon();
+  });
+  wc.on("render-process-gone", (_e, details) => {
+    tab.loading = false;
+    tab.error =
+      details.reason === "crashed"
+        ? "网页渲染进程异常，请重新载入。"
+        : `网页渲染进程已退出（${details.reason}）。`;
+    if (tab.id === state.activeId) publishSnapshotSoon();
+  });
+  wc.on("will-prevent-unload", (event) => {
+    event.preventDefault();
+  });
+  wc.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    if ((input.control || input.meta) && input.key.toLowerCase() === "l") {
+      event.preventDefault();
+      mainWindow.webContents.focus();
+      send({ type: "ui", command: "focusAddress" });
+      return;
+    }
+    if (input.key === "Escape") {
+      send({ type: "ui", command: "escape" });
+      return;
+    }
+    if ((input.control || input.meta) && input.key.toLowerCase() === "r") {
+      event.preventDefault();
+      wc.reload();
+    }
+    if (input.alt && input.key === "ArrowLeft") {
+      event.preventDefault();
+      wc.navigationHistory.goBack();
+    }
+    if (input.alt && input.key === "ArrowRight") {
+      event.preventDefault();
+      wc.navigationHistory.goForward();
+    }
+  });
+  wc.on("destroyed", () => windowViews.delete(tab.id));
+  wc.on("did-finish-load", () => {
+    if (tab.id === state.activeId) positionViews();
+  });
+  wc.once("did-finish-load", () => {
+    void wc.setVisualZoomLevelLimits(1, 3).catch(() => {});
+  });
+  return wv;
+}
+function hostLabel(value) {
+  try {
+    return new URL(value).hostname.replace(/^www\./, "");
+  } catch {
+    return "新标签页";
+  }
+}
+function dedupeHistory(items) {
+  const seen = new Set();
+  return items.filter((item) => {
+    if (!validTabUrl(item.url) || seen.has(item.url)) return false;
+    seen.add(item.url);
+    return true;
+  });
+}
+function activeTab() {
+  return state.tabs.find((t) => t.id === state.activeId);
+}
+function positionViews() {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.contentView)
+    return;
+  const current = activeTab();
+  for (const tab of state.tabs) {
+    if (!tab.view) continue;
+    if (
+      tab === current &&
+      tab.visible &&
+      tab.url !== "mica://newtab" &&
+      tab.bounds?.width > 0 &&
+      tab.bounds?.height > 0
+    ) {
+      if (!windowViews.has(tab.id))
+        mainWindow.contentView.addChildView(tab.view);
+      windowViews.set(tab.id, true);
+      const b = tab.bounds;
+      if (b && b.width > 0 && b.height > 0)
+        tab.view.setBounds({
+          x: b.x,
+          y: b.y,
+          width: b.width,
+          height: b.height,
+        });
+    } else if (windowViews.has(tab.id)) {
+      mainWindow.contentView.removeChildView(tab.view);
+      windowViews.delete(tab.id);
+    }
+  }
+}
+async function navigateTab(tab, input) {
+  if (!tab) throw new Error("没有活动标签页");
+  const url = normalizeUrl(input, state.settings.searchEngine);
+  tab.error = "";
+  if (url === "mica://newtab") {
+    tab.url = url;
+    tab.view?.webContents.stop();
+    tab.view?.webContents.loadURL('about:blank').catch(()=>{});
+    tab.title = "新标签页";
+    tab.loading = false;
+    tab.visible = false;
+    positionViews();
+    saveSessionState();
+    publishSnapshotSoon();
+    return;
+  }
+  if (!tab.view) attachView(tab);
+  tab.url = url;
+  tab.loading = true;
+  positionViews();
+  try {
+    await tab.view.webContents.loadURL(url);
+  } catch (error) {
+    tab.loading = false;
+    tab.error = String(error.message || "加载失败").slice(0, 180);
+    publishSnapshotSoon();
+  }
+}
+async function newTab(url) {
+  const tab = {
+    id: crypto.randomUUID(),
+    title: "新标签页",
+    url: "mica://newtab",
+    loading: false,
+    visible: true,
+    view: null,
+  };
+  state.tabs.push(tab);
+  state.activeId = tab.id;
+  attachView(tab);
+  positionViews();
+  if (url) await navigateTab(tab, url);
+  emitSnapshot();
+  return tab.id;
+}
+function switchTab(id) {
+  if (!state.tabs.some((t) => t.id === id)) throw new Error("标签页不存在");
+  state.activeId = id;
+  state.tabs.forEach((t) => (t.visible = t.id === id));
+  positionViews();
+  emitSnapshot();
+}
+function closeTab(id) {
+  const i = state.tabs.findIndex((t) => t.id === id);
+  if (i < 0) return null;
+  const tab = state.tabs[i];
+  if (windowViews.has(id)) {
+    mainWindow.contentView.removeChildView(tab.view);
+    windowViews.delete(id);
+  }
+  tab.view?.webContents?.close({ waitForBeforeUnload: false });
+  state.tabs.splice(i, 1);
+  if (!state.tabs.length) {
+    const fallback = {
+      id: crypto.randomUUID(),
+      title: "新标签页",
+      url: "mica://newtab",
+      loading: false,
+      visible: true,
+      view: null,
+    };
+    state.tabs.push(fallback);
+    attachView(fallback);
+    state.activeId = fallback.id;
+  } else if (state.activeId === id)
+    state.activeId = state.tabs[Math.max(0, i - 1)].id;
+  state.tabs.forEach((t) => (t.visible = t.id === state.activeId));
+  positionViews();
+  saveSessionState();
+  emitSnapshot();
+  return null;
+}
+function saveSessionState() {
+  atomicJson(
+    dataPath("session.json"),
+    state.tabs
+      .filter((t) => t.url !== "mica://newtab" && validTabUrl(t.url))
+      .slice(-20)
+      .map((t) => ({ url: t.url, title: t.title })),
+  );
+}
+function navigation(command) {
+  const tab = activeTab();
+  if (!tab) return;
+  if (command === "back" && tab.view?.webContents.navigationHistory.canGoBack())
+    tab.view.webContents.navigationHistory.goBack();
+  else if (
+    command === "forward" &&
+    tab.view?.webContents.navigationHistory.canGoForward()
+  )
+    tab.view.webContents.navigationHistory.goForward();
+  else if (command === "reload") tab.view?.webContents.reload();
+}
+function coreExecutable() {
+  return app.isPackaged
+    ? path.join(
+        process.resourcesPath,
+        "mihomo",
+        process.platform === "win32" ? "mihomo.exe" : "mihomo",
+      )
+    : path.resolve(
+        __dirname,
+        "../resources/mihomo/windows",
+        process.platform === "win32" ? "mihomo.exe" : "mihomo",
+      );
+}
+async function waitCore(timeout = 15000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (coreProcess?.exitCode != null)
+      throw new Error("mihomo 未能启动，请检查安全软件是否拦截程序。");
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${coreController}/version`,
+        {
+          headers: { Authorization: `Bearer ${coreSecret}` },
+          signal: AbortSignal.timeout(800),
+        },
+      );
+      if (response.ok) return true;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error("本地代理启动超时，请查看 mihomo 内核配置。");
+}
+async function startCore(profile, selected) {
+  const exe = coreExecutable();
+  if (!fs.existsSync(exe))
+    throw new Error(
+      "当前构建未包含 mihomo 内核；请运行 npm run cores 后重建。",
+    );
+  if (coreProcess) await stopCore();
+  try {
+    const nodeName = selected || profile.selected || profile.nodes[0].name;
+    const chosen = profile.nodes.find((n) => n.name === nodeName);
+    if (!chosen) throw new Error("节点不存在");
+    const host = chosen.server;
+    const address = await publicLookup(host);
+    const pinned = { ...chosen, server: address.address };
+    if (!require("node:net").isIP(host)) {
+      pinned.servername ??= host;
+      pinned.sni ??= host;
+    }
+    const yaml = runtimeConfig(
+      [pinned],
+      17890,
+      randomPort(22000, 48000),
+      crypto.randomBytes(24).toString("hex"),
+      nodeName,
+    );
+    coreController = Number(yaml["external-controller"].split(":").pop());
+    coreSecret = yaml.secret;
+    const dir = dataPath("core");
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    coreCfgFile = path.join(dir, "runtime.yaml");
+    atomicJson(path.join(dir, "profile-meta.json"), {
+      activeProfile: profile.id,
+      updated: Date.now(),
+    });
+    const yamlText = require("js-yaml").dump(yaml, {
+      noRefs: true,
+      lineWidth: 100,
+    });
+    await fsp.writeFile(coreCfgFile, yamlText, { mode: 0o600 });
+    const { spawn } = require("node:child_process");
+    coreProcess = spawn(
+      exe,
+      ["-d", dir, "-f", coreCfgFile, "-ext-ctl", `127.0.0.1:${coreController}`],
+      {
+        windowsHide: true,
+        stdio: [
+          "ignore",
+          fs.openSync(path.join(dir, "mihomo.log"), "a"),
+          fs.openSync(path.join(dir, "mihomo.log"), "a"),
+        ],
+      },
+    );
+    coreProcess.once("error", () => {
+      coreProcess = null;
+    });
+    coreProcess.once("exit", () => {
+      coreProcess = null;
+      if (state.proxy.enabled) {
+        state.proxy = { ...state.proxy, enabled: false, status: "内核已停止" };
+        partition?.setProxy({ mode: "system" }).catch(() => {});
+        notify("mihomo 进程已退出，已恢复系统网络设置。");
+        emitSnapshot();
+      }
+    });
+    await waitCore();
+    await partition.setProxy({
+      proxyRules:
+        "http=127.0.0.1:17890;https=127.0.0.1:17890;socks5=127.0.0.1:17890",
+      proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
+    });
+    await fetch(`http://127.0.0.1:${coreController}/proxies/Mica`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${coreSecret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: nodeName }),
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => {});
+    state.proxy = {
+      enabled: true,
+      status: "浏览器专属代理已连接",
+      coreAvailable: true,
+      profileId: profile.id,
+      node: nodeName,
+    };
+    profile.selected = state.proxy.node;
+    state.tabs
+      .filter((t) => t.view && validTabUrl(t.url))
+      .forEach((t) => {
+        t.loading = true;
+        t.view.webContents.reloadIgnoringCache();
+      });
+    emitSnapshot();
+  } catch (error) {
+    await stopCore();
+    throw error;
+  }
+}
+function randomPort(min, max) {
+  const used = new Set(
+    [...Array(30)].map(() => Math.floor(Math.random() * (max - min)) + min),
+  );
+  const available = [...used];
+  return available[Math.floor(Math.random() * available.length)];
+}
+async function stopCore() {
+  const proc = coreProcess;
+  if (!proc) {
+    if (coreCfgFile) await fsp.rm(coreCfgFile, { force: true }).catch(() => {});
+    return;
+  }
+  coreProcess = null;
+  await partition?.setProxy({ mode: "system" }).catch(() => {});
+  const tab = activeTab();
+  if (tab) tab.loading = true;
+  try {
+    proc.kill();
+  } catch {}
+  await new Promise((resolve) => {
+    if (proc.exitCode != null) return resolve();
+    proc.once("exit", resolve);
+    setTimeout(resolve, 2500);
+  });
+  if (coreCfgFile) await fsp.rm(coreCfgFile, { force: true }).catch(() => {});
+  state.proxy = {
+    enabled: false,
+    status: "已断开，使用系统网络",
+    coreAvailable: fs.existsSync(coreExecutable()),
+  };
+  if (tab?.view) {
+    try {
+      tab.view.webContents.reloadIgnoringCache();
+    } catch {}
+  }
+  emitSnapshot();
+}
+async function sendController(method, route, body) {
+  if (!coreProcess) throw new Error("代理内核尚未启动");
+  const response = await fetch(`http://127.0.0.1:${coreController}${route}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${coreSecret}`,
+      "Content-Type": "application/json",
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!response.ok) throw new Error(`本地节点设置失败（${response.status}）`);
+  return response.status === 204 ? null : response.json().catch(() => null);
+}
+function profileById(id) {
+  const p = state.profiles.find((p) => p.id === id);
+  if (!p) throw new Error("订阅不存在");
+  return p;
+}
+function createDownloadManager() {
+  downloadManager = new DownloadManager({
+    directory: app.getPath("downloads"),
+    statePath: dataPath("downloads.json"),
+    connections: () => state.settings.connections,
+    fetcher: (url, options) =>
+      partition.fetch(url, { ...options, redirect: "follow" }),
+    emit: emitSnapshot,
+  });
+}
+async function addDownload(url, metadata = {}) {
+  url = httpUrl(url);
+  const headers = {};
+  if (validTabUrl(metadata.referrer)) headers.Referer = metadata.referrer;
+  if (typeof metadata.userAgent === "string" && metadata.userAgent.length < 512)
+    headers["User-Agent"] = metadata.userAgent;
+  const id = await downloadManager.add(url, { name: metadata.name, headers });
+  emitSnapshot();
+  return id;
+}
+function initializeState() {
+  const saved = loadJson(dataPath("browser.json"), {});
+  const settings = saved.settings || {};
+  state.settings = {
+    ...DEFAULT_SETTINGS,
+    ...settings,
+    theme: ["light", "dark", "system"].includes(settings.theme)
+      ? settings.theme
+      : DEFAULT_SETTINGS.theme,
+    connections: [2, 4, 8, 16].includes(settings.connections)
+      ? settings.connections
+      : 8,
+    searchEngine:
+      settings.searchEngine === "duckduckgo" ? "duckduckgo" : "bing",
+    restoreSession: settings.restoreSession !== false,
+  };
+  state.bookmarks = Array.isArray(saved.bookmarks)
+    ? saved.bookmarks
+        .filter(
+          (x) =>
+            x &&
+            validTabUrl(x.url) &&
+            typeof x.title === "string" &&
+            Number.isFinite(x.time),
+        )
+        .slice(0, 2000)
+    : [];
+  state.history = dedupeHistory(loadJson(dataPath("history.json"), [])).slice(
+    0,
+    5000,
+  );
+  loadProfiles();
+  createDownloadManager();
+}
+async function initializeTabs() {
+  const old = state.tabs;
+  const saved = state.settings.restoreSession
+    ? loadJson(dataPath("session.json"), [], (v) => (Array.isArray(v) ? v : []))
+    : [];
+  if (Array.isArray(saved) && saved.length) {
+    for (const item of saved.slice(0, 20)) {
+      if (item && validTabUrl(item.url)) {
+        const tab = {
+          id: crypto.randomUUID(),
+          title: String(item.title || hostLabel(item.url)).slice(0, 160),
+          url: item.url,
+          loading: false,
+          visible: false,
+          view: null,
+        };
+        state.tabs.push(tab);
+        attachView(tab);
+      }
+    }
+  }
+  if (!state.tabs.length) {
+    await newTab();
+    return;
+  }
+  state.activeId = state.tabs[0].id;
+  state.tabs.forEach((t) => (t.visible = t.id === state.activeId));
+  positionViews();
+  await navigateTab(state.tabs[0], state.tabs[0].url);
+}
+function createWindow() {
+  const appearance =
+    state.settings.theme === "dark"
+      ? "dark"
+      : state.settings.theme === "light"
+        ? "light"
+        : nativeTheme.shouldUseDarkColors
+          ? "dark"
+          : "light";
+  mainWindow = new BrowserWindow({
+    width: 1430,
+    height: 960,
+    minWidth: 760,
+    minHeight: 560,
+    show: false,
+    backgroundColor: appearance === "dark" ? "#202630" : "#e8ecf2",
+    title: "Mica · 让浏览，轻一点",
+    titleBarStyle: "hidden",
+    frame: false,
+    backgroundMaterial: process.platform === "win32" ? "mica" : undefined,
+    vibrancy: process.platform === "darwin" ? "sidebar" : undefined,
+    visualEffectState: "active",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      if (validExternal(url)) newTab(url);
+    } catch {}
+    return { action: "deny" };
+  });
+  mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  mainWindow.webContents.on("will-redirect", (event) => event.preventDefault());
+  mainWindow.webContents.on("will-attach-webview", (event) =>
+    event.preventDefault(),
+  );
+  mainWindow.webContents.session.setPermissionRequestHandler(
+    (_wc, _permission, callback) => callback(false),
+  );
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    if ((input.control || input.meta) && input.key === "j") {
+      event.preventDefault();
+      send({ type: "ui", command: "downloads" });
+    }
+    if ((input.control || input.meta) && input.key === "d") {
+      event.preventDefault();
+      void addBookmark();
+    }
+  });
+  mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.on("resize", positionViews);
+  mainWindow.on("close", () => {
+    saveSessionState();
+    clearTimeout(historyWriteTimer);
+    atomicJson(dataPath("history.json"), state.history);
+  });
+  mainWindow.on("closed", () => {
+    for (const tab of state.tabs) {
+      try {
+        tab.view?.webContents.close({ waitForBeforeUnload: false });
+      } catch {}
+    }
+    state.tabs = [];
+    windowViews.clear();
+    mainWindow = null;
+  });
+  if (isDev) {
+    mainWindow
+      .loadURL(`http://127.0.0.1:${PORT}`)
+      .catch((error) =>
+        console.error("Dev server is not running:", error.message),
+      );
+  } else
+    mainWindow
+      .loadFile(path.join(app.getAppPath(), "dist/index.html"))
+      .catch((error) =>
+        console.error("Failed to load the Mica UI:", error.message),
+      );
+}
+async function addBookmark(payload = {}) {
+  const tab = activeTab();
+  const url = payload.url || tab?.url;
+  if (!validTabUrl(url)) throw new Error("当前页面不支持收藏");
+  const index = state.bookmarks.findIndex((x) => x.url === url);
+  if (index >= 0) {
+    state.bookmarks.splice(index, 1);
+    saveBrowserState();
+    emitSnapshot();
+    return false;
+  }
+  if (state.bookmarks.length >= 2000)
+    throw new Error("收藏已满，请先清理一些项目");
+  state.bookmarks.unshift({
+    title: tab?.url === url ? tab.title : hostLabel(url),
+    url,
+    time: Date.now(),
+  });
+  saveBrowserState();
+  emitSnapshot();
+  return true;
+}
+async function downloadFromPage() {
+  const tab = activeTab();
+  if (!tab?.view) throw new Error("请先打开网页");
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: "保存下载文件",
+    defaultPath: app.getPath("downloads"),
+  });
+  if (result.canceled || !result.filePath) return null;
+  return result.filePath;
+}
+async function getUpdate() {
+  const current = app.getVersion();
+  const response = await net.fetch(
+    "https://api.github.com/repos/smcloudcat/mica/releases/latest",
+    {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": `Mica/${current}`,
+      },
+      signal: AbortSignal.timeout(15000),
+    },
+  );
+  if (response.status === 404)
+    return {
+      available: false,
+      notes: "目前还没有公开的正式版本。请到 GitHub 仓库查看项目进展。",
+    };
+  if (!response.ok)
+    throw new Error(`GitHub 请求失败（HTTP ${response.status}），请稍后再试。`);
+  const data = await response.json();
+  if (
+    typeof data.tag_name !== "string" ||
+    !/^(?:v)?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(data.tag_name)
+  )
+    throw new Error("GitHub Release 的版本号格式无效");
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const suffix =
+    process.platform === "win32"
+      ? /-Windows-x64-Setup\.exe$/i
+      : /-Android-arm64\.apk$/i;
+  const asset = assets.find(
+    (a) =>
+      suffix.test(a.name) &&
+      validExternal(a.browser_download_url, { httpsOnly: true }),
+  );
+  return {
+    available: compareVersions(data.tag_name, current) > 0,
+    version: data.tag_name,
+    url: validExternal(data.html_url, { httpsOnly: true })
+      ? data.html_url
+      : null,
+    asset: asset
+      ? { name: asset.name, size: asset.size, url: asset.browser_download_url }
+      : null,
+    notes: String(data.body || "").slice(0, 8000),
+  };
+}
+async function dispatch(action, payload = {}) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload))
+    payload = {};
+  switch (action) {
+    case "snapshot":
+      return snapshot();
+    case "viewport": {
+      const tab = activeTab();
+      if (!tab || !tab.view) return null;
+      const x = clamp(payload.x, 0, 10000),
+        y = clamp(payload.y, 0, 10000),
+        width = clamp(payload.width, 0, 10000),
+        height = clamp(payload.height, 0, 10000);
+      if (payload.visible === true && width > 0 && height > 0) {
+        tab.bounds = { x, y, width, height };
+        tab.visible = true;
+      } else tab.visible = false;
+      positionViews();
+      return null;
+    }
+    case "newTab":
+      return newTab();
+    case "switchTab":
+      return switchTab(String(payload.id || ""));
+    case "closeTab":
+      return closeTab(String(payload.id || ""));
+    case "navigate":
+      return navigateTab(activeTab(), String(payload.input || ""));
+    case "back":
+    case "forward":
+    case "reload":
+      return navigation(action);
+    case "bookmark":
+      return addBookmark(payload);
+    case "removeBookmark": {
+      const before = state.bookmarks.length;
+      state.bookmarks = state.bookmarks.filter(
+        (b) => b.url !== String(payload.url || activeTab()?.url),
+      );
+      saveBrowserState();
+      emitSnapshot();
+      return before !== state.bookmarks.length;
+    }
+    case "clearHistory":
+      clearTimeout(historyWriteTimer);
+      state.history = [];
+      await fsp.rm(dataPath("history.json"), { force: true });
+      emitSnapshot();
+      return null;
+    case "settings": {
+      const next = { ...state.settings };
+      if (["light", "dark", "system"].includes(payload.theme))
+        next.theme = payload.theme;
+      if ([2, 4, 8, 16].includes(Number(payload.connections)))
+        next.connections = Number(payload.connections);
+      if (["bing", "duckduckgo"].includes(payload.searchEngine))
+        next.searchEngine = payload.searchEngine;
+      if (typeof payload.restoreSession === "boolean")
+        next.restoreSession = payload.restoreSession;
+      state.settings = next;
+      saveBrowserState();
+      if (mainWindow) {
+        mainWindow.setBackgroundColor(
+          next.theme === "dark" ? "#202630" : "#e8ecf2",
+        );
+        if (state.proxy.enabled)
+          partition
+            .setProxy({
+              proxyRules:
+                "http=127.0.0.1:17890;https=127.0.0.1:17890;socks5=127.0.0.1:17890",
+              proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
+            })
+            .catch(() => {});
+      }
+      emitSnapshot();
+      return null;
+    }
+    case "download": {
+      const url = String(payload.url || "");
+      if (payload.headers) throw new Error("不接受网页自行注入的下载请求头");
+      return addDownload(url);
+    }
+    case "downloadAction":
+      return downloadManager.action(
+        String(payload.id || ""),
+        String(payload.command || ""),
+      );
+    case "openDownload": {
+      const item = downloadManager.items.find(
+        (x) => x.id === String(payload.id),
+      );
+      if (!item || item.status !== "completed" || !fs.existsSync(item.path))
+        throw new Error("下载文件不存在");
+      const error = await shell.openPath(item.path);
+      if (error) throw new Error("无法打开下载文件");
+      return null;
+    }
+    case "openFolder":
+      await shell.openPath(app.getPath("downloads"));
+      return null;
+    case "importProfile": {
+      if (state.profiles.length >= 80)
+        throw new Error("订阅数量已达上限（80 个）");
+      const name = String(payload.name || "我的订阅")
+        .trim()
+        .slice(0, 60);
+      if (!name) throw new Error("订阅名称不能为空");
+      let body;
+      if (String(payload.url || "").trim()) {
+        const result = await safeFetchExternal(payload.url, {
+          maxBytes: 2 * 1024 * 1024,
+          headers: {
+            "User-Agent": "clash-verge/v2",
+            Accept:
+              "application/yaml, application/x-yaml, text/yaml, text/plain, */*",
+          },
+        });
+        body = result.body.toString("utf8");
+        if (/^[A-Za-z0-9+/_=-]{200,}$/.test(body.trim()))
+          throw new Error("该订阅返回 Base64 格式；暂时只支持原始 Clash YAML");
+      } else body = String(payload.yaml || "");
+      const nodes = parseProfile(body);
+      if (nodes.length > 3000) throw new Error("节点数量超出上限");
+      const profile = {
+        id: crypto.randomUUID(),
+        name,
+        url: payload.url ? httpUrl(payload.url, true) : "",
+        updated: Date.now(),
+        nodes,
+        selected: nodes[0].name,
+      };
+      state.profiles.push(profile);
+      await saveProfiles();
+      emitSnapshot();
+      return { id: profile.id, count: nodes.length };
+    }
+    case "removeProfile": {
+      const p = profileById(String(payload.id));
+      if (state.proxy.profileId === p.id) await stopCore();
+      state.profiles = state.profiles.filter((x) => x.id !== p.id);
+      await fsp.rm(dataPath("profiles", `${p.id}.json`), { force: true });
+      emitSnapshot();
+      return null;
+    }
+    case "connectProxy": {
+      const p = profileById(String(payload.id));
+      await startCore(p, p.selected);
+      return null;
+    }
+    case "disconnectProxy":
+      return stopCore();
+    case "selectNode": {
+      const name = String(payload.node || "");
+      if (
+        !state.proxy.enabled ||
+        !state.profiles
+          .find((p) => p.id === state.proxy.profileId)
+          ?.nodes.some((n) => n.name === name)
+      )
+        throw new Error("代理节点无效");
+      const p = profileById(state.proxy.profileId);
+      await startCore(p, name);
+      p.selected = name;
+      await saveProfiles();
+      emitSnapshot();
+      return null;
+    }
+    case "checkUpdate":
+      return getUpdate();
+    case "openRelease": {
+      const url = String(payload.url || "");
+      if (
+        !validExternal(url, { httpsOnly: true }) ||
+        !url.startsWith("https://github.com/smcloudcat/mica/releases/")
+      )
+        throw new Error("只允许打开 Mica 官方 GitHub 发布页");
+      await shell.openExternal(url);
+      return null;
+    }
+    case "openExternal": {
+      const url = httpUrl(String(payload.url || ""), true);
+      if (!(
+        url === "https://github.com/smcloudcat/mica" ||
+        url.startsWith("https://github.com/smcloudcat/mica/")
+      ))
+        throw new Error("只能打开 Mica 官方 GitHub 页面");
+      await shell.openExternal(url);
+      return null;
+    }
+    case "window":
+      if (!mainWindow) throw new Error("窗口不存在");
+      if (payload.command === "minimize") mainWindow.minimize();
+      else if (payload.command === "maximize")
+        mainWindow.isMaximized()
+          ? mainWindow.unmaximize()
+          : mainWindow.maximize();
+      else if (payload.command === "close") mainWindow.close();
+      else throw new Error("窗口操作无效");
+      return null;
+    default:
+      throw new Error("不支持的操作");
+  }
+}
+async function smokeTest() {
+  await new Promise((resolve, reject) => {
+    if (!mainWindow.webContents.isLoading()) return resolve();
+    mainWindow.webContents.once("did-finish-load", resolve);
+    mainWindow.webContents.once("did-fail-load", (_event, code, message) =>
+      reject(new Error(`${code} ${message}`)),
+    );
+  });
+  const page = mainWindow.webContents.getURL();
+  if (process.argv.includes("--smoke-test"))
+    await mainWindow.webContents.executeJavaScript(
+      "new Promise(resolve=>{let n=0;const t=setInterval(()=>{if(document.querySelector('.app')||++n>200){clearInterval(t);resolve(true)}},50)})",
+    );
+  if (!page.includes("index.html") && !isDev)
+    throw new Error("桌面资源未正确加载");
+  if (!activeTab()) throw new Error("新建标签页失败");
+  if (!state.proxy.coreAvailable) throw new Error("未找到已打包的 mihomo 核心");
+  const tab = activeTab();
+  await navigateTab(tab, "https://example.com");
+  if (tab.error) throw new Error(tab.error);
+  if (!tab.view.webContents.getTitle().includes("Example"))
+    throw new Error("真实 HTTPS 网页未能加载");
+  console.log(
+    `MICA_SMOKE_NAVIGATION_OK page=${page} title=${tab.view.webContents.getTitle()} core=${state.proxy.coreAvailable}`,
+  );
+  console.log(
+    `MICA_SMOKE_BRIDGE_ISOLATION=${await tab.view.webContents.executeJavaScript("typeof window.mica")}`,
+  );
+  const testProfile = {
+    id: crypto.randomUUID(),
+    name: "Smoke-only dummy",
+    nodes: parseProfile(
+      "proxies:\n  - name: Smoke dummy\n    type: trojan\n    server: example.com\n    port: 443\n    password: smoke-test-only\n",
+    ),
+  };
+  await startCore(testProfile);
+  if (!state.proxy.enabled) throw new Error("mihomo startup failed");
+  console.log(
+    "MICA_SMOKE_MIHOMO_OK dummy node; outbound connectivity not asserted",
+  );
+  await stopCore();
+  const update=await getUpdate();console.log(`MICA_SMOKE_GITHUB_UPDATE_OK available=${update.available}`);
+  await navigateTab(tab, "mica://newtab");
+  if (tab.visible) throw new Error("Home did not hide native view");
+  await newTab();
+  saveSessionState();
+  console.log(
+    `MICA_SMOKE_OK platform=${process.platform} electron=${process.versions.electron} chromium=${process.versions.chrome} version=${app.getVersion()} title=${tab.title} core=${state.proxy.coreAvailable}`,
+  );
+  app.quit();
+}
+app.whenReady().then(async () => {
+  try {
+    if (process.platform === "win32") app.setAppUserModelId("cn.czzu.mica");
+    Menu.setApplicationMenu(createMicaMenu());
+    initializeState();
+    await initializePartition();
+    createWindow();
+    await initializeTabs();
+    state.proxy.coreAvailable = fs.existsSync(coreExecutable());
+    emitSnapshot();
+    if (powerSaveBlocker) {
+      try {
+        const id = powerSaveBlocker.start("prevent-app-suspension");
+        app.once("will-quit", () => powerSaveBlocker.stop(id));
+      } catch {}
+    }
+    if (process.argv.includes("--smoke-test")) await smokeTest();
+  } catch (error) {
+    console.error("Mica startup failed:", error);
+    if (process.argv.includes("--smoke-test")) {
+      app.exit(1);
+      return;
+    }
+    if (mainWindow)
+      dialog.showErrorBox("Mica 无法启动", String(error.message || error));
+    else throw error;
+  }
+});
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+app.on("activate", () => {
+  if (!mainWindow) createWindow();
+});
+app.on("before-quit", (event) => {
+  if (downloadManager && !app._micaQuitting) {
+    event.preventDefault();
+    app._micaQuitting = true;
+    void Promise.allSettled([
+      downloadManager.shutdown(),
+      saveProfiles(),
+    ]).finally(async () => {
+      if (coreProcess) await stopCore();
+      app.quit();
+    });
+  }
+});
+ipcMain.handle("mica:invoke", async (event, action, payload) => {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    event.sender !== mainWindow.webContents ||
+    event.senderFrame !== mainWindow.webContents.mainFrame
+  )
+    throw new Error("请求来源无效");
+  if (typeof action !== "string" || action.length > 40)
+    throw new Error("请求格式无效");
+  const clean =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload
+      : {};
+  try {
+    return await dispatch(action, clean);
+  } catch (error) {
+    const message = String(error?.message || "操作失败").slice(0, 300);
+    notify(message);
+    throw new Error(message);
+  }
+});

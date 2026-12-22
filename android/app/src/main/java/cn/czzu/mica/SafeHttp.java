@@ -1,0 +1,128 @@
+package cn.czzu.mica;
+
+import android.net.Uri;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.Proxy;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import okhttp3.Dns;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
+/** Network boundaries shared by imports, release metadata and file downloads. */
+final class SafeHttp {
+    static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
+    static final int PROFILE_LIMIT = 2 * 1024 * 1024;
+    static final Dns PUBLIC_DNS = hostname -> {
+        requirePublicHostname(hostname);
+        List<InetAddress> addresses = Arrays.asList(InetAddress.getAllByName(hostname));
+        if (addresses.isEmpty()) throw new UnknownHostException("服务器没有公开地址");
+        for (InetAddress address : addresses) if (!isPublic(address)) throw new UnknownHostException("不允许访问本地、私有或保留网络");
+        return addresses;
+    };
+    static final OkHttpClient MANAGEMENT = new OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY).dns(PUBLIC_DNS).followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false).connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build();
+
+    static HttpUrl url(String raw, boolean httpsOnly) {
+        if (raw == null || raw.length() > 8192 || raw.matches("(?s).*\\p{Cntrl}.*")) throw new IllegalArgumentException("链接为空、过长或包含控制字符");
+        HttpUrl value = HttpUrl.parse(raw.trim());
+        if (value == null || !(httpsOnly ? value.isHttps() : value.scheme().equals("http") || value.isHttps())
+            || !value.username().isEmpty() || !value.password().isEmpty() || value.host().isEmpty())
+            throw new IllegalArgumentException(httpsOnly ? "请使用不带用户名或密码的 HTTPS 地址" : "只允许 HTTP／HTTPS，不支持脚本或本地文件地址");
+        return value;
+    }
+    static boolean webUrl(String value) { try { url(value, false); return true; } catch (Exception e) { return false; } }
+    static String normalize(String input, String engine) {
+        String value = input == null ? "" : input.trim();
+        if (value.isEmpty() || value.length() > 8192) throw new IllegalArgumentException("请输入网址或搜索内容");
+        if (value.equals("mica://newtab")) return value;
+        if (!value.matches("(?is)^[a-z][a-z0-9+.-]*:.*")) {
+            if (value.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$")) value = "https://" + value;
+            else value = ("duckduckgo".equals(engine) ? "https://duckduckgo.com/?q=" : "https://www.bing.com/search?q=") + Uri.encode(value);
+        }
+        return url(value, false).toString();
+    }
+    static void requirePublicHostname(String hostname) throws UnknownHostException {
+        String host = hostname.toLowerCase(Locale.ROOT);
+        if (host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")
+            || host.endsWith(".home") || host.endsWith(".lan") || (!host.contains(".") && !host.contains(":")))
+            throw new UnknownHostException("不接受本地订阅或节点地址");
+    }
+    static void publicHost(HttpUrl value) throws IOException { PUBLIC_DNS.lookup(value.host()); }
+    static boolean isPublic(InetAddress address) {
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
+        byte[] b = address.getAddress();
+        if (address instanceof Inet4Address) {
+            int a = b[0] & 255, c = b[1] & 255, d = b[2] & 255;
+            return !(a == 0 || a == 10 || a == 127 || a >= 224 || a == 169 && c == 254 || a == 172 && c >= 16 && c <= 31
+                || a == 192 && (c == 168 || c == 0 || c == 2) || a == 100 && c >= 64 && c <= 127
+                || a == 198 && (c == 18 || c == 19 || c == 51 && d == 100) || a == 203 && c == 0 && d == 113);
+        }
+        // Only native globally routable IPv6, excluding documentation and transition ranges.
+        return address instanceof Inet6Address && (b[0] & 0xe0) == 0x20
+            && !(b[0] == 0x20 && b[1] == 0x01 && (b[2] == 0x0d && (b[3] & 255) == 0xb8 || b[2] == 0 && b[3] == 0))
+            && !(b[0] == 0x20 && b[1] == 0x02);
+    }
+    static byte[] limited(InputStream stream, int limit) throws IOException {
+        if (stream == null) throw new IOException("服务器没有返回内容");
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(limit, 65536));
+        byte[] buffer = new byte[16384]; int count;
+        while ((count = stream.read(buffer)) != -1) { if (out.size() + count > limit) throw new IOException("响应超过允许大小"); out.write(buffer, 0, count); }
+        return out.toByteArray();
+    }
+    static byte[] fetchPublic(String raw, int limit, String accept) throws IOException {
+        HttpUrl current = url(raw, true);
+        for (int hop = 0; hop <= 5; hop++) {
+            // The same policy is enforced again by the socket resolver, not just a pre-flight DNS check.
+            publicHost(current);
+            Request request = new Request.Builder().url(current).header("Accept", accept).header("User-Agent", "Mica/0.1.0 Android").header("Accept-Encoding", "identity").build();
+            try (Response response = MANAGEMENT.newCall(request).execute()) {
+                if (redirect(response.code())) {
+                    HttpUrl next = response.header("Location") == null ? null : current.resolve(response.header("Location"));
+                    if (next == null) throw new IOException("重定向缺少有效目标");
+                    current = url(next.toString(), true); continue;
+                }
+                if (!response.isSuccessful()) throw new IOException("服务器请求失败（HTTP " + response.code() + "）");
+                if (response.body() == null || response.body().contentLength() > limit) throw new IOException("响应为空或超过大小限制");
+                return limited(response.body().byteStream(), limit);
+            }
+        }
+        throw new IOException("重定向次数过多");
+    }
+    static boolean redirect(int code) { return code == 301 || code == 302 || code == 303 || code == 307 || code == 308; }
+    static String text(byte[] bytes) { return new String(bytes, StandardCharsets.UTF_8); }
+    static String filename(String raw) {
+        String name = raw == null ? "download" : raw.replace('\\', '/');
+        name = name.substring(name.lastIndexOf('/') + 1).replaceAll("[<>:\"/\\\\|?*\\p{Cntrl}]", "_").replaceAll("[. ]+$", "");
+        if (name.isBlank() || name.equals(".") || name.equals("..")) name = "download";
+        if (name.length() > 140) name = name.substring(0, 140);
+        return name;
+    }
+    static String error(Throwable error) {
+        Throwable cause = error;
+        while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+        if (cause instanceof org.yaml.snakeyaml.error.YAMLException) return "Clash YAML 解析失败：拒绝重复键、类型标签、过深结构及不安全语法";
+        if (cause instanceof UnknownHostException) return "无法解析公开服务器地址，或目标属于本地／保留网络";
+        if (cause instanceof javax.net.ssl.SSLException) return "TLS 证书校验失败，已停止连接";
+        if (cause instanceof java.net.SocketTimeoutException || cause instanceof java.io.InterruptedIOException) return "网络连接超时或操作已取消，请重试";
+        String message = error.getMessage();
+        if (message == null || message.contains("http://") || message.contains("https://")) return "请求未完成，请检查网络后重试";
+        return message.substring(0, Math.min(message.length(), 220));
+    }
+    private SafeHttp() {}
+}

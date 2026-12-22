@@ -1,0 +1,108 @@
+name: Mica release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Fetch verified runtime and corresponding source
+        run: npm run cores -- --platform windows
+      - name: Build install wizard without publishing
+        run: npm run dist:win
+      - name: Produce checksums
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem release -Filter '*-Windows-x64-Setup.exe' | Select-Object -First 1
+          if (-not $installer -or $installer.Length -lt 30000000) { throw 'Installer missing or invalid' }
+          Copy-Item LICENSE release/LICENSE-Mica.txt
+          Copy-Item resources/licenses/mihomo-LICENSE.txt release/LICENSE-mihomo.txt
+          Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256 | ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), $installer.Name } | Set-Content -Encoding ascii "release/$($installer.Name).sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mica-windows-x64
+          path: |
+            release/*-Windows-x64-Setup.exe
+            release/*.blockmap
+            release/*.sha256
+            release/*-SOURCE.tar.gz
+            release/LICENSE-*.txt
+          if-no-files-found: error
+
+  android:
+    name: Android arm64 development preview
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build shared UI and fetch verified core
+        run: npm ci && npm run build && npm run cores -- --platform android && npm run android:sync
+      - name: Build and test installable development APK
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug --no-daemon
+      - name: Stage APK and checksum
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/Mica-0.1.0-dev-Android-arm64.apk
+          cp LICENSE release/LICENSE-Mica.txt
+          cp resources/licenses/mihomo-LICENSE.txt release/LICENSE-mihomo.txt
+          cd release
+          sha256sum Mica-*-Android-arm64.apk > SHA256SUMS-android.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mica-android-arm64-dev
+          path: |
+            release/*-Android-arm64.apk
+            release/SHA256SUMS-android.txt
+            release/*-SOURCE.tar.gz
+            release/*.sha256
+            release/LICENSE-*.txt
+          if-no-files-found: error
+
+  publish:
+    name: Create draft preview release
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: release/*
+          generate_release_notes: true
+          body: |
+            Mica early development preview. Windows includes an unsigned NSIS installation wizard. Android is a debuggable, debug-key-signed arm64 APK with the distinct cn.czzu.mica.dev application ID, not a production release. Each CI runner creates a temporary debug signing key, so consecutive CI APKs may not update over earlier CI builds; use a persistent private release key before public distribution. No signing keys are committed to this repository.
+
+            Windows SmartScreen may warn about the unsigned installer. Only use assets from this official repository and verify SHA-256 checksums. Updates are checked through GitHub Releases, then explicitly opened for user-controlled installation, never silently executed.
+
+            Included mihomo v1.19.35 is unmodified. Its exact upstream source archive and GPL license are attached. See the source and notices for the complete copyright and dependency-license obligations. This application has not received an independent security audit and does not promise anonymity, WebRTC protection, or VPN/TUN functionality.

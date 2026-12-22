@@ -1,0 +1,1604 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleHelp,
+  Clock3,
+  Cloud,
+  Copy,
+  Download as DownloadIcon,
+  Ellipsis,
+  ExternalLink,
+  FolderOpen,
+  Globe2,
+  History,
+  Home,
+  LayoutGrid,
+  Link2,
+  LoaderCircle,
+  LockKeyhole,
+  Maximize2,
+  Menu,
+  Minus,
+  Moon,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  Shield,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Sun,
+  Trash2,
+  Wifi,
+  X,
+  Zap,
+} from "lucide-react";
+import { bridge, isPreview } from "./bridge";
+import type { Snapshot } from "./types";
+
+type Panel =
+  "downloads" | "proxy" | "bookmarks" | "history" | "settings" | null;
+const initial: Snapshot = {
+  platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
+  version: "0.1.0",
+  tabs: [],
+  activeId: "",
+  bookmarks: [],
+  history: [],
+  downloads: [],
+  profiles: [],
+  proxy: { enabled: false, status: "未连接", coreAvailable: false },
+  settings: {
+    theme: "light",
+    connections: 8,
+    searchEngine: "bing",
+    restoreSession: true,
+  },
+};
+const quickLinks = [
+  {
+    name: "GitHub",
+    url: "https://github.com",
+    letter: "G",
+    color: "#282c35",
+    sub: "灵感与代码",
+  },
+  {
+    name: "哔哩哔哩",
+    url: "https://www.bilibili.com",
+    letter: "哔",
+    color: "#eb86a5",
+    sub: "发现好内容",
+  },
+  {
+    name: "知乎",
+    url: "https://www.zhihu.com",
+    letter: "知",
+    color: "#6c9be8",
+    sub: "每一个好问题",
+  },
+  {
+    name: "少数派",
+    url: "https://sspai.com",
+    letter: "π",
+    color: "#cb7774",
+    sub: "让效率有温度",
+  },
+];
+const bytes = (n: number) =>
+  n < 1024
+    ? `${n} B`
+    : n < 1048576
+      ? `${(n / 1024).toFixed(1)} KB`
+      : n < 1073741824
+        ? `${(n / 1048576).toFixed(1)} MB`
+        : `${(n / 1073741824).toFixed(2)} GB`;
+const date = (time: number) =>
+  new Date(time).toLocaleString("zh-CN", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+function MicaMark({ small = false }: { small?: boolean }) {
+  return (
+    <span className={`mica-mark ${small ? "small" : ""}`}>
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+function IconButton({
+  children,
+  label,
+  onClick,
+  className = "",
+  disabled = false,
+}: {
+  children: ReactNode;
+  label: string;
+  onClick?: () => void;
+  className?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      className={`icon-btn ${className}`}
+      onClick={onClick}
+      disabled={disabled}
+    >
+      {children}
+    </button>
+  );
+}
+function Empty({
+  icon,
+  title,
+  description,
+}: {
+  icon: ReactNode;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="empty">
+      <span>{icon}</span>
+      <h3>{title}</h3>
+      <p>{description}</p>
+    </div>
+  );
+}
+function Landscape() {
+  return (
+    <svg
+      className="landscape"
+      viewBox="0 0 1100 500"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient
+          id="sky"
+          x1="550"
+          y1="0"
+          x2="550"
+          y2="500"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#e5e8f4" />
+          <stop offset=".55" stopColor="#f3e9e6" />
+          <stop offset="1" stopColor="#f4f3ee" />
+        </linearGradient>
+        <linearGradient
+          id="mt1"
+          x1="500"
+          y1="150"
+          x2="550"
+          y2="500"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#a7b4cc" />
+          <stop offset="1" stopColor="#e1e5ee" />
+        </linearGradient>
+        <linearGradient
+          id="mt2"
+          x1="500"
+          y1="270"
+          x2="550"
+          y2="500"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#778eaa" />
+          <stop offset="1" stopColor="#d9dfe7" />
+        </linearGradient>
+        <linearGradient
+          id="fade"
+          x1="550"
+          y1="320"
+          x2="550"
+          y2="500"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#f3f4f7" stopOpacity="0" />
+          <stop offset="1" stopColor="#f3f4f7" />
+        </linearGradient>
+        <radialGradient id="sun">
+          <stop stopColor="#fffaf0" />
+          <stop offset="1" stopColor="#fffaf0" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <rect width="1100" height="500" fill="url(#sky)" />
+      <circle cx="764" cy="130" r="106" fill="url(#sun)" />
+      <circle cx="764" cy="130" r="24" fill="#fff8eb" opacity=".9" />
+      <path
+        d="M0 351 72 300 132 319 205 249 271 282 374 172 438 220 476 198 556 282 637 240 725 291 808 202 895 273 969 234 1100 318V500H0Z"
+        fill="url(#mt1)"
+      />
+      <path
+        d="m238 370 139-118 30 33 40-21 95 92 71-58 59 28 130-108 48 41 51-10 199 140V500H0V390l103-69 85 58Z"
+        fill="url(#mt2)"
+        opacity=".77"
+      />
+      <path
+        d="M0 403c158-72 207 57 365 4s158-89 316-32 226-56 419 8v117H0Z"
+        fill="#a1b1bd"
+        opacity=".5"
+      />
+      <path
+        d="M0 462c200-100 335 50 527-15s315-22 573-30v83H0Z"
+        fill="#bfc9ca"
+        opacity=".65"
+      />
+      <rect y="320" width="1100" height="180" fill="url(#fade)" />
+    </svg>
+  );
+}
+
+export default function App() {
+  const [state, setState] = useState<Snapshot>(initial);
+  const [panel, setPanel] = useState<Panel>(null);
+  const [drawer, setDrawer] = useState(false);
+  const [toast, setToast] = useState("");
+  const [address, setAddress] = useState("");
+  const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState("");
+  const [profileName, setProfileName] = useState("我的订阅");
+  const [profileUrl, setProfileUrl] = useState("");
+  const [profileYaml, setProfileYaml] = useState("");
+  const [downloadUrl, setDownloadUrl] = useState("");
+  const [update, setUpdate] = useState<{
+    available: boolean;
+    version?: string;
+    url?: string;
+    notes?: string;
+  } | null>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const addressRef = useRef<HTMLInputElement>(null);
+  const active = state.tabs.find((t) => t.id === state.activeId);
+  const home = !active || active.url === "mica://newtab";
+  const activeDownloads = state.downloads.filter(
+    (d) => d.status === "downloading",
+  ).length;
+  const notify = useCallback((message: string) => setToast(message), []);
+  const invoke = useCallback(
+    async (action: string, payload: Record<string, unknown> = {}) => {
+      try {
+        return await bridge.invoke(action, payload);
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "操作未完成，请重试");
+        return undefined;
+      }
+    },
+    [notify],
+  );
+  useEffect(() => {
+    let alive = true;
+    bridge
+      .invoke("snapshot")
+      .then((data) => {
+        if (alive && data && typeof data === "object" && "tabs" in data)
+          setState(data as Snapshot);
+      })
+      .catch((error) => notify(String(error)));
+    const unsubscribe = bridge.onEvent((event) => {
+      if (!alive) return;
+      if (event.type === "snapshot") setState(event.data);
+      else if (event.type === "ui") {
+        if (event.command === "focusAddress") {
+          addressRef.current?.focus();
+          addressRef.current?.select();
+        } else if (event.command === "downloads") {
+          setPanel("downloads");
+          setDrawer(false);
+        } else {
+          setPanel(null);
+          setDrawer(false);
+        }
+      } else notify(event.message);
+    });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [notify]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 4200);
+    return () => clearTimeout(t);
+  }, [toast]);
+  useEffect(() => {
+    setAddress(home ? "" : (active?.url ?? ""));
+  }, [active?.url, home]);
+  useEffect(() => {
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      document.documentElement.dataset.theme =
+        state.settings.theme === "system"
+          ? mq.matches
+            ? "dark"
+            : "light"
+          : state.settings.theme;
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [state.settings.theme]);
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node) return;
+    const send = () => {
+      const r = node.getBoundingClientRect();
+      void bridge
+        .invoke("viewport", {
+          x: Math.round(r.x),
+          y: Math.round(r.y),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          visible: !home && !panel && !drawer,
+          dpr: devicePixelRatio,
+        })
+        .catch(() => {});
+    };
+    const observer = new ResizeObserver(send);
+    observer.observe(node);
+    send();
+    window.addEventListener("resize", send);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", send);
+    };
+  }, [home, panel, drawer, state.activeId]);
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.key === "l") {
+        event.preventDefault();
+        addressRef.current?.focus();
+        addressRef.current?.select();
+      }
+      if (event.key === "t") {
+        event.preventDefault();
+        void invoke("newTab");
+        setPanel(null);
+      }
+      if (event.key === "w") {
+        event.preventDefault();
+        if (active) void invoke("closeTab", { id: active.id });
+      }
+      if (event.key === "j") {
+        event.preventDefault();
+        setPanel((p) => (p === "downloads" ? null : "downloads"));
+      }
+      if (event.key === "d") {
+        event.preventDefault();
+        if (!home) void invoke("bookmark");
+      }
+    };
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, [invoke, active, home]);
+  const navigate = (value: string) => {
+    if (!value.trim()) return;
+    setPanel(null);
+    setDrawer(false);
+    void invoke("navigate", { input: value });
+  };
+  const submitAddress = (event: FormEvent) => {
+    event.preventDefault();
+    addressRef.current?.blur();
+    navigate(address);
+  };
+  const openPanel = (next: Panel) => {
+    setPanel((p) => (p === next ? null : next));
+    setDrawer(false);
+  };
+  const run = async (key: string, fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(key);
+    try {
+      await fn();
+    } finally {
+      setBusy("");
+    }
+  };
+  const titles: Record<NonNullable<Panel>, string> = {
+    downloads: "下载中心",
+    proxy: "连接与订阅",
+    bookmarks: "我的收藏",
+    history: "浏览足迹",
+    settings: "偏好设置",
+  };
+  const bookmarked = state.bookmarks.some((b) => b.url === active?.url);
+  const hour = new Date().getHours();
+  const greeting =
+    hour < 6
+      ? "夜深了，慢慢探索。"
+      : hour < 12
+        ? "早上好，世界正好。"
+        : hour < 18
+          ? "午后好，留一点时间给好奇。"
+          : "晚上好，让思绪自由漫游。";
+
+  return (
+    <div className={`app platform-${state.platform}`}>
+      {drawer && (
+        <button
+          className="drawer-scrim"
+          aria-label="关闭侧栏"
+          onClick={() => setDrawer(false)}
+        />
+      )}
+      <aside className={`sidebar ${drawer ? "open" : ""}`}>
+        <div className="brand">
+          <MicaMark />
+          <span>
+            mica<span className="brand-dot">.</span>
+          </span>
+          <span className="alpha">PREVIEW</span>
+        </div>
+        <button
+          className="space-selector"
+          onClick={() => notify("当前工作空间：个人空间")}
+        >
+          <span className="avatar">M</span>
+          <span>
+            个人空间<small>你的日常，自成一方</small>
+          </span>
+          <ChevronDown size={14} />
+        </button>
+        <div className="section-label">
+          WORKSPACE <span>{state.tabs.length.toString().padStart(2, "0")}</span>
+        </div>
+        <div className="tab-list" role="tablist" aria-label="浏览器标签页">
+          {state.tabs.map((tab) => (
+            <div
+              className={`tab-row ${tab.id === state.activeId && !panel ? "active" : ""}`}
+              key={tab.id}
+            >
+              <button
+                role="tab"
+                aria-selected={tab.id === state.activeId}
+                onClick={() => {
+                  void invoke("switchTab", { id: tab.id });
+                  setPanel(null);
+                  setDrawer(false);
+                }}
+              >
+                <span className="tab-icon">
+                  {tab.loading ? (
+                    <LoaderCircle size={16} className="spin" />
+                  ) : tab.url === "mica://newtab" ? (
+                    <MicaMark small />
+                  ) : (
+                    <Globe2 size={16} />
+                  )}
+                </span>
+                <span>{tab.title || "正在加载…"}</span>
+              </button>
+              <button
+                className="tab-close"
+                aria-label={`关闭 ${tab.title}`}
+                onClick={() => void invoke("closeTab", { id: tab.id })}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+          <button
+            className="new-tab"
+            onClick={() => {
+              void invoke("newTab");
+              setPanel(null);
+              setDrawer(false);
+            }}
+          >
+            <Plus size={17} />
+            <span>新标签页</span>
+            <kbd>Ctrl T</kbd>
+          </button>
+        </div>
+        <div className="sidebar-divider" />
+        <div className="section-label">YOUR COLLECTIONS</div>
+        <button
+          className={`side-item ${panel === "bookmarks" ? "selected" : ""}`}
+          onClick={() => openPanel("bookmarks")}
+        >
+          <Star size={17} />
+          <span>我的收藏</span>
+          <span className="count">{state.bookmarks.length || ""}</span>
+        </button>
+        <button
+          className={`side-item ${panel === "history" ? "selected" : ""}`}
+          onClick={() => openPanel("history")}
+        >
+          <History size={17} />
+          <span>浏览足迹</span>
+        </button>
+        <div className="sidebar-spacer" />
+        <button
+          className={`connection-card ${state.proxy.enabled ? "connected" : ""}`}
+          onClick={() => openPanel("proxy")}
+        >
+          <span className="connection-icon">
+            <ShieldCheck size={19} />
+          </span>
+          <span>
+            <strong>
+              {state.proxy.enabled ? "代理已连接" : "由你掌控的连接"}
+            </strong>
+            <small>
+              <i className={state.proxy.enabled ? "online" : ""} />
+              {state.proxy.enabled
+                ? state.proxy.node || "浏览器专属代理"
+                : "Clash 订阅 · 随时连接"}
+            </small>
+          </span>
+          <ChevronRight size={15} />
+        </button>
+        <div className="sidebar-bottom">
+          <button
+            className={panel === "downloads" ? "selected" : ""}
+            onClick={() => openPanel("downloads")}
+          >
+            <ArrowDownToLine size={18} />
+            <span>下载</span>
+            {activeDownloads > 0 && <b>{activeDownloads}</b>}
+          </button>
+          <button
+            className={panel === "settings" ? "selected" : ""}
+            onClick={() => openPanel("settings")}
+          >
+            <Settings2 size={18} />
+            <span>设置</span>
+          </button>
+          <IconButton
+            label="切换明暗主题"
+            onClick={() =>
+              void invoke("settings", {
+                theme: state.settings.theme === "dark" ? "light" : "dark",
+              })
+            }
+          >
+            {state.settings.theme === "dark" ? (
+              <Sun size={17} />
+            ) : (
+              <Moon size={17} />
+            )}
+          </IconButton>
+        </div>
+        <div className="sidebar-footnote">
+          为好奇心，留一扇窗。<span>v{state.version}</span>
+        </div>
+      </aside>
+
+      <main className="main-shell">
+        <header className="toolbar">
+          <IconButton
+            label="标签页与菜单"
+            className="mobile-menu"
+            onClick={() => setDrawer(!drawer)}
+          >
+            <Menu size={19} />
+          </IconButton>
+          <div className="nav-buttons">
+            <IconButton
+              label="后退"
+              disabled={!active?.canGoBack}
+              onClick={() => void invoke("back")}
+            >
+              <ArrowLeft size={17} />
+            </IconButton>
+            <IconButton
+              label="前进"
+              disabled={!active?.canGoForward}
+              onClick={() => void invoke("forward")}
+            >
+              <ArrowRight size={17} />
+            </IconButton>
+            <IconButton
+              label="刷新"
+              onClick={() =>
+                home
+                  ? notify("新的一页，已经为你准备好了")
+                  : void invoke("reload")
+              }
+            >
+              <RefreshCw size={15} className={active?.loading ? "spin" : ""} />
+            </IconButton>
+          </div>
+          <form className="address-bar" onSubmit={submitAddress}>
+            <span className="address-symbol">
+              {home ? (
+                <Search size={15} />
+              ) : active?.url.startsWith("https:") ? (
+                <LockKeyhole size={14} />
+              ) : (
+                <Globe2 size={15} />
+              )}
+            </span>
+            <input
+              ref={addressRef}
+              aria-label="地址栏"
+              placeholder="搜索，或输入网址"
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              onFocus={(event) => event.target.select()}
+            />
+            <kbd>Ctrl L</kbd>
+            <IconButton
+              label={bookmarked ? "已收藏" : "收藏此页面"}
+              disabled={home}
+              onClick={() =>
+                void invoke(bookmarked ? "removeBookmark" : "bookmark", {
+                  url: active?.url,
+                })
+              }
+            >
+              <Star size={15} fill={bookmarked ? "currentColor" : "none"} />
+            </IconButton>
+          </form>
+          <div className="toolbar-actions">
+            <IconButton
+              label="连接与订阅"
+              className={state.proxy.enabled ? "green" : ""}
+              onClick={() => openPanel("proxy")}
+            >
+              <ShieldCheck size={18} />
+            </IconButton>
+            <IconButton label="下载中心" onClick={() => openPanel("downloads")}>
+              <ArrowDownToLine size={18} />
+            </IconButton>
+            <IconButton label="偏好设置" onClick={() => openPanel("settings")}>
+              <Ellipsis size={20} />
+            </IconButton>
+          </div>
+          {state.platform === "windows" && (
+            <div className="window-controls">
+              <IconButton
+                label="最小化"
+                onClick={() => void invoke("window", { command: "minimize" })}
+              >
+                <Minus size={14} />
+              </IconButton>
+              <IconButton
+                label="最大化／还原"
+                onClick={() => void invoke("window", { command: "maximize" })}
+              >
+                <Maximize2 size={12} />
+              </IconButton>
+              <IconButton
+                label="关闭窗口"
+                className="window-close"
+                onClick={() => void invoke("window", { command: "close" })}
+              >
+                <X size={17} />
+              </IconButton>
+            </div>
+          )}
+        </header>
+
+        <div className="page-area">
+          <div
+            id="web-viewport"
+            ref={viewport}
+            className={`web-viewport ${home || panel ? "inactive" : ""}`}
+          />
+          {home && !panel && (
+            <div className="home-page">
+              <div className="home-topline">
+                <span>
+                  <i /> YOUR QUIET CORNER OF THE INTERNET
+                </span>
+                <span>
+                  {new Date().toLocaleDateString("zh-CN", {
+                    month: "long",
+                    day: "numeric",
+                    weekday: "long",
+                  })}
+                </span>
+              </div>
+              <section className="hero">
+                <Landscape />
+                <div className="hero-content">
+                  <div className="greeting">
+                    <span className="tiny-spark">✦</span> {greeting}
+                  </div>
+                  <h1>
+                    世界很大。
+                    <br />从<span>好奇</span>开始。
+                  </h1>
+                  <p>
+                    少一点打扰，多一点发现。
+                    <br className="mobile-break" /> 欢迎来到你的 Mica。
+                  </p>
+                  <form
+                    className="hero-search"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      navigate(search);
+                    }}
+                  >
+                    <Search size={21} />
+                    <input
+                      aria-label="搜索世界"
+                      placeholder="你今天想探索什么？"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                    />
+                    <button type="submit" aria-label="开始搜索">
+                      <ArrowRight size={19} />
+                    </button>
+                  </form>
+                  <div className="search-caption">
+                    <LockKeyhole size={11} />
+                    <span>浏览记录只保存在本机</span>
+                    <span className="caption-dot">·</span>
+                    <span>
+                      {state.settings.searchEngine === "bing"
+                        ? "Bing"
+                        : "DuckDuckGo"}{" "}
+                      搜索
+                    </span>
+                  </div>
+                </div>
+                <div className="landscape-caption">
+                  <span>PAUSE. BREATHE. EXPLORE.</span>
+                  <span>山野之间，灵感自来</span>
+                </div>
+              </section>
+              <section className="favorites-section">
+                <div className="section-heading">
+                  <h2>
+                    常去的地方 <span>FAVORITES</span>
+                  </h2>
+                  <button onClick={() => openPanel("bookmarks")}>
+                    全部收藏 <ArrowUpRight size={14} />
+                  </button>
+                </div>
+                <div className="quick-links">
+                  {quickLinks.map((link) => (
+                    <button
+                      className="quick-link"
+                      key={link.name}
+                      onClick={() => navigate(link.url)}
+                    >
+                      <span
+                        className="site-mark"
+                        style={{
+                          backgroundColor: `${link.color}13`,
+                          color: link.color,
+                        }}
+                      >
+                        {link.letter}
+                      </span>
+                      <span>
+                        <strong>{link.name}</strong>
+                        <small>{link.sub}</small>
+                      </span>
+                      <ArrowUpRight size={15} />
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <section className="home-cards">
+                <button
+                  className="feature-card proxy-feature"
+                  onClick={() => openPanel("proxy")}
+                >
+                  <div className="feature-top">
+                    <span className="feature-icon">
+                      <ShieldCheck size={21} />
+                    </span>
+                    <span
+                      className={`pill ${state.proxy.enabled ? "success" : ""}`}
+                    >
+                      <i />
+                      {state.proxy.enabled ? "已连接" : "随心连接"}
+                    </span>
+                  </div>
+                  <h3>连接世界，不必繁琐。</h3>
+                  <p>
+                    内置 Clash 订阅管理，
+                    <br />
+                    只为浏览器建立专属连接。
+                  </p>
+                  <span className="feature-link">
+                    {state.proxy.enabled ? "管理我的连接" : "添加第一个订阅"}{" "}
+                    <ArrowRight size={15} />
+                  </span>
+                  <div className="orbit o1" />
+                  <div className="orbit o2" />
+                  <div className="orbit o3" />
+                </button>
+                <button
+                  className="feature-card download-feature"
+                  onClick={() => openPanel("downloads")}
+                >
+                  <div className="feature-top">
+                    <span className="feature-icon">
+                      <Zap size={21} />
+                    </span>
+                    <span className="tag-label">BUILT FOR SPEED</span>
+                  </div>
+                  <h3>好东西，不用久等。</h3>
+                  <p>
+                    最多 16 连接并行下载，
+                    <br />
+                    暂停、续传，每一步都从容。
+                  </p>
+                  <span className="feature-link">
+                    打开下载中心 <ArrowRight size={15} />
+                  </span>
+                  <div className="speed-lines">
+                    <i />
+                    <i />
+                    <i />
+                    <i />
+                  </div>
+                </button>
+              </section>
+              <footer className="home-footer">
+                <span>
+                  <MicaMark small /> 让浏览，轻一点。
+                </span>
+                <span>
+                  MADE FOR YOUR CURIOSITY <i />
+                </span>
+              </footer>
+              {isPreview && (
+                <div className="preview-note">
+                  <CircleHelp size={14} />
+                  界面预览模式 · 真实浏览、代理与下载请运行 Windows／Android
+                  应用
+                </div>
+              )}
+            </div>
+          )}
+          {!home && !panel && active?.error && (
+            <div className="page-error">
+              <Empty
+                icon={<Cloud size={35} />}
+                title="这次没能抵达"
+                description={active.error}
+              />
+              <button className="primary" onClick={() => void invoke("reload")}>
+                <RefreshCw size={16} />
+                重新加载
+              </button>
+              <button className="subtle" onClick={() => openPanel("proxy")}>
+                检查连接设置
+              </button>
+            </div>
+          )}
+          {panel && (
+            <div className="panel-page">
+              <div className="panel-header">
+                <div>
+                  <span className="eyebrow">YOUR MICA, YOUR WAY</span>
+                  <h1>
+                    {titles[panel]}
+                    <span>.</span>
+                  </h1>
+                </div>
+                <IconButton
+                  label="返回浏览"
+                  className="close-panel"
+                  onClick={() => setPanel(null)}
+                >
+                  <X size={20} />
+                </IconButton>
+              </div>
+              {panel === "downloads" && (
+                <>
+                  <div className="panel-intro">
+                    <p>
+                      快一点，也稳一点。Range 分段并行，不支持时自动回退单连接。
+                    </p>
+                    <span className="pill">
+                      {state.settings.connections} 连接／任务
+                    </span>
+                  </div>
+                  <form
+                    className="input-card"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void run("download", async () => {
+                        if (
+                          (await invoke("download", { url: downloadUrl })) !==
+                          undefined
+                        )
+                          setDownloadUrl("");
+                      });
+                    }}
+                  >
+                    <div className="input-icon">
+                      <Link2 size={19} />
+                    </div>
+                    <input
+                      type="url"
+                      required
+                      placeholder="粘贴下载链接（https://…）"
+                      aria-label="下载链接"
+                      value={downloadUrl}
+                      onChange={(event) => setDownloadUrl(event.target.value)}
+                    />
+                    <button className="primary" disabled={!!busy} type="submit">
+                      <Plus size={16} />
+                      <span>新建下载</span>
+                    </button>
+                  </form>
+                  <div className="section-heading">
+                    <h2>
+                      所有任务{" "}
+                      <span>
+                        {state.downloads.length.toString().padStart(2, "0")}
+                      </span>
+                    </h2>
+                    <button onClick={() => void invoke("openFolder")}>
+                      <FolderOpen size={15} />
+                      下载文件夹
+                    </button>
+                  </div>
+                  {!state.downloads.length ? (
+                    <Empty
+                      icon={<ArrowDownToLine size={32} />}
+                      title="让值得的东西，留在身边。"
+                      description="在网页中点击下载，或在上方粘贴文件链接。"
+                    />
+                  ) : (
+                    <div className="download-list">
+                      {state.downloads.map((item) => (
+                        <article className="download-item" key={item.id}>
+                          <div className="file-icon">
+                            <DownloadIcon size={23} />
+                          </div>
+                          <div className="download-info">
+                            <div className="download-name">
+                              <strong>{item.name}</strong>
+                              <span>
+                                {item.status === "completed"
+                                  ? "已完成"
+                                  : item.status === "paused"
+                                    ? "已暂停"
+                                    : item.status === "failed"
+                                      ? "失败"
+                                      : item.status === "queued"
+                                        ? "等待中"
+                                        : `${bytes(item.speed)}/s`}
+                              </span>
+                            </div>
+                            <div className="progress">
+                              <i
+                                style={{
+                                  width: `${item.total ? Math.min(100, (item.received / item.total) * 100) : 0}%`,
+                                }}
+                              />
+                            </div>
+                            <div className="download-meta">
+                              <span>
+                                {bytes(item.received)}
+                                {item.total ? ` / ${bytes(item.total)}` : ""}
+                              </span>
+                              <span>
+                                {item.connections} 个连接
+                                {item.error ? ` · ${item.error}` : ""}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="download-actions">
+                            {item.status === "completed" ? (
+                              <IconButton
+                                label="打开文件"
+                                onClick={() =>
+                                  void invoke("openDownload", { id: item.id })
+                                }
+                              >
+                                <FolderOpen size={18} />
+                              </IconButton>
+                            ) : (
+                              <IconButton
+                                label={
+                                  item.status === "downloading"
+                                    ? "暂停"
+                                    : "继续"
+                                }
+                                onClick={() =>
+                                  void invoke("downloadAction", {
+                                    id: item.id,
+                                    command:
+                                      item.status === "downloading"
+                                        ? "pause"
+                                        : "resume",
+                                  })
+                                }
+                              >
+                                {item.status === "downloading" ? (
+                                  <Pause size={17} />
+                                ) : (
+                                  <Play size={17} />
+                                )}
+                              </IconButton>
+                            )}
+                            <IconButton
+                              label="移除任务（保留已完成文件）"
+                              onClick={() =>
+                                void invoke("downloadAction", {
+                                  id: item.id,
+                                  command: "remove",
+                                })
+                              }
+                            >
+                              <X size={16} />
+                            </IconButton>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                  <div className="info-note">
+                    <Shield size={16} />
+                    <span>
+                      文件保存到本机下载目录。下载时需保持应用运行；Android
+                      后台保活将在后续版本增强。
+                    </span>
+                  </div>
+                </>
+              )}
+              {panel === "proxy" && (
+                <>
+                  <div
+                    className={`proxy-status ${state.proxy.enabled ? "is-connected" : ""}`}
+                  >
+                    <div className="large-shield">
+                      <ShieldCheck size={32} />
+                    </div>
+                    <div>
+                      <h2>
+                        {state.proxy.enabled
+                          ? "连接已就绪"
+                          : "一条专属的路，通往世界。"}
+                      </h2>
+                      <p>
+                        {state.proxy.enabled
+                          ? `当前节点：${state.proxy.node || "Mica"}`
+                          : "导入 Clash YAML 订阅，即可启用浏览器内代理。"}
+                      </p>
+                      <span>
+                        <i className={state.proxy.enabled ? "online" : ""} />
+                        {state.proxy.status} ·{" "}
+                        {state.proxy.coreAvailable
+                          ? "mihomo 内核就绪"
+                          : "当前构建未包含内核"}
+                      </span>
+                    </div>
+                    {state.proxy.enabled && (
+                      <button
+                        className="subtle"
+                        disabled={!!busy}
+                        onClick={() =>
+                          void run("disconnect", async () => {
+                            await invoke("disconnectProxy");
+                          })
+                        }
+                      >
+                        断开连接
+                      </button>
+                    )}
+                  </div>
+                  <div className="settings-card">
+                    <div className="card-heading">
+                      <span className="feature-icon">
+                        <Plus size={20} />
+                      </span>
+                      <div>
+                        <h3>添加订阅</h3>
+                        <p>支持 HTTPS Clash 订阅，或直接粘贴 YAML 配置。</p>
+                      </div>
+                    </div>
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void run("profile", async () => {
+                          const result = await invoke("importProfile", {
+                            name: profileName,
+                            url: profileUrl,
+                            yaml: profileYaml,
+                          });
+                          if (result !== undefined) {
+                            setProfileUrl("");
+                            setProfileYaml("");
+                            notify("订阅已导入");
+                          }
+                        });
+                      }}
+                    >
+                      <label>
+                        订阅名称
+                        <input
+                          required
+                          maxLength={60}
+                          value={profileName}
+                          onChange={(event) =>
+                            setProfileName(event.target.value)
+                          }
+                        />
+                      </label>
+                      <label>
+                        订阅地址
+                        <input
+                          type="url"
+                          autoComplete="off"
+                          placeholder="https://…（仅保存在本机，不上传）"
+                          value={profileUrl}
+                          onChange={(event) =>
+                            setProfileUrl(event.target.value)
+                          }
+                        />
+                      </label>
+                      <details>
+                        <summary>或者，粘贴 Clash YAML</summary>
+                        <textarea
+                          aria-label="Clash YAML 配置"
+                          rows={5}
+                          placeholder={
+                            "proxies:\n  - name: 我的节点\n    type: …"
+                          }
+                          value={profileYaml}
+                          onChange={(event) =>
+                            setProfileYaml(event.target.value)
+                          }
+                        />
+                      </details>
+                      <div className="form-actions">
+                        <span>
+                          <LockKeyhole size={13} />
+                          不读取订阅中的脚本、DNS、TUN 与外部规则
+                        </span>
+                        <button
+                          className="primary"
+                          disabled={
+                            !!busy ||
+                            (!profileUrl.trim() && !profileYaml.trim())
+                          }
+                        >
+                          {busy === "profile" ? (
+                            <LoaderCircle size={16} className="spin" />
+                          ) : (
+                            <Plus size={16} />
+                          )}
+                          导入订阅
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                  <div className="section-heading">
+                    <h2>
+                      我的订阅{" "}
+                      <span>
+                        {state.profiles.length.toString().padStart(2, "0")}
+                      </span>
+                    </h2>
+                    <span className="muted">仅浏览器生效</span>
+                  </div>
+                  {state.profiles.length === 0 ? (
+                    <Empty
+                      icon={<Wifi size={30} />}
+                      title="连接，从你的第一个订阅开始。"
+                      description="Mica 不提供节点服务，需使用你自己的有效订阅。"
+                    />
+                  ) : (
+                    state.profiles.map((profile) => (
+                      <div className="profile-card" key={profile.id}>
+                        <div className="profile-heading">
+                          <div>
+                            <h3>{profile.name}</h3>
+                            <p>
+                              {profile.count} 个节点 · 更新于{" "}
+                              {date(profile.updated)}
+                            </p>
+                          </div>
+                          <div className="profile-actions">
+                            <button
+                              className="primary"
+                              disabled={
+                                !!busy ||
+                                (state.proxy.profileId === profile.id &&
+                                  state.proxy.enabled)
+                              }
+                              onClick={() =>
+                                void run("connect", async () => {
+                                  await invoke("connectProxy", {
+                                    id: profile.id,
+                                  });
+                                })
+                              }
+                            >
+                              {busy === "connect" ? (
+                                <LoaderCircle size={15} className="spin" />
+                              ) : (
+                                <Zap size={15} />
+                              )}
+                              连接
+                            </button>
+                            <IconButton
+                              label="删除订阅"
+                              onClick={() => {
+                                if (confirm("删除此订阅？"))
+                                  void invoke("removeProfile", {
+                                    id: profile.id,
+                                  });
+                              }}
+                            >
+                              <Trash2 size={16} />
+                            </IconButton>
+                          </div>
+                        </div>
+                        {state.proxy.enabled &&
+                          state.proxy.profileId === profile.id && (
+                            <label className="node-select">
+                              当前节点
+                              <select
+                                value={state.proxy.node}
+                                onChange={(event) =>
+                                  void invoke("selectNode", {
+                                    node: event.target.value,
+                                  })
+                                }
+                              >
+                                {profile.nodes.map((node) => (
+                                  <option key={node}>{node}</option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+                      </div>
+                    ))
+                  )}
+                  <div className="info-note">
+                    <Shield size={16} />
+                    <span>
+                      不修改系统代理，不接管其他 App。不保证 WebRTC／UDP
+                      匿名性；这不是 VPN，也不是匿名浏览器。
+                    </span>
+                  </div>
+                </>
+              )}
+              {(panel === "bookmarks" || panel === "history") && (
+                <>
+                  <div className="panel-intro">
+                    <p>
+                      {panel === "bookmarks"
+                        ? "那些想再看一眼的风景，替你好好收着。"
+                        : "走过的路，只留在自己的设备。"}
+                    </p>
+                    {panel === "history" && !!state.history.length && (
+                      <button
+                        className="subtle"
+                        onClick={() => {
+                          if (confirm("清空本机浏览历史？"))
+                            void invoke("clearHistory");
+                        }}
+                      >
+                        <Trash2 size={15} />
+                        清空历史
+                      </button>
+                    )}
+                  </div>
+                  {(panel === "bookmarks" ? state.bookmarks : state.history)
+                    .length === 0 ? (
+                    <Empty
+                      icon={
+                        panel === "bookmarks" ? (
+                          <Star size={32} />
+                        ) : (
+                          <History size={32} />
+                        )
+                      }
+                      title={
+                        panel === "bookmarks"
+                          ? "好风景，值得收藏。"
+                          : "每一次好奇，都值得出发。"
+                      }
+                      description={
+                        panel === "bookmarks"
+                          ? "浏览网页时，点击地址栏星标，或按 Ctrl+D。"
+                          : "你访问过的网页会显示在这里。"
+                      }
+                    />
+                  ) : (
+                    <div className="collection-list">
+                      {(panel === "bookmarks"
+                        ? state.bookmarks
+                        : state.history
+                      ).map((item, index) => (
+                        <div
+                          className="collection-item"
+                          key={`${item.url}-${index}`}
+                        >
+                          <button onClick={() => navigate(item.url)}>
+                            <span className="collection-icon">
+                              <Globe2 size={20} />
+                            </span>
+                            <span>
+                              <strong>{item.title || item.url}</strong>
+                              <small>{item.url}</small>
+                            </span>
+                            <time>{date(item.time)}</time>
+                            <ArrowUpRight size={16} />
+                          </button>
+                          {panel === "bookmarks" && (
+                            <IconButton
+                              label="移除收藏"
+                              onClick={() =>
+                                void invoke("removeBookmark", { url: item.url })
+                              }
+                            >
+                              <X size={15} />
+                            </IconButton>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+              {panel === "settings" && (
+                <>
+                  <p className="panel-description">
+                    不必适应浏览器，让 Mica 适应你。
+                  </p>
+                  <div className="settings-card">
+                    <h3>
+                      <SlidersHorizontal size={18} />
+                      外观与日常
+                    </h3>
+                    <div className="setting-row">
+                      <div>
+                        <strong>界面主题</strong>
+                        <p>同一份克制，白天与夜晚。</p>
+                      </div>
+                      <div className="segmented">
+                        {(["light", "dark", "system"] as const).map(
+                          (theme, i) => (
+                            <button
+                              className={
+                                state.settings.theme === theme ? "active" : ""
+                              }
+                              key={theme}
+                              onClick={() => void invoke("settings", { theme })}
+                            >
+                              {
+                                [
+                                  <Sun size={14} />,
+                                  <Moon size={14} />,
+                                  <Settings2 size={14} />,
+                                ][i]
+                              }
+                              {["浅色", "深色", "系统"][i]}
+                            </button>
+                          ),
+                        )}
+                      </div>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>默认搜索引擎</strong>
+                        <p>从地址栏，发现更多。</p>
+                      </div>
+                      <select
+                        aria-label="默认搜索引擎"
+                        value={state.settings.searchEngine}
+                        onChange={(event) =>
+                          void invoke("settings", {
+                            searchEngine: event.target.value,
+                          })
+                        }
+                      >
+                        <option value="bing">Bing</option>
+                        <option value="duckduckgo">DuckDuckGo</option>
+                      </select>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>每个任务的下载连接数</strong>
+                        <p>服务器不支持分段时自动使用单连接。</p>
+                      </div>
+                      <select
+                        aria-label="下载连接数"
+                        value={state.settings.connections}
+                        onChange={(event) =>
+                          void invoke("settings", {
+                            connections: Number(event.target.value),
+                          })
+                        }
+                      >
+                        {[2, 4, 8, 16].map((n) => (
+                          <option value={n} key={n}>
+                            {n} 个连接
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>恢复上次的标签页</strong>
+                        <p>下次启动，从离开的地方继续。</p>
+                      </div>
+                      <button
+                        role="switch"
+                        aria-checked={state.settings.restoreSession}
+                        aria-label="恢复上次的标签页"
+                        className={`toggle ${state.settings.restoreSession ? "on" : ""}`}
+                        onClick={() =>
+                          void invoke("settings", {
+                            restoreSession: !state.settings.restoreSession,
+                          })
+                        }
+                      >
+                        <i />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="settings-card about-card">
+                    <div className="about-brand">
+                      <MicaMark />
+                      <div>
+                        <h2>
+                          Mica<span>.</span>
+                        </h2>
+                        <p>
+                          让浏览，轻一点。{" "}
+                          <span>v{state.version} · Early Preview</span>
+                        </p>
+                      </div>
+                    </div>
+                    <div className="about-description">
+                      Windows 使用 Chromium，Android 使用系统
+                      WebView。界面共享，体验一致。这个项目还在成长，尚不是经过安全审计的生产级浏览器。
+                    </div>
+                    <div className="update-row">
+                      <div>
+                        <strong>检查新版本</strong>
+                        <p>
+                          {update
+                            ? update.available
+                              ? `发现新版本 ${update.version}`
+                              : update.notes || "当前已是最新版本"
+                            : "通过 GitHub Releases 获取版本信息"}
+                        </p>
+                      </div>
+                      <button
+                        className="subtle"
+                        disabled={!!busy}
+                        onClick={() =>
+                          void run("update", async () => {
+                            const result = await invoke("checkUpdate");
+                            if (result) setUpdate(result as typeof update);
+                          })
+                        }
+                      >
+                        {busy === "update" ? (
+                          <LoaderCircle size={15} className="spin" />
+                        ) : (
+                          <RefreshCw size={15} />
+                        )}
+                        检查更新
+                      </button>
+                    </div>
+                    {update?.available && (
+                      <div className="update-banner">
+                        <span>
+                          新版本准备好了，升级前会打开官方发布页，由你确认。
+                        </span>
+                        <button
+                          className="primary"
+                          onClick={() =>
+                            void invoke("openRelease", { url: update.url })
+                          }
+                        >
+                          前往更新 <ExternalLink size={14} />
+                        </button>
+                      </div>
+                    )}
+                    <div className="about-links">
+                      <button
+                        onClick={() =>
+                          void invoke("openExternal", {
+                            url: "https://github.com/smcloudcat/mica",
+                          })
+                        }
+                      >
+                        <BookOpen size={15} />
+                        开源仓库
+                        <ArrowUpRight size={13} />
+                      </button>
+                      <span>GPL-3.0 · 不含遥测与广告</span>
+                    </div>
+                  </div>
+                  <div className="info-note">
+                    <CircleHelp size={16} />
+                    <span>
+                      首版边界：无 Chrome
+                      扩展／密码管理器／账号同步。网页权限默认拒绝；Windows
+                      安装包未配置代码签名，首次运行可能触发 SmartScreen。
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+        <nav className="mobile-bottom" aria-label="底部导航">
+          <button
+            className={!panel ? "active" : ""}
+            onClick={() => {
+              void invoke("newTab");
+              setPanel(null);
+            }}
+          >
+            <Home size={20} />
+            <span>主页</span>
+          </button>
+          <button
+            className={panel === "bookmarks" ? "active" : ""}
+            onClick={() => openPanel("bookmarks")}
+          >
+            <Star size={20} />
+            <span>收藏</span>
+          </button>
+          <button className="tabs-trigger" onClick={() => setDrawer(true)}>
+            <span>{state.tabs.length}</span>
+            <small>标签页</small>
+          </button>
+          <button
+            className={panel === "downloads" ? "active" : ""}
+            onClick={() => openPanel("downloads")}
+          >
+            <ArrowDownToLine size={20} />
+            <span>下载</span>
+          </button>
+          <button
+            className={panel === "proxy" ? "active" : ""}
+            onClick={() => openPanel("proxy")}
+          >
+            <ShieldCheck size={20} />
+            <span>连接</span>
+          </button>
+        </nav>
+      </main>
+      {toast && (
+        <div className="toast" role="status">
+          <CircleHelp size={17} />
+          <span>{toast}</span>
+          <button aria-label="关闭提示" onClick={() => setToast("")}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

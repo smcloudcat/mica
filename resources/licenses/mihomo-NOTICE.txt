@@ -1,0 +1,8 @@
+mihomo v1.19.35 (MetaCubeX/mihomo)
+License: GPL-3.0-or-later; see mihomo-LICENSE.txt and upstream source notices.
+Exact upstream source commit: af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0
+Source: https://github.com/MetaCubeX/mihomo/tree/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0
+Corresponding-source archive distributed alongside the installer/APK: mihomo-v1.19.35-SOURCE.tar.gz
+Source archive SHA-256: fcc9e0dfbd41a963c829bf2ae52d026c53c76f199e1995de32aa764f35c3d4f3
+Binaries are unmodified official release assets; their archive and extracted-file SHA-256 values are pinned in scripts/fetch-cores.cjs.
+This provenance check is not an independent audit of all transitive third-party licenses or the reproducibility of upstream binaries.

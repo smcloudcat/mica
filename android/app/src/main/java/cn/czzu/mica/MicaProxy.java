@@ -1,0 +1,171 @@
+package cn.czzu.mica;
+
+import android.content.Context;
+import androidx.webkit.ProxyConfig;
+import androidx.webkit.ProxyController;
+import androidx.webkit.WebViewFeature;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.StringReader;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.events.AliasEvent;
+import org.yaml.snakeyaml.events.Event;
+import org.yaml.snakeyaml.events.NodeEvent;
+
+/** Standalone, loopback-bound mihomo process. Never uses Android VpnService or OS proxy settings. */
+final class MicaProxy {
+    static final Set<String> TYPES = Set.of("ss", "vmess", "vless", "trojan", "socks5", "http", "hysteria2", "tuic");
+    static final Set<String> FIELDS = Set.of("name", "type", "server", "port", "cipher", "password", "uuid", "alterId", "udp", "tls", "servername", "sni", "network", "client-fingerprint", "fingerprint", "alpn", "flow", "username", "obfs", "obfs-password", "up", "down", "congestion-controller", "udp-relay-mode", "reduce-rtt", "disable-sni", "fast-open", "heartbeat-interval", "request-timeout", "max-udp-relay-packet-size");
+    private static final Map<String, Set<String>> OPTIONS = Map.of(
+        "ws-opts", Set.of("path", "headers", "max-early-data", "early-data-header-name"),
+        "grpc-opts", Set.of("grpc-service-name"),
+        "http-opts", Set.of("method", "path", "headers"),
+        "h2-opts", Set.of("host", "path"),
+        "reality-opts", Set.of("public-key", "short-id"));
+    static class Profile {
+        String id = UUID.randomUUID().toString(), name;
+        long updated = System.currentTimeMillis();
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        String selected;
+        Map<String, Object> summary() {
+            List<String> names = new ArrayList<>(); for (Map<String, Object> node : nodes) names.add((String) node.get("name"));
+            Map<String, Object> result = new LinkedHashMap<>(); result.put("id", id); result.put("name", name); result.put("updated", updated); result.put("count", nodes.size()); result.put("nodes", names); return result;
+        }
+    }
+    private final MainActivity owner;
+    private final File executable, directory;
+    private volatile Process process;
+    private volatile boolean enabled, failed;
+    private boolean reconnecting;
+    private int mixedPort, controllerPort;
+    private String secret = "", profileId, node, status = "未连接";
+    private final OkHttpClient controller = new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).connectTimeout(2, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build();
+    MicaProxy(MainActivity owner) { this.owner = owner; executable = new File(owner.getApplicationInfo().nativeLibraryDir, "libmihomo.so"); directory = new File(owner.getFilesDir(), "core"); }
+    boolean available() { return executable.isFile() && executable.canExecute() && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE); }
+    boolean enabled() { return enabled; }
+    Proxy downloadProxy() { if (failed) throw new IllegalStateException("代理内核已停止，请重新连接或明确断开后下载"); return enabled ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", mixedPort)) : Proxy.NO_PROXY; }
+    Map<String, Object> snapshot() {
+        Map<String, Object> result = new LinkedHashMap<>(); result.put("enabled", enabled); result.put("status", status); result.put("coreAvailable", available()); if (profileId != null) result.put("profileId", profileId); if (node != null) result.put("node", node); return result;
+    }
+    static Profile parse(String text, String name) throws Exception {
+        if (text == null || text.getBytes(StandardCharsets.UTF_8).length > SafeHttp.PROFILE_LIMIT) throw new IllegalArgumentException("订阅须小于 2 MB");
+        LoaderOptions options = new LoaderOptions(); options.setAllowDuplicateKeys(false); options.setMaxAliasesForCollections(0); options.setNestingDepthLimit(14); options.setCodePointLimit(SafeHttp.PROFILE_LIMIT);
+        Yaml yaml = new Yaml(new SafeConstructor(options));
+        int count = 0;
+        for (Event event : yaml.parse(new StringReader(text))) {
+            if (++count > 150000) throw new IllegalArgumentException("订阅结构过于复杂");
+            if (event instanceof AliasEvent || event instanceof NodeEvent && ((NodeEvent) event).getAnchor() != null) throw new IllegalArgumentException("为防止别名展开，不接受 YAML anchor／alias");
+        }
+        Object loaded;
+        try { loaded = yaml.load(text); } catch (Exception e) { throw new IllegalArgumentException("Clash YAML 格式不正确或包含不安全结构"); }
+        if (!(loaded instanceof Map)) throw new IllegalArgumentException("请提供 Clash YAML 节点订阅");
+        Object proxies = ((Map<?, ?>) loaded).get("proxies");
+        if (!(proxies instanceof List) || ((List<?>) proxies).isEmpty() || ((List<?>) proxies).size() > 3000) throw new IllegalArgumentException("订阅需包含 1–3000 个 proxies，不支持外部 provider 或 Base64 链接");
+        Profile profile = new Profile(); profile.name = name == null || name.isBlank() ? "我的订阅" : name.trim().substring(0, Math.min(name.trim().length(), 60));
+        Set<String> names = new LinkedHashSet<>(Arrays.asList("DIRECT", "REJECT", "Mica", "GLOBAL"));
+        for (Object entry : (List<?>) proxies) {
+            if (!(entry instanceof Map)) throw new IllegalArgumentException("节点必须为对象");
+            Map<?, ?> raw = (Map<?, ?>) entry;
+            String type = String.valueOf(raw.get("type")), title = String.valueOf(raw.getOrDefault("name", null));
+            if (!TYPES.contains(type)) throw new IllegalArgumentException("包含暂不支持的节点类型");
+            if (title.equals("null") || title.isBlank() || title.length() > 150 || title.matches("(?s).*\\p{Cntrl}.*") || !names.add(title)) throw new IllegalArgumentException("节点名称为空、重复或为保留名称");
+            if (!(raw.get("server") instanceof String) || !((String) raw.get("server")).matches("(?i)[a-z0-9.:-]{1,253}")) throw new IllegalArgumentException("节点服务器格式无效");
+            String server = (String) raw.get("server"); SafeHttp.requirePublicHostname(server);
+            if (server.matches("[0-9.]+") || server.contains(":")) { if (!SafeHttp.isPublic(InetAddress.getByName(server))) throw new IllegalArgumentException("节点不能指向本地、私有或保留网络"); }
+            if (!(raw.get("port") instanceof Number) || ((Number) raw.get("port")).doubleValue() != ((Number) raw.get("port")).intValue() || ((Number) raw.get("port")).intValue() < 1 || ((Number) raw.get("port")).intValue() > 65535) throw new IllegalArgumentException("节点端口无效");
+            if (Boolean.TRUE.equals(raw.get("skip-cert-verify"))) throw new IllegalArgumentException("不接受关闭 TLS 证书校验的节点");
+            Map<String, Object> clean = new LinkedHashMap<>();
+            for (String field : FIELDS) if (raw.containsKey(field)) { Object value = raw.get(field); boundedValue(value, 0); clean.put(field, value); }
+            for (Map.Entry<String, Set<String>> option : OPTIONS.entrySet()) if (raw.containsKey(option.getKey())) {
+                if (!(raw.get(option.getKey()) instanceof Map)) throw new IllegalArgumentException("节点传输参数格式不正确");
+                Map<String, Object> nested = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> opt : ((Map<?, ?>) raw.get(option.getKey())).entrySet()) if (option.getValue().contains(String.valueOf(opt.getKey()))) { boundedValue(opt.getValue(), 0); nested.put(String.valueOf(opt.getKey()), opt.getValue()); }
+                clean.put(option.getKey(), nested);
+            }
+            clean.put("port", ((Number) raw.get("port")).intValue()); clean.put("skip-cert-verify", false); profile.nodes.add(clean);
+        }
+        profile.selected = String.valueOf(profile.nodes.get(0).get("name")); return profile;
+    }
+    private static void boundedValue(Object value, int depth) {
+        if (depth > 4) throw new IllegalArgumentException("节点参数嵌套过深");
+        if (value instanceof String) { if (((String) value).length() > 8192 || ((String) value).contains("\0")) throw new IllegalArgumentException("节点参数过长或无效"); }
+        else if (value instanceof Map) { if (((Map<?, ?>) value).size() > 30) throw new IllegalArgumentException("节点参数过多"); for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) { if (!(e.getKey() instanceof String) || ((String) e.getKey()).length() > 100) throw new IllegalArgumentException("参数键无效"); boundedValue(e.getValue(), depth + 1); } }
+        else if (value instanceof List) { if (((List<?>) value).size() > 30) throw new IllegalArgumentException("参数列表过长"); for (Object v : (List<?>) value) boundedValue(v, depth + 1); }
+        else if (value != null && !(value instanceof Number) && !(value instanceof Boolean)) throw new IllegalArgumentException("节点参数类型无效");
+    }
+    synchronized void connect(Profile profile, String selected) throws Exception {
+        if (!available()) throw new IllegalStateException("当前构建缺少 arm64 mihomo 内核，或系统 WebView 不支持应用内代理");
+        Map<String, Object> chosen = null;
+        for (Map<String, Object> candidate : profile.nodes) if (String.valueOf(candidate.get("name")).equals(selected == null || selected.isBlank() ? profile.selected : selected)) chosen = candidate;
+        if (chosen == null) throw new IllegalArgumentException("节点不存在");
+        // Only the selected node enters the runtime. Resolve, validate and pin its public IP so a subscription cannot dial the LAN.
+        String hostname = String.valueOf(chosen.get("server"));
+        InetAddress pinned = SafeHttp.PUBLIC_DNS.lookup(hostname).get(0);
+        Map<String, Object> runtimeNode = new LinkedHashMap<>(chosen); runtimeNode.put("server", pinned.getHostAddress());
+        if (!hostname.matches("[0-9.]+") && !hostname.contains(":")) {
+            if (!runtimeNode.containsKey("servername")) runtimeNode.put("servername", hostname);
+            if (!runtimeNode.containsKey("sni")) runtimeNode.put("sni", hostname);
+        }
+        owner.pauseDownloads(); owner.pauseNetworkPages();
+        reconnecting = true; try { disconnect(); } finally { reconnecting = false; }
+        status = "正在启动浏览器专属代理"; owner.changed();
+        mixedPort = freePort(); controllerPort = freePort(); while (controllerPort == mixedPort) controllerPort = freePort();
+        byte[] random = new byte[24]; new SecureRandom().nextBytes(random); StringBuilder token = new StringBuilder(); for (byte b : random) token.append(String.format("%02x", b)); secret = token.toString();
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法建立私有内核目录");
+        Map<String, Object> config = new LinkedHashMap<>(); config.put("mixed-port", mixedPort); config.put("allow-lan", false); config.put("bind-address", "127.0.0.1"); config.put("mode", "rule"); config.put("log-level", "silent"); config.put("ipv6", false); config.put("external-controller", "127.0.0.1:" + controllerPort); config.put("secret", secret); config.put("external-ui", ""); config.put("external-ui-url", ""); config.put("geodata-mode", false); config.put("geo-auto-update", false); config.put("find-process-mode", "off"); config.put("tun", Map.of("enable", false)); config.put("dns", Map.of("enable", false)); config.put("profile", Map.of("store-selected", false, "store-fake-ip", false)); config.put("proxies", List.of(runtimeNode)); config.put("proxy-groups", List.of(Map.of("name", "Mica", "type", "select", "proxies", List.of(runtimeNode.get("name"))))); config.put("rules", List.of("MATCH,Mica"));
+        File file = new File(directory, "runtime.yaml");
+        try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(SafeHttp.JSON.toJson(config).getBytes(StandardCharsets.UTF_8)); stream.getFD().sync(); }
+        file.setReadable(false, false); file.setReadable(true, true); file.setWritable(false, false); file.setWritable(true, true);
+        Process spawned = new ProcessBuilder(executable.getAbsolutePath(), "-d", directory.getAbsolutePath(), "-f", file.getAbsolutePath()).redirectErrorStream(true).start(); process = spawned;
+        Thread drain = new Thread(() -> { try (java.io.InputStream input = spawned.getInputStream()) { byte[] buffer = new byte[4096]; while (input.read(buffer) != -1) { /* Do not persist secrets or core output. */ } } catch (Exception ignored) {} }, "mica-core-output"); drain.setDaemon(true); drain.start();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12); boolean ready = false;
+            while (System.nanoTime() < deadline && spawned.isAlive()) {
+                try (Response response = controller.newCall(new Request.Builder().url("http://127.0.0.1:" + controllerPort + "/version").header("Authorization", "Bearer " + secret).build()).execute()) { if (response.isSuccessful()) { ready = true; break; } } catch (Exception ignored) {}
+                new CountDownLatch(1).await(150, TimeUnit.MILLISECONDS);
+            }
+            if (!ready) throw new IllegalStateException("mihomo 启动失败或超时；没有修改系统 VPN／代理");
+            CountDownLatch applied = new CountDownLatch(1);
+            owner.runOnUiThread(() -> ProxyController.getInstance().setProxyOverride(new ProxyConfig.Builder().addProxyRule("http://127.0.0.1:" + mixedPort).removeImplicitRules().build(), Runnable::run, applied::countDown));
+            if (!applied.await(6, TimeUnit.SECONDS)) throw new IllegalStateException("WebView 应用内代理设置超时");
+            enabled = true; profileId = profile.id; node = String.valueOf(chosen.get("name")); profile.selected = node; status = "浏览器专属代理已连接（非系统 VPN）";
+            owner.reloadNetworkPages(); owner.changed();
+            Thread monitor = new Thread(() -> { try { spawned.waitFor(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } if (process == spawned) { process = null; enabled = false; failed = true; status = "代理内核已停止"; owner.pauseDownloads(); owner.runOnUiThread(() -> { owner.hideWebPages(); owner.changed(); }); } }, "mica-core-monitor"); monitor.setDaemon(true); monitor.start();
+        } catch (Exception error) { disconnect(); throw error; }
+    }
+    synchronized void disconnect() throws Exception {
+        boolean wasEnabled = enabled || failed; owner.pauseDownloads(); enabled = false; failed = false;
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            CountDownLatch cleared = new CountDownLatch(1); owner.runOnUiThread(() -> ProxyController.getInstance().clearProxyOverride(Runnable::run, cleared::countDown));
+            if (!cleared.await(6, TimeUnit.SECONDS)) throw new IllegalStateException("WebView 代理清理超时");
+        }
+        Process old = process; process = null;
+        if (old != null) { old.destroy(); if (!old.waitFor(2, TimeUnit.SECONDS)) old.destroyForcibly(); }
+        new File(directory, "runtime.yaml").delete(); secret = ""; profileId = null; node = null; status = "未连接，使用应用直接网络";
+        if (wasEnabled && !reconnecting) owner.reloadNetworkPages(); owner.changed();
+    }
+    private static int freePort() throws Exception { try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) { return socket.getLocalPort(); } }
+}

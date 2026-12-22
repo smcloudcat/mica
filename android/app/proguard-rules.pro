@@ -1,0 +1,3 @@
+-keep class cn.czzu.mica.** { *; }
+-keep class com.google.gson.** { *; }
+-keepattributes *Annotation*

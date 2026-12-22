@@ -1,0 +1,389 @@
+package cn.czzu.mica;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.net.Uri;
+import android.net.http.SslError;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
+import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import androidx.core.content.FileProvider;
+import androidx.webkit.WebViewAssetLoader;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Trusted React chrome and a separate opaque native WebView per untrusted website. */
+public final class MainActivity extends Activity {
+    private static final String UI_URL = "https://appassets.androidplatform.net/assets/web/index.html";
+    private static final String HOME = "mica://newtab";
+    private static final String RELEASE_PAGE = "https://github.com/smcloudcat/mica/releases";
+    private static final String UPDATE_API = "https://api.github.com/repos/smcloudcat/mica/releases/latest";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService operations = Executors.newSingleThreadExecutor();
+    private final List<Tab> tabs = new ArrayList<>();
+    private final List<Map<String, Object>> bookmarks = new ArrayList<>(), history = new ArrayList<>();
+    private final List<MicaProxy.Profile> profiles = new CopyOnWriteArrayList<>();
+    private final Map<String, Object> settings = new LinkedHashMap<>();
+    private FrameLayout root;
+    private WebView ui;
+    private WebViewAssetLoader assets;
+    private SharedPreferences preferences;
+    private MicaDownloads downloads;
+    private MicaProxy proxy;
+    private String activeId;
+    private boolean ready, destroyed, foreground, changeQueued, viewportVisible;
+    private int viewportX, viewportY, viewportWidth, viewportHeight;
+    private int connectionCount = 8;
+    private static final class Tab {
+        String id = UUID.randomUUID().toString(), title = "新标签页", url = HOME, error = "";
+        boolean loading, loaded;
+        WebView view;
+    }
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        preferences = getSharedPreferences("mica-local-v1", MODE_PRIVATE);
+        loadState(); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
+        root = new FrameLayout(this); root.setBackgroundColor(Color.rgb(243, 244, 247)); setContentView(root);
+        assets = new WebViewAssetLoader.Builder().addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+        ui = new WebView(this); configure(ui, true); ui.setBackgroundColor(Color.rgb(243, 244, 247));
+        ui.addJavascriptInterface(new AndroidBridge(), "MicaAndroid");
+        ui.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (!trustedAsset(request.getUrl())) return blocked();
+                WebResourceResponse response = assets.shouldInterceptRequest(request.getUrl());
+                if (response != null) { Map<String, String> headers = new HashMap<>(); headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"); headers.put("X-Content-Type-Options", "nosniff"); response.setResponseHeaders(headers); }
+                return response == null ? blocked() : response;
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return !request.getUrl().toString().equals(UI_URL); }
+            @Override public void onPageStarted(WebView view, String url, Bitmap icon) { if (!url.equals(UI_URL)) view.stopLoading(); }
+            @Override public void onPageFinished(WebView view, String url) { if (UI_URL.equals(url)) { ready = true; changed(); positionPages(); } }
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) { handler.cancel(); }
+        });
+        ui.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onJsAlert(WebView view, String url, String message, JsResult result) { if (!UI_URL.equals(url)) { result.cancel(); return true; } new AlertDialog.Builder(MainActivity.this).setMessage(message).setPositiveButton("确定", (d,w) -> result.confirm()).setOnCancelListener(d -> result.cancel()).show(); return true; }
+            @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) { if (!UI_URL.equals(url)) { result.cancel(); return true; } new AlertDialog.Builder(MainActivity.this).setMessage(message).setPositiveButton("确认", (d,w) -> result.confirm()).setNegativeButton("取消", (d,w) -> result.cancel()).setOnCancelListener(d -> result.cancel()).show(); return true; }
+            @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) { callback.invoke(origin, false, false); }
+            @Override public boolean onConsoleMessage(ConsoleMessage message) { if (BuildConfig.DEBUG) android.util.Log.d("MicaUI", message.messageLevel() + ": " + message.message().replaceAll("https?://\\S+", "[url]")); return true; }
+        });
+        root.addView(ui, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        restoreTabs(); ui.loadUrl(UI_URL);
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if (r-l != or-ol || b-t != ob-ot) positionPages(); });
+        operations.execute(this::loadProfiles);
+    }
+    private static boolean trustedAsset(Uri uri) { return "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getHost()) && uri.getPort() == -1 && uri.getPath() != null && uri.getPath().startsWith("/assets/web/") && uri.getUserInfo() == null; }
+    private static WebResourceResponse blocked() { return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", Map.of("Cache-Control", "no-store"), new ByteArrayInputStream(new byte[0])); }
+    @SuppressWarnings("deprecation") private void configure(WebView view, boolean chrome) {
+        WebSettings options = view.getSettings(); options.setJavaScriptEnabled(true); options.setDomStorageEnabled(true); options.setAllowFileAccess(false); options.setAllowContentAccess(false); options.setAllowFileAccessFromFileURLs(false); options.setAllowUniversalAccessFromFileURLs(false); options.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW); options.setGeolocationEnabled(false); options.setMediaPlaybackRequiresUserGesture(true); options.setSafeBrowsingEnabled(true); options.setSupportMultipleWindows(!chrome); options.setJavaScriptCanOpenWindowsAutomatically(false); options.setUseWideViewPort(true); options.setLoadWithOverviewMode(!chrome); options.setBuiltInZoomControls(!chrome); options.setDisplayZoomControls(false); options.setDefaultTextEncodingName("UTF-8");
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
+        if (!chrome) { view.removeJavascriptInterface("searchBoxJavaBridge_"); view.removeJavascriptInterface("accessibility"); view.removeJavascriptInterface("accessibilityTraversal"); }
+    }
+    private Tab active() { for (Tab tab : tabs) if (tab.id.equals(activeId)) return tab; return null; }
+    private Tab tabById(String id) { for (Tab tab : tabs) if (tab.id.equals(id)) return tab; throw new IllegalArgumentException("标签页不存在"); }
+    private void attach(Tab tab) {
+        if (tab.view != null) return;
+        WebView view = new WebView(this); configure(view, false); view.setBackgroundColor(Color.WHITE); view.setVisibility(View.GONE); tab.view = view;
+        view.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
+                if (!SafeHttp.webUrl(request.getUrl().toString())) { toast("已阻止脚本、本地文件或外部应用跳转"); return true; }
+                return false;
+            }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
+                String scheme = request.getUrl().getScheme(), host = request.getUrl().getHost();
+                if (host != null && (host.equals("appassets.androidplatform.net") || host.equals("localhost") || host.equals("127.0.0.1") || host.equals("::1") || host.equals("0.0.0.0"))) return blocked();
+                if (scheme == null || !(scheme.equals("https") || scheme.equals("http"))) return blocked();
+                return null;
+            }
+            @Override public void onPageStarted(WebView web, String url, Bitmap icon) {
+                if (HOME.equals(tab.url)) return;
+                if (!SafeHttp.webUrl(url)) { web.stopLoading(); tab.loading = false; tab.error = "已阻止不安全网页地址"; changed(); return; }
+                tab.url = url; tab.loading = true; tab.error = ""; changed(); positionPages();
+            }
+            @Override public void onPageFinished(WebView web, String url) { if (HOME.equals(tab.url) || !url.equals(web.getUrl())) return; tab.loading = false; if (SafeHttp.webUrl(url)) tab.url = url; tab.title = cleanTitle(web.getTitle(), tab.url); recordHistory(tab); saveSession(); changed(); positionPages(); }
+            @Override public void doUpdateVisitedHistory(WebView web, String url, boolean reload) { if (!HOME.equals(tab.url) && SafeHttp.webUrl(url)) { tab.url = url; changed(); saveSession(); } }
+            @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) { if (request.isForMainFrame() && !HOME.equals(tab.url)) { tab.loading = false; tab.error = error.getErrorCode() == ERROR_HOST_LOOKUP ? "无法解析此网站，请检查地址或代理设置" : error.getErrorCode() == ERROR_CONNECT ? "无法连接网站，请检查网络或代理" : "网页加载失败（" + error.getErrorCode() + "）"; changed(); positionPages(); } }
+            @Override public void onReceivedHttpError(WebView web, WebResourceRequest request, WebResourceResponse response) { if (request.isForMainFrame() && response.getStatusCode() >= 400) { tab.loading = false; changed(); } }
+            @Override public void onReceivedSslError(WebView web, SslErrorHandler handler, SslError error) { handler.cancel(); tab.loading = false; tab.error = "网站 TLS 证书无效，为保护安全已停止加载"; changed(); positionPages(); }
+            @Override public boolean onRenderProcessGone(WebView web, android.webkit.RenderProcessGoneDetail detail) { root.removeView(web); tab.view = null; tab.loaded = false; tab.loading = false; tab.error = "网页进程已退出，请刷新"; web.destroy(); changed(); return true; }
+        });
+        view.setWebChromeClient(new WebChromeClient() {
+            @Override public void onReceivedTitle(WebView web, String title) { if (HOME.equals(tab.url)) return; tab.title = cleanTitle(title, tab.url); changed(); }
+            @Override public void onProgressChanged(WebView web, int progress) { if (progress == 100) { tab.loading = false; changed(); } }
+            @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); toast("网页摄像头、麦克风等权限默认拒绝"); }
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) { callback.invoke(origin, false, false); }
+            @Override public boolean onShowFileChooser(WebView web, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) { callback.onReceiveValue(null); toast("此预览版暂未开放网页文件上传"); return true; }
+            @Override public boolean onCreateWindow(WebView parent, boolean dialog, boolean userGesture, Message resultMsg) {
+                if (!userGesture) return false;
+                WebView popup = new WebView(MainActivity.this); configure(popup, false);
+                popup.setWebViewClient(new WebViewClient() {
+                    @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) { String target = request.getUrl().toString(); if (SafeHttp.webUrl(target)) { Tab opened = newTab(); navigate(opened, target); } web.destroy(); return true; }
+                    @Override public void onPageStarted(WebView web, String url, Bitmap icon) { web.stopLoading(); if (SafeHttp.webUrl(url)) { Tab opened = newTab(); navigate(opened, url); } web.destroy(); }
+                });
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(popup); resultMsg.sendToTarget(); return true;
+            }
+        });
+        view.setDownloadListener((url, userAgent, disposition, mimeType, length) -> {
+            if (!SafeHttp.webUrl(url)) { toast("仅支持 HTTP／HTTPS 文件下载"); return; }
+            requestNotifications(); operations.execute(() -> { try { downloads.add(url); toast("下载已添加；离开应用会暂停"); } catch (Exception e) { toast(SafeHttp.error(e)); } });
+        });
+        root.addView(view, new FrameLayout.LayoutParams(1,1));
+    }
+    private Tab newTab() {
+        if (tabs.size() >= 40) throw new IllegalStateException("最多同时打开 40 个标签页");
+        Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; viewportVisible = false; positionPages(); saveSession(); changed(); return tab;
+    }
+    private void navigate(Tab tab, String input) {
+        String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine"))); tab.url = url; tab.error = "";
+        if (HOME.equals(url)) { if (tab.view != null) { tab.view.stopLoading(); tab.view.loadUrl("about:blank"); } tab.loading = false; tab.loaded = false; tab.title = "新标签页"; viewportVisible = false; }
+        else { attach(tab); tab.loaded = true; tab.loading = true; tab.title = cleanTitle(null, url); tab.view.loadUrl(url); }
+        positionPages(); saveSession(); changed();
+    }
+    private void switchTab(String id) { Tab tab = tabById(id); activeId = id; viewportVisible = false; if (!HOME.equals(tab.url) && !tab.loaded) navigate(tab, tab.url); else { positionPages(); changed(); } saveSession(); }
+    private void closeTab(String id) {
+        Tab tab = tabById(id); int index = tabs.indexOf(tab); tabs.remove(tab);
+        if (tab.view != null) { root.removeView(tab.view); tab.view.stopLoading(); tab.view.destroy(); }
+        if (tabs.isEmpty()) newTab(); else if (id.equals(activeId)) switchTab(tabs.get(Math.max(0,index - 1)).id);
+        positionPages(); saveSession(); changed();
+    }
+    private void viewport(JsonObject payload) {
+        double ratio = number(payload, "dpr", getResources().getDisplayMetrics().density); if (!Double.isFinite(ratio) || ratio < 0.5 || ratio > 6) ratio = getResources().getDisplayMetrics().density;
+        viewportX = (int) Math.max(0, Math.min(20000, number(payload,"x",0) * ratio)); viewportY = (int) Math.max(0, Math.min(20000, number(payload,"y",0) * ratio)); viewportWidth = (int) Math.max(0, Math.min(20000, number(payload,"width",0) * ratio)); viewportHeight = (int) Math.max(0, Math.min(20000, number(payload,"height",0) * ratio));
+        viewportVisible = payload.has("visible") && payload.get("visible").isJsonPrimitive() && payload.get("visible").getAsJsonPrimitive().isBoolean() && payload.get("visible").getAsBoolean(); positionPages();
+    }
+    private void positionPages() {
+        if (root == null || ui == null || destroyed) return;
+        Tab current = active(); int width = Math.min(viewportWidth,Math.max(0,root.getWidth()-viewportX)), height = Math.min(viewportHeight,Math.max(0,root.getHeight()-viewportY));
+        boolean promote = false;
+        for (Tab tab : tabs) if (tab.view != null) {
+            boolean show = foreground && tab == current && viewportVisible && !HOME.equals(tab.url) && tab.error.isEmpty() && width > 0 && height > 0;
+            if (show) {
+                FrameLayout.LayoutParams old = (FrameLayout.LayoutParams)tab.view.getLayoutParams();
+                if (old.width != width || old.height != height || old.leftMargin != viewportX || old.topMargin != viewportY) { FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(width,height); params.leftMargin = viewportX; params.topMargin = viewportY; tab.view.setLayoutParams(params); }
+                if (tab.view.getVisibility() != View.VISIBLE) tab.view.setVisibility(View.VISIBLE);
+                promote = true;
+            } else if (tab.view.getVisibility() != View.GONE) tab.view.setVisibility(View.GONE);
+        }
+        // Never reorder on every layout: bringToFront requests a layout itself and can otherwise form an endless loop.
+        if (promote && current != null && current.view != null && root.getChildAt(root.getChildCount()-1) != current.view) { ui.bringToFront(); current.view.bringToFront(); }
+        else if (!promote && root.getChildAt(root.getChildCount()-1) != ui) ui.bringToFront();
+    }
+    void pauseDownloads() { if (downloads != null) downloads.pauseAll(); }
+    void pauseNetworkPages() throws InterruptedException {
+        java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(() -> { for (Tab tab : tabs) if (tab.view != null) tab.view.stopLoading(); stopped.countDown(); });
+        if (!stopped.await(4,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("网页连接无法安全暂停");
+    }
+    void hideWebPages() { viewportVisible = false; for (Tab tab : tabs) if (!HOME.equals(tab.url)) { if (tab.view != null) tab.view.stopLoading(); tab.error = "代理内核已停止，请重新连接或明确断开后再刷新"; tab.loading = false; } positionPages(); }
+    void reloadNetworkPages() { main.post(() -> { for (Tab tab : tabs) if (tab.view != null && !HOME.equals(tab.url)) { tab.error = ""; tab.view.reload(); } changed(); positionPages(); }); }
+    Proxy proxyForDownloads() { return proxy.downloadProxy(); }
+    int downloadConnections() { return connectionCount; }
+    void changed() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(this::changed); return; }
+        if (destroyed || changeQueued) return; changeQueued = true;
+        main.postDelayed(() -> { changeQueued = false; if (!destroyed) send(Map.of("type","snapshot","data",snapshot())); }, 50);
+    }
+    private void send(Object message) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> send(message)); return; }
+        if (destroyed || ui == null || !ready) return;
+        ui.evaluateJavascript("window.micaReceive&&window.micaReceive(" + SafeHttp.JSON.toJson(SafeHttp.JSON.toJson(message)) + ")", null);
+    }
+    void toast(String message) { send(Map.of("type","toast","message",message == null ? "操作未完成" : message)); }
+    private Map<String,Object> snapshot() {
+        Map<String,Object> result = new LinkedHashMap<>(); result.put("platform","android"); result.put("version",BuildConfig.VERSION_NAME);
+        List<Map<String,Object>> values = new ArrayList<>();
+        for (Tab tab : tabs) { Map<String,Object> value = new LinkedHashMap<>(); value.put("id",tab.id); value.put("title",tab.title); value.put("url",tab.url); value.put("loading",tab.loading); value.put("canGoBack",tab.view != null && tab.view.canGoBack()); value.put("canGoForward",tab.view != null && tab.view.canGoForward()); if (!tab.error.isEmpty()) value.put("error",tab.error); values.add(value); }
+        result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot());
+        List<Map<String,Object>> summaries = new ArrayList<>(); for (MicaProxy.Profile profile : profiles) summaries.add(profile.summary()); result.put("profiles",summaries); result.put("proxy",proxy == null ? Map.of("enabled",false,"status","未连接","coreAvailable",false) : proxy.snapshot()); result.put("settings",new LinkedHashMap<>(settings)); return result;
+    }
+    private final class AndroidBridge {
+        @JavascriptInterface public void postMessage(String raw) {
+            if (raw == null || raw.length() > 3 * 1024 * 1024 || destroyed) return;
+            main.post(() -> {
+                String requestId = null;
+                try {
+                    if (ui == null || !UI_URL.equals(ui.getUrl())) throw new IllegalStateException("请求来源无效");
+                    ready = true;
+                    JsonObject message = SafeHttp.JSON.fromJson(raw, JsonObject.class); requestId = string(message,"requestId",""); String action = string(message,"action","");
+                    if (!requestId.matches("r[0-9]{1,12}") || action.length() > 40) throw new IllegalArgumentException("请求格式无效");
+                    JsonObject payload = message.has("payload") && message.get("payload").isJsonObject() ? message.getAsJsonObject("payload") : new JsonObject(); final String id = requestId;
+                    if (List.of("download","importProfile","removeProfile","connectProxy","disconnectProxy","selectNode","checkUpdate").contains(action)) {
+                        if (action.equals("download")) requestNotifications();
+                        operations.execute(() -> { try { Object value = asyncDispatch(action,payload); reply(id,value,null); } catch (Exception error) { reply(id,null,SafeHttp.error(error)); } });
+                    } else reply(requestId, dispatch(action,payload), null);
+                } catch (Exception error) { if (requestId != null) reply(requestId,null,SafeHttp.error(error)); }
+            });
+        }
+    }
+    private void reply(String id, Object result, String error) { Map<String,Object> response = new LinkedHashMap<>(); response.put("requestId",id); if (error == null) response.put("result",result); else response.put("error",error); send(response); }
+    private Object dispatch(String action, JsonObject payload) throws Exception {
+        switch (action) {
+            case "snapshot": return snapshot();
+            case "viewport": viewport(payload); return null;
+            case "newTab": return newTab().id;
+            case "switchTab": switchTab(string(payload,"id","")); return null;
+            case "closeTab": closeTab(string(payload,"id","")); return null;
+            case "navigate": navigate(active(),string(payload,"input","")); return null;
+            case "back": if (active().view != null && active().view.canGoBack()) { active().error = ""; active().view.goBack(); } return null;
+            case "forward": if (active().view != null && active().view.canGoForward()) { active().error = ""; active().view.goForward(); } return null;
+            case "reload": if (!HOME.equals(active().url)) { if (active().view == null) navigate(active(),active().url); else { active().error = ""; active().view.reload(); positionPages(); } } return null;
+            case "bookmark": {
+                String url = string(payload,"url",active().url); if (!SafeHttp.webUrl(url)) throw new IllegalArgumentException("当前页面无法收藏");
+                boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url"))); if (!removed) { if (bookmarks.size() >= 2000) throw new IllegalStateException("收藏已满，请先清理"); bookmarks.add(0, Map.of("title",url.equals(active().url) ? active().title : cleanTitle(null,url),"url",url,"time",System.currentTimeMillis())); } saveLocal(); changed(); return !removed;
+            }
+            case "removeBookmark": { String url = string(payload,"url",active().url); boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url"))); saveLocal(); changed(); return removed; }
+            case "clearHistory": history.clear(); saveLocal(); changed(); return null;
+            case "settings": {
+                String theme = string(payload,"theme",""); if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme);
+                int connections = (int) number(payload,"connections",connectionCount); if (List.of(2,4,8,16).contains(connections)) { connectionCount = connections; settings.put("connections",connections); }
+                String engine = string(payload,"searchEngine",""); if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine);
+                if (payload.has("restoreSession") && payload.get("restoreSession").isJsonPrimitive() && payload.get("restoreSession").getAsJsonPrimitive().isBoolean()) settings.put("restoreSession",payload.get("restoreSession").getAsBoolean());
+                saveLocal(); saveSession(); changed(); return null;
+            }
+            case "downloadAction": downloads.action(string(payload,"id",""),string(payload,"command",string(payload,"action",""))); return null;
+            case "openDownload": openDownload(string(payload,"id","")); return null;
+            case "openFolder": {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.externalstorage.documents/root/primary")).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try { startActivity(intent); } catch (ActivityNotFoundException e) { toast("文件位于应用专属 Downloads；请在已完成任务中打开或分享"); } return null;
+            }
+            case "openRelease": openOfficialRelease(string(payload,"url",RELEASE_PAGE)); return null;
+            case "openExternal": {
+                String url = SafeHttp.url(string(payload,"url",""),true).toString();
+                if (!(url.equals("https://github.com/smcloudcat/mica") || url.startsWith("https://github.com/smcloudcat/mica/"))) throw new IllegalArgumentException("只允许显式打开 Mica 官方项目页面");
+                confirmExternal(url); return null;
+            }
+            case "window": return null;
+            default: throw new IllegalArgumentException("不支持的原生操作");
+        }
+    }
+    private Object asyncDispatch(String action, JsonObject payload) throws Exception {
+        switch (action) {
+            case "download": if (payload.has("headers")) throw new IllegalArgumentException("不接受自定义下载请求头"); return downloads.add(string(payload,"url",""));
+            case "importProfile": {
+                if (profiles.size() >= 50) throw new IllegalStateException("订阅最多 50 个，请先清理旧项目");
+                String text = string(payload,"yaml",""); if (text.isBlank()) text = SafeHttp.text(SafeHttp.fetchPublic(string(payload,"url",""), SafeHttp.PROFILE_LIMIT,"text/yaml, application/yaml, text/plain"));
+                MicaProxy.Profile profile = MicaProxy.parse(text,string(payload,"name","我的订阅")); saveProfile(profile); profiles.add(profile); changed(); return profile.summary();
+            }
+            case "removeProfile": { MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId",""))); if (profile.id.equals(proxy.snapshot().get("profileId"))) proxy.disconnect(); profiles.remove(profile); new File(new File(getFilesDir(),"profiles"),profile.id + ".json").delete(); changed(); return null; }
+            case "connectProxy": { MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId",""))); proxy.connect(profile,string(payload,"node",profile.selected)); saveProfile(profile); return null; }
+            case "disconnectProxy": proxy.disconnect(); return null;
+            case "selectNode": { String profileId = string(payload,"profileId",string(payload,"id",String.valueOf(proxy.snapshot().get("profileId")))); MicaProxy.Profile profile = profileById(profileId); String name = string(payload,"node",string(payload,"name","")); boolean exists = false; for (Map<String,Object> node : profile.nodes) if (name.equals(node.get("name"))) exists = true; if (!exists) throw new IllegalArgumentException("节点不存在"); if (proxy.enabled()) proxy.connect(profile,name); else profile.selected = name; saveProfile(profile); changed(); return null; }
+            case "checkUpdate": return checkUpdate();
+            default: throw new IllegalArgumentException("不支持的异步操作");
+        }
+    }
+    private MicaProxy.Profile profileById(String id) { for (MicaProxy.Profile profile : profiles) if (profile.id.equals(id)) return profile; throw new IllegalArgumentException("订阅不存在"); }
+    private void saveProfile(MicaProxy.Profile profile) throws Exception {
+        File directory = new File(getFilesDir(),"profiles"); if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法建立私有订阅目录");
+        File file = new File(directory,profile.id + ".json"), temp = new File(directory,profile.id + ".tmp");
+        try (FileOutputStream output = new FileOutputStream(temp)) { output.write(SafeHttp.JSON.toJson(profile).getBytes(StandardCharsets.UTF_8)); output.getFD().sync(); }
+        if (!temp.renameTo(file)) throw new IllegalStateException("订阅无法保存");
+    }
+    private void loadProfiles() {
+        File[] files = new File(getFilesDir(),"profiles").listFiles(); if (files == null) return;
+        for (File file : files) { if (profiles.size() >= 50) break; if (!file.getName().matches("[a-f0-9-]{36}\\.json")) continue;
+            try (InputStream in = new FileInputStream(file)) { MicaProxy.Profile stored = SafeHttp.JSON.fromJson(SafeHttp.text(SafeHttp.limited(in,SafeHttp.PROFILE_LIMIT + 1024 * 1024)), MicaProxy.Profile.class); if (stored == null || stored.id == null || !file.getName().equals(stored.id + ".json")) continue; MicaProxy.Profile checked = MicaProxy.parse(SafeHttp.JSON.toJson(Map.of("proxies",stored.nodes)),stored.name); checked.id = stored.id; checked.updated = stored.updated; if (stored.selected != null) for (Map<String,Object> node : checked.nodes) if (stored.selected.equals(node.get("name"))) checked.selected = stored.selected; profiles.add(checked); } catch (Exception ignored) { }
+        } changed();
+    }
+    private void loadState() {
+        settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("restoreSession",true);
+        try { JsonObject saved = SafeHttp.JSON.fromJson(preferences.getString("settings","{}"),JsonObject.class); if (saved != null) { String theme = string(saved,"theme","system"), engine = string(saved,"searchEngine","bing"); if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme); if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine); int count = (int) number(saved,"connections",8); if (List.of(2,4,8,16).contains(count)) connectionCount = count; settings.put("connections",connectionCount); if (saved.has("restoreSession") && saved.get("restoreSession").isJsonPrimitive() && saved.get("restoreSession").getAsJsonPrimitive().isBoolean()) settings.put("restoreSession",saved.get("restoreSession").getAsBoolean()); } } catch (Exception ignored) {}
+        readRecords("bookmarks",bookmarks,2000); readRecords("history",history,2000);
+    }
+    private void readRecords(String key, List<Map<String,Object>> target, int limit) {
+        try { JsonArray array = SafeHttp.JSON.fromJson(preferences.getString(key,"[]"),JsonArray.class); if (array == null) return; for (JsonElement element : array) { if (target.size() >= limit) break; if (!element.isJsonObject()) continue; JsonObject record = element.getAsJsonObject(); String url = string(record,"url",""); if (!SafeHttp.webUrl(url)) continue; long time = (long) number(record,"time",0); if (time <= 0) continue; target.add(Map.of("title",cleanTitle(string(record,"title",""),url),"url",url,"time",time)); } } catch (Exception ignored) {}
+    }
+    private void restoreTabs() {
+        if (Boolean.TRUE.equals(settings.get("restoreSession"))) {
+            try { JsonArray array = SafeHttp.JSON.fromJson(preferences.getString("session","[]"),JsonArray.class); if (array != null) for (JsonElement item : array) { if (tabs.size() >= 20) break; if (!item.isJsonObject()) continue; String url = string(item.getAsJsonObject(),"url",""); if (!SafeHttp.webUrl(url)) continue; Tab tab = new Tab(); tab.url = url; tab.title = cleanTitle(string(item.getAsJsonObject(),"title",""),url); tabs.add(tab); } } catch (Exception ignored) {}
+        }
+        if (tabs.isEmpty()) { Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; } else { activeId = tabs.get(0).id; navigate(tabs.get(0),tabs.get(0).url); }
+    }
+    private void saveLocal() { preferences.edit().putString("settings",SafeHttp.JSON.toJson(settings)).putString("bookmarks",SafeHttp.JSON.toJson(bookmarks)).putString("history",SafeHttp.JSON.toJson(history)).apply(); }
+    private void saveSession() { List<Map<String,Object>> saved = new ArrayList<>(); if (Boolean.TRUE.equals(settings.get("restoreSession"))) for (Tab tab : tabs) if (SafeHttp.webUrl(tab.url) && saved.size() < 20) saved.add(Map.of("url",tab.url,"title",tab.title)); preferences.edit().putString("session",SafeHttp.JSON.toJson(saved)).apply(); }
+    private void recordHistory(Tab tab) { if (!SafeHttp.webUrl(tab.url) || !tab.error.isEmpty()) return; history.removeIf(item -> tab.url.equals(item.get("url"))); history.add(0,Map.of("url",tab.url,"title",tab.title,"time",System.currentTimeMillis())); while (history.size() > 2000) history.remove(history.size() - 1); saveLocal(); }
+    private static String cleanTitle(String title, String url) { String value = title; if (value == null || value.isBlank()) { try { value = SafeHttp.url(url,false).host(); } catch (Exception e) { value = "新标签页"; } } value = value.replaceAll("[\\p{Cntrl}]", " "); return value.substring(0,Math.min(160,value.length())); }
+    private static String string(JsonObject object,String key,String fallback) { try { if (object != null && object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isString()) return object.get(key).getAsString(); } catch (Exception ignored) {} return fallback; }
+    private static double number(JsonObject object,String key,double fallback) { try { if (object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isNumber()) { double value = object.get(key).getAsDouble(); return Double.isFinite(value) ? value : fallback; } } catch (Exception ignored) {} return fallback; }
+    private void requestNotifications() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},71); }
+    private void openDownload(String id) {
+        File file = downloads.completed(id); Uri uri = FileProvider.getUriForFile(this,getPackageName() + ".files",file);
+        String name = file.getName(); String extension = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT) : "";
+        String type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension); if (type == null) type = "application/octet-stream";
+        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri,type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivity(Intent.createChooser(intent,"打开已下载文件")); } catch (ActivityNotFoundException e) { toast("没有能打开该文件的应用"); }
+    }
+    private void openOfficialRelease(String raw) { String url = SafeHttp.url(raw,true).toString(); if (!(url.equals(RELEASE_PAGE) || url.equals(RELEASE_PAGE + "/") || url.startsWith(RELEASE_PAGE + "/tag/"))) throw new IllegalArgumentException("只允许打开 Mica 官方 GitHub Release 页面"); confirmExternal(url); }
+    private void confirmExternal(String url) { new AlertDialog.Builder(this).setTitle("打开官方项目页面？").setMessage("将在系统浏览器打开 GitHub 上的 Mica 页面。更新不会静默下载或安装。").setNegativeButton("取消",null).setPositiveButton("打开",(dialog,which) -> { try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); } catch (ActivityNotFoundException e) { toast("没有可打开链接的外部浏览器"); } }).show(); }
+    private Object checkUpdate() throws Exception {
+        byte[] bytes;
+        try { bytes = SafeHttp.fetchPublic(UPDATE_API,1024 * 1024,"application/vnd.github+json"); } catch (Exception e) { if (e.getMessage() != null && e.getMessage().contains("404")) return Map.of("available",false,"notes","目前还没有公开正式版本。可在官方仓库查看进展。","url",RELEASE_PAGE); throw e; }
+        JsonObject release = SafeHttp.JSON.fromJson(SafeHttp.text(bytes),JsonObject.class); String tag = string(release,"tag_name","");
+        if (!tag.matches("v?\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?")) throw new IllegalArgumentException("GitHub Release 版本号格式无效");
+        String page = string(release,"html_url",RELEASE_PAGE); if (!page.startsWith(RELEASE_PAGE + "/tag/")) page = RELEASE_PAGE;
+        Map<String,Object> result = new LinkedHashMap<>(); result.put("available",compareVersions(tag,BuildConfig.VERSION_NAME) > 0); result.put("version",tag); result.put("url",page); String body = string(release,"body",""); result.put("notes",body.substring(0,Math.min(body.length(),8000)));
+        if (release.has("assets") && release.get("assets").isJsonArray()) for (JsonElement item : release.getAsJsonArray("assets")) { if (!item.isJsonObject()) continue; JsonObject asset = item.getAsJsonObject(); String name = string(asset,"name",""), url = string(asset,"browser_download_url",""); if (name.matches("(?i).*-Android-arm64\\.apk") && url.startsWith(RELEASE_PAGE + "/download/")) { result.put("asset",Map.of("name",name,"size",(long)number(asset,"size",0),"url",url)); break; } }
+        return result;
+    }
+    static int compareVersions(String a,String b) {
+        Pattern pattern = Pattern.compile("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?$"); Matcher x = pattern.matcher(a), y = pattern.matcher(b); if (!x.matches() || !y.matches()) throw new IllegalArgumentException("版本号格式无效");
+        for (int i = 1; i <= 3; i++) { int compared = new java.math.BigInteger(x.group(i)).compareTo(new java.math.BigInteger(y.group(i))); if (compared != 0) return compared; }
+        String left = x.group(4), right = y.group(4); if (java.util.Objects.equals(left,right)) return 0; if (left == null) return 1; if (right == null) return -1;
+        String[] ls = left.split("\\."), rs = right.split("\\."); for (int i = 0; i < Math.max(ls.length,rs.length); i++) { if (i >= ls.length) return -1; if (i >= rs.length) return 1; if (ls[i].equals(rs[i])) continue; boolean ln = ls[i].matches("\\d+"), rn = rs[i].matches("\\d+"); if (ln && rn) return new java.math.BigInteger(ls[i]).compareTo(new java.math.BigInteger(rs[i])); if (ln != rn) return ln ? -1 : 1; return ls[i].compareTo(rs[i]); } return 0;
+    }
+    @Override protected void onResume() { super.onResume(); foreground = true; if (ui != null) ui.onResume(); for (Tab tab : tabs) if (tab.view != null) tab.view.onResume(); positionPages(); }
+    @Override protected void onPause() { foreground = false; if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); positionPages(); super.onPause(); }
+    @Override public void onBackPressed() { Tab tab = active(); if (tab != null && tab.view != null && viewportVisible && tab.view.canGoBack()) { tab.error = ""; tab.view.goBack(); } else if (tab != null && viewportVisible && !HOME.equals(tab.url)) navigate(tab,HOME); else super.onBackPressed(); }
+    @Override protected void onDestroy() {
+        destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> { try { proxy.disconnect(); } catch (Exception ignored) {} }); operations.shutdown();
+        for (Tab tab : tabs) if (tab.view != null) { tab.view.stopLoading(); root.removeView(tab.view); tab.view.destroy(); } tabs.clear();
+        if (ui != null) { ui.removeJavascriptInterface("MicaAndroid"); ui.stopLoading(); root.removeView(ui); ui.destroy(); ui = null; } main.removeCallbacksAndMessages(null); super.onDestroy();
+    }
+}

@@ -1,0 +1,10 @@
+const {spawn}=require('node:child_process');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const env={...process.env};
+delete env.ELECTRON_RUN_AS_NODE;
+delete env.NODE_OPTIONS;
+const executable=path.join(root,'node_modules/electron/dist',process.platform==='win32'?'electron.exe':'electron');
+const child=spawn(executable,[root,...process.argv.slice(2)],{cwd:root,env,stdio:'inherit',windowsHide:false});
+child.once('error',error=>{console.error(error.message);process.exitCode=1});
+child.once('exit',code=>{process.exitCode=code??1});
