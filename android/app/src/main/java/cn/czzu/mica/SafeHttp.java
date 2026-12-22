@@ -90,12 +90,13 @@ final class SafeHttp {
         while ((count = stream.read(buffer)) != -1) { if (out.size() + count > limit) throw new IOException("响应超过允许大小"); out.write(buffer, 0, count); }
         return out.toByteArray();
     }
-    static byte[] fetchPublic(String raw, int limit, String accept) throws IOException {
+    static byte[] fetchPublic(String raw, int limit, String accept) throws IOException { return fetchPublic(raw, limit, accept, "Mica/" + BuildConfig.VERSION_NAME + " Android"); }
+    static byte[] fetchPublic(String raw, int limit, String accept, String userAgent) throws IOException {
         HttpUrl current = url(raw, true);
         for (int hop = 0; hop <= 5; hop++) {
             // The same policy is enforced again by the socket resolver, not just a pre-flight DNS check.
             publicHost(current);
-            Request request = new Request.Builder().url(current).header("Accept", accept).header("User-Agent", "Mica/" + BuildConfig.VERSION_NAME + " Android").header("Accept-Encoding", "identity").build();
+            Request request = new Request.Builder().url(current).header("Accept", accept).header("User-Agent", userAgent).header("Accept-Encoding", "identity").build();
             try (Response response = MANAGEMENT.newCall(request).execute()) {
                 if (redirect(response.code())) {
                     HttpUrl next = response.header("Location") == null ? null : current.resolve(response.header("Location"));

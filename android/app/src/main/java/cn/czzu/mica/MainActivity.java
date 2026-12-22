@@ -311,8 +311,8 @@ public final class MainActivity extends Activity {
             case "download": if (payload.has("headers")) throw new IllegalArgumentException("不接受自定义下载请求头"); return downloads.add(string(payload,"url",""));
             case "importProfile": {
                 if (profiles.size() >= 50) throw new IllegalStateException("订阅最多 50 个，请先清理旧项目");
-                String text = string(payload,"yaml",""); if (text.isBlank()) text = SafeHttp.text(SafeHttp.fetchPublic(string(payload,"url",""), SafeHttp.PROFILE_LIMIT,"text/yaml, application/yaml, text/plain"));
-                MicaProxy.Profile profile = MicaProxy.parse(text,string(payload,"name","我的订阅")); saveProfile(profile); profiles.add(profile); changed(); return profile.summary();
+                String text = string(payload,"yaml",""); if (text.isBlank()) text = SafeHttp.text(SafeHttp.fetchPublic(string(payload,"url",""), SafeHttp.PROFILE_LIMIT,"text/yaml, application/yaml, text/plain", "clash-verge/v2"));
+                MicaProxy.Profile profile = MicaProxy.parseImport(text,string(payload,"name","我的订阅")); saveProfile(profile); profiles.add(profile); changed(); return profile.summary();
             }
             case "removeProfile": { MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId",""))); if (profile.id.equals(proxy.snapshot().get("profileId"))) proxy.disconnect(); profiles.remove(profile); new File(new File(getFilesDir(),"profiles"),profile.id + ".json").delete(); changed(); return null; }
             case "connectProxy": { MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId",""))); proxy.connect(profile,string(payload,"node",profile.selected)); saveProfile(profile); return null; }
@@ -332,7 +332,7 @@ public final class MainActivity extends Activity {
     private void loadProfiles() {
         File[] files = new File(getFilesDir(),"profiles").listFiles(); if (files == null) return;
         for (File file : files) { if (profiles.size() >= 50) break; if (!file.getName().matches("[a-f0-9-]{36}\\.json")) continue;
-            try (InputStream in = new FileInputStream(file)) { MicaProxy.Profile stored = SafeHttp.JSON.fromJson(SafeHttp.text(SafeHttp.limited(in,SafeHttp.PROFILE_LIMIT + 1024 * 1024)), MicaProxy.Profile.class); if (stored == null || stored.id == null || !file.getName().equals(stored.id + ".json")) continue; MicaProxy.Profile checked = MicaProxy.parse(SafeHttp.JSON.toJson(Map.of("proxies",stored.nodes)),stored.name); checked.id = stored.id; checked.updated = stored.updated; if (stored.selected != null) for (Map<String,Object> node : checked.nodes) if (stored.selected.equals(node.get("name"))) checked.selected = stored.selected; profiles.add(checked); } catch (Exception ignored) { }
+            try (InputStream in = new FileInputStream(file)) { MicaProxy.Profile stored = SafeHttp.JSON.fromJson(SafeHttp.text(SafeHttp.limited(in,SafeHttp.PROFILE_LIMIT + 1024 * 1024)), MicaProxy.Profile.class); if (stored == null || stored.id == null || !file.getName().equals(stored.id + ".json")) continue; MicaProxy.Profile checked = MicaProxy.parse(SafeHttp.JSON.toJson(Map.of("proxies",stored.nodes)),stored.name); checked.id = stored.id; checked.updated = stored.updated; checked.excludedUnsafeTls = Math.max(0,Math.min(3000,stored.excludedUnsafeTls)); if (stored.selected != null) for (Map<String,Object> node : checked.nodes) if (stored.selected.equals(node.get("name"))) checked.selected = stored.selected; profiles.add(checked); } catch (Exception ignored) { }
         } changed();
     }
     private void loadState() {

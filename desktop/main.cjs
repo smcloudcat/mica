@@ -15,7 +15,10 @@ const fs = require("node:fs");
 const fsp = fs.promises;
 const path = require("node:path");
 const crypto = require("node:crypto");
-if (process.argv.includes("--smoke-test"))
+const liveProxyTest = process.argv.includes("--live-proxy-test");
+let liveSubscription = liveProxyTest ? process.env.MICA_TEST_SUBSCRIPTION : null;
+if (liveProxyTest) delete process.env.MICA_TEST_SUBSCRIPTION;
+if (process.argv.includes("--smoke-test") || liveProxyTest)
   app.setPath(
     "userData",
     path.join(app.getPath("temp"), `mica-smoke-${crypto.randomUUID()}`),
@@ -24,6 +27,7 @@ const {
   normalizeUrl,
   httpUrl,
   parseProfile,
+  parseProfileImport,
   runtimeConfig,
   parseReleaseUpdate,
   publicAddress,
@@ -86,6 +90,7 @@ function snapshot() {
       count: p.nodes.length,
       updated: p.updated,
       nodes: p.nodes.map((n) => n.name),
+      excludedUnsafeTls: p.excludedUnsafeTls || 0,
     })),
     downloads: downloadManager ? downloadManager.snapshot() : [],
     tabs: state.tabs.map(({ view, ...tab }) => ({
@@ -845,7 +850,7 @@ async function startCore(profile, selected) {
       ["-d", dir, "-f", coreCfgFile, "-ext-ctl", `127.0.0.1:${coreController}`],
       {
         windowsHide: true,
-        stdio: [
+        stdio: liveProxyTest ? "ignore" : [
           "ignore",
           fs.openSync(path.join(dir, "mihomo.log"), "a"),
           fs.openSync(path.join(dir, "mihomo.log"), "a"),
@@ -1304,7 +1309,7 @@ async function dispatch(action, payload = {}) {
         if (/^[A-Za-z0-9+/_=-]{200,}$/.test(body.trim()))
           throw new Error("该订阅返回 Base64 格式；暂时只支持原始 Clash YAML");
       } else body = String(payload.yaml || "");
-      const nodes = parseProfile(body);
+      const { nodes, excludedUnsafeTls } = parseProfileImport(body);
       if (nodes.length > 3000) throw new Error("节点数量超出上限");
       const profile = {
         id: crypto.randomUUID(),
@@ -1312,12 +1317,13 @@ async function dispatch(action, payload = {}) {
         url: payload.url ? httpUrl(payload.url, true) : "",
         updated: Date.now(),
         nodes,
+        excludedUnsafeTls,
         selected: nodes[0].name,
       };
       state.profiles.push(profile);
       await saveProfiles();
       emitSnapshot();
-      return { id: profile.id, count: nodes.length };
+      return { id: profile.id, count: nodes.length, excludedUnsafeTls };
     }
     case "removeProfile": {
       const p = profileById(String(payload.id));
@@ -1453,8 +1459,23 @@ app.whenReady().then(async () => {
         app.once("will-quit", () => powerSaveBlocker.stop(id));
       } catch {}
     }
-    if (process.argv.includes("--smoke-test")) await smokeTest();
+    if (liveProxyTest) {
+      const subscription = liveSubscription;
+      liveSubscription = null;
+      await require("./live-proxy-test.cjs").run({
+        dispatch, activeTab, navigateTab, partition, controller: sendController,
+        downloads: downloadManager, profileById, startCore, stopCore, addDownload,
+        version: app.getVersion(), subscription,
+      });
+      app.quit();
+    } else if (process.argv.includes("--smoke-test")) await smokeTest();
   } catch (error) {
+    if (liveProxyTest) {
+      liveSubscription = null;
+      console.error("MICA_PRIVATE_LIVE_FAILED", require("./live-proxy-test.cjs").safeError(error));
+      app.exit(1);
+      return;
+    }
     console.error("Mica startup failed:", error);
     if (process.argv.includes("--smoke-test")) {
       app.exit(1);

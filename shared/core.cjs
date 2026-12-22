@@ -153,7 +153,7 @@ function safeFilename(value) {
     return `download-${Date.now()}`;
   return name;
 }
-function parseProfile(text) {
+function loadProfileNodes(text) {
   if (typeof text !== "string" || Buffer.byteLength(text) > 2 * 1024 * 1024)
     throw new Error("订阅须小于 2 MB");
   if (/(^|\s)[&*][\w-]+/.test(text))
@@ -168,8 +168,11 @@ function parseProfile(text) {
     throw new Error(
       "订阅需包含 1–3000 个 proxies 节点；暂不支持仅含 proxy-providers 或 Base64 链接的订阅",
     );
+  return config.proxies;
+}
+function sanitizeProfileNodes(proxies) {
   const names = new Set(["DIRECT", "REJECT", "Mica", "GLOBAL"]);
-  return config.proxies.map((raw) => {
+  return proxies.map((raw) => {
     if (!raw || typeof raw !== "object" || !NODE_TYPES.has(raw.type))
       throw new Error("包含暂不支持的节点类型");
     const name = String(raw.name || "").trim();
@@ -196,11 +199,21 @@ function parseProfile(text) {
       Object.entries(raw).filter(([key]) => FIELDS.has(key)),
     );
     node.name = name;
-    if (raw["skip-cert-verify"] === true)
+    if (raw["skip-cert-verify"] === true || raw["skip-cert-verify"] === "true")
       throw new Error("不接受关闭证书校验的节点，请修复订阅证书配置");
+    if (raw["skip-cert-verify"] !== undefined && typeof raw["skip-cert-verify"] !== "boolean")
+      throw new Error("节点证书校验选项必须为布尔值");
     node["skip-cert-verify"] = false;
     return node;
   });
+}
+function parseProfile(text) { return sanitizeProfileNodes(loadProfileNodes(text)); }
+function parseProfileImport(text) {
+  const raw = loadProfileNodes(text);
+  const candidates = raw.filter((node) => node?.["skip-cert-verify"] !== true && node?.["skip-cert-verify"] !== "true");
+  const excludedUnsafeTls = raw.length - candidates.length;
+  if (!candidates.length) throw new Error("订阅中的节点均要求关闭证书校验，已全部拒绝；请修复节点证书配置");
+  return { nodes: sanitizeProfileNodes(candidates), excludedUnsafeTls };
 }
 function runtimeConfig(nodes, port, controllerPort, secret, selected) {
   return {
@@ -306,6 +319,7 @@ module.exports = {
   httpUrl,
   safeFilename,
   parseProfile,
+  parseProfileImport,
   runtimeConfig,
   compareVersions,
   parseReleaseUpdate,

@@ -42,6 +42,19 @@ test("subscription parser rejects unsafe YAML and only accepts supported proxy n
     ),
   );
 });
+test("mixed subscription imports exclude rather than enable insecure TLS nodes", () => {
+  const { parseProfileImport } = require("../shared/core.cjs");
+  const source = "proxies:\n  - {name: safe, type: vmess, server: node.example.com, port: 443, tls: true}\n  - {name: unsafe, type: trojan, server: other.example.com, port: 443, skip-cert-verify: true}\n";
+  assert.throws(() => parseProfile(source));
+  const imported = parseProfileImport(source);
+  assert.equal(imported.excludedUnsafeTls, 1);
+  assert.deepEqual(imported.nodes.map(n => n.name), ["safe"]);
+  assert.equal(imported.nodes[0]["skip-cert-verify"], false);
+  assert.equal(parseProfileImport(source.replace("skip-cert-verify: true", "skip-cert-verify: 'true'")).excludedUnsafeTls, 1);
+  assert.throws(() => parseProfileImport("proxies:\n  - {name: unsafe, type: trojan, server: other.example.com, port: 443, skip-cert-verify: true}\n"));
+  assert.throws(() => parseProfileImport(source.replace("server: node.example.com", "server: 127.0.0.1")));
+  assert.throws(() => parseProfileImport(source.replace("tls: true", "skip-cert-verify: 'false'")));
+});
 test("subscription and node destinations exclude private, mapped and reserved addresses", () => {
   const { publicAddress, publicHostname } = require("../shared/core.cjs");
   for (const ip of [
@@ -180,6 +193,44 @@ test("Windows builds reserve distinct output directories without touching prior 
   assert.equal(fs.readFileSync(path.join(first, "old-artifact"), "utf8"), "keep");
   assert.equal(path.dirname(first), root);
   assert.equal(path.dirname(second), root);
+});
+test("private live diagnostics redact server data and validate trace responses", () => {
+  const { safeError, trace } = require("../desktop/live-proxy-test.cjs");
+  assert.equal(safeError(Object.assign(new Error("secret endpoint"), { code: "ECONNRESET" })), "ECONNRESET");
+  assert.equal(safeError(new Error("订阅请求超时")), "REQUEST_TIMEOUT");
+  assert.equal(safeError(new Error("request to https://private.invalid/token failed")), "NETWORK_OR_VALIDATION_FAILURE");
+  assert.equal(safeError(new Error("PRIVATE_SUBSCRIPTION_TOKEN_ABC123")), "NETWORK_OR_VALIDATION_FAILURE");
+  assert.equal(safeError(new Error("请求失败（HTTP 403）")), "HTTP_403");
+  assert.equal(trace("h=www.cloudflare.com\nip=203.0.113.9\n").ip, "203.0.113.9");
+  assert.throws(() => trace("<html>proxy error</html>"), /TRACE_RESPONSE_NOT_VERIFIED/);
+  assert.throws(() => trace("h=unexpected.example\nip=203.0.113.9\n"), /TRACE_RESPONSE_NOT_VERIFIED/);
+  assert.throws(() => trace("h=www.cloudflare.com\nip=not-an-ip\n"), /TRACE_RESPONSE_NOT_VERIFIED/);
+  assert.throws(() => trace("x".repeat(32769)), /INVALID_TRACE_BODY/);
+});
+test("private live import failure cleans up and never prints the supplied credential", async () => {
+  const { run } = require("../desktop/live-proxy-test.cjs");
+  const secret = "https://private.invalid/sub/private-test-token";
+  const lines = [];
+  const log = console.log;
+  let stopped = false;
+  const context = {
+    subscription: secret, version: "0.1.0", activeTab: () => ({}),
+    dispatch: async () => { throw Object.assign(new Error(secret), { code: "ECONNRESET" }); },
+    stopCore: async () => { stopped = true; },
+  };
+  try {
+    console.log = (...values) => lines.push(values.join(" "));
+    await assert.rejects(run(context), /PRIVATE_PROXY_TEST_FAILED/);
+  } finally { console.log = log; }
+  assert.equal(stopped, true);
+  assert.equal(context.subscription, undefined);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].includes(secret), false);
+  const report = JSON.parse(lines[0].slice("MICA_PRIVATE_LIVE_RESULT ".length));
+  assert.equal(report.importAccepted, false);
+  assert.equal(report.failure, "ECONNRESET");
+  assert.equal(report.privateProfileRemoved, true);
+  assert.deepEqual(report.attempts, []);
 });
 test("range downloader assembles independent slices with exact content", async (t) => {
   const data = Buffer.from(

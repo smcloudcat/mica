@@ -49,10 +49,11 @@ final class MicaProxy {
         String id = UUID.randomUUID().toString(), name;
         long updated = System.currentTimeMillis();
         List<Map<String, Object>> nodes = new ArrayList<>();
+        int excludedUnsafeTls;
         String selected;
         Map<String, Object> summary() {
             List<String> names = new ArrayList<>(); for (Map<String, Object> node : nodes) names.add((String) node.get("name"));
-            Map<String, Object> result = new LinkedHashMap<>(); result.put("id", id); result.put("name", name); result.put("updated", updated); result.put("count", nodes.size()); result.put("nodes", names); return result;
+            Map<String, Object> result = new LinkedHashMap<>(); result.put("id", id); result.put("name", name); result.put("updated", updated); result.put("count", nodes.size()); result.put("excludedUnsafeTls", excludedUnsafeTls); result.put("nodes", names); return result;
         }
     }
     private final MainActivity owner;
@@ -70,7 +71,9 @@ final class MicaProxy {
     Map<String, Object> snapshot() {
         Map<String, Object> result = new LinkedHashMap<>(); result.put("enabled", enabled); result.put("status", status); result.put("coreAvailable", available()); if (profileId != null) result.put("profileId", profileId); if (node != null) result.put("node", node); return result;
     }
-    static Profile parse(String text, String name) throws Exception {
+    static Profile parse(String text, String name) throws Exception { return parse(text, name, false); }
+    static Profile parseImport(String text, String name) throws Exception { return parse(text, name, true); }
+    private static Profile parse(String text, String name, boolean excludeUnsafeTls) throws Exception {
         if (text == null || text.getBytes(StandardCharsets.UTF_8).length > SafeHttp.PROFILE_LIMIT) throw new IllegalArgumentException("订阅须小于 2 MB");
         LoaderOptions options = new LoaderOptions(); options.setAllowDuplicateKeys(false); options.setMaxAliasesForCollections(0); options.setNestingDepthLimit(14); options.setCodePointLimit(SafeHttp.PROFILE_LIMIT);
         Yaml yaml = new Yaml(new SafeConstructor(options));
@@ -89,6 +92,7 @@ final class MicaProxy {
         for (Object entry : (List<?>) proxies) {
             if (!(entry instanceof Map)) throw new IllegalArgumentException("节点必须为对象");
             Map<?, ?> raw = (Map<?, ?>) entry;
+            if (excludeUnsafeTls && (Boolean.TRUE.equals(raw.get("skip-cert-verify")) || "true".equals(raw.get("skip-cert-verify")))) { profile.excludedUnsafeTls++; continue; }
             String type = String.valueOf(raw.get("type")), title = String.valueOf(raw.getOrDefault("name", null));
             if (!TYPES.contains(type)) throw new IllegalArgumentException("包含暂不支持的节点类型");
             if (title.equals("null") || title.isBlank() || title.length() > 150 || title.matches("(?s).*\\p{Cntrl}.*") || !names.add(title)) throw new IllegalArgumentException("节点名称为空、重复或为保留名称");
@@ -96,7 +100,8 @@ final class MicaProxy {
             String server = (String) raw.get("server"); SafeHttp.requirePublicHostname(server);
             if (server.matches("[0-9.]+") || server.contains(":")) { if (!SafeHttp.isPublic(InetAddress.getByName(server))) throw new IllegalArgumentException("节点不能指向本地、私有或保留网络"); }
             if (!(raw.get("port") instanceof Number) || ((Number) raw.get("port")).doubleValue() != ((Number) raw.get("port")).intValue() || ((Number) raw.get("port")).intValue() < 1 || ((Number) raw.get("port")).intValue() > 65535) throw new IllegalArgumentException("节点端口无效");
-            if (Boolean.TRUE.equals(raw.get("skip-cert-verify"))) throw new IllegalArgumentException("不接受关闭 TLS 证书校验的节点");
+            if (Boolean.TRUE.equals(raw.get("skip-cert-verify")) || "true".equals(raw.get("skip-cert-verify"))) throw new IllegalArgumentException("不接受关闭 TLS 证书校验的节点");
+            if (raw.containsKey("skip-cert-verify") && !(raw.get("skip-cert-verify") instanceof Boolean)) throw new IllegalArgumentException("节点证书校验选项必须为布尔值");
             Map<String, Object> clean = new LinkedHashMap<>();
             for (String field : FIELDS) if (raw.containsKey(field)) { Object value = raw.get(field); boundedValue(value, 0); clean.put(field, value); }
             for (Map.Entry<String, Set<String>> option : OPTIONS.entrySet()) if (raw.containsKey(option.getKey())) {
@@ -107,6 +112,7 @@ final class MicaProxy {
             }
             clean.put("port", ((Number) raw.get("port")).intValue()); clean.put("skip-cert-verify", false); profile.nodes.add(clean);
         }
+        if (profile.nodes.isEmpty()) throw new IllegalArgumentException("订阅中的节点均要求关闭证书校验，已全部拒绝；请修复节点证书配置");
         profile.selected = String.valueOf(profile.nodes.get(0).get("name")); return profile;
     }
     private static void boundedValue(Object value, int depth) {

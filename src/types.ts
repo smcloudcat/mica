@@ -26,6 +26,7 @@ export type Profile = {
   count: number;
   updated: number;
   nodes: string[];
+  excludedUnsafeTls?: number;
 };
 export type Snapshot = {
   platform: "windows" | "android" | "preview";

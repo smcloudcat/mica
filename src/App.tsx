@@ -1132,7 +1132,8 @@ export default function App() {
                           if (result !== undefined) {
                             setProfileUrl("");
                             setProfileYaml("");
-                            notify("订阅已导入");
+                            const excluded = Number((result as { excludedUnsafeTls?: number })?.excludedUnsafeTls || 0);
+                            notify(excluded > 0 ? `订阅已导入；已排除 ${excluded} 个要求关闭证书校验的节点` : "订阅已导入");
                           }
                         });
                       }}
@@ -1220,6 +1221,9 @@ export default function App() {
                             <p>
                               {profile.count} 个节点 · 更新于{" "}
                               {date(profile.updated)}
+                              {!!profile.excludedUnsafeTls && (
+                                <> · 已排除 {profile.excludedUnsafeTls} 个不安全证书配置节点</>
+                              )}
                             </p>
                           </div>
                           <div className="profile-actions">

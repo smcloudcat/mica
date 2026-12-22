@@ -29,6 +29,16 @@ public class SafeProfileTest {
         reject("x".repeat(SafeHttp.PROFILE_LIMIT + 1)); reject(VALID.replace("trojan","direct"));
         reject("proxies: !!java.net.URL ['https://example.com']");
     }
+    @Test public void mixedImportsExcludeInsecureTlsNodesWithoutEnablingThem() throws Exception {
+        String mixed = VALID + "  - name: unsafe\n    type: trojan\n    server: other.example.com\n    port: 443\n    skip-cert-verify: true\n";
+        MicaProxy.Profile imported = MicaProxy.parseImport(mixed,"test");
+        assertEquals(1,imported.nodes.size()); assertEquals(1,imported.excludedUnsafeTls);
+        assertEquals(Boolean.FALSE,imported.nodes.get(0).get("skip-cert-verify"));
+        assertEquals(1,MicaProxy.parseImport(mixed.replace("skip-cert-verify: true","skip-cert-verify: 'true'"),"test").excludedUnsafeTls);
+        assertThrows(IllegalArgumentException.class,() -> MicaProxy.parseImport(VALID + "    skip-cert-verify: true\n","test"));
+        assertThrows(IllegalArgumentException.class,() -> MicaProxy.parseImport(VALID + "    skip-cert-verify: 'false'\n","test"));
+        assertThrows(Exception.class,() -> MicaProxy.parseImport(mixed.replace("server: example.com","server: 127.0.0.1"),"test"));
+    }
     @Test public void localNetworkPolicyCoversMappedAndReservedAddresses() throws Exception {
         for (String host : new String[]{"127.0.0.1","10.0.0.1","172.31.1.1","192.168.1.1","100.64.0.1","169.254.169.254","::1","fc00::1","::ffff:127.0.0.1","198.18.0.1","2001:db8::1"}) assertFalse(host,SafeHttp.isPublic(InetAddress.getByName(host)));
         assertTrue(SafeHttp.isPublic(InetAddress.getByName("8.8.8.8")));

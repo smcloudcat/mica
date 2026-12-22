@@ -29,7 +29,7 @@ npm run cores
 
 脚本固定 Mihomo `v1.19.35`，同时验证官方资产 SHA-256 与解压后的二进制 SHA-256；获取精确源码 commit `af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0`，将源码归档、SHA-256 和 GPL 文本准备至 `release/`、`resources/licenses/`。`npm run cores -- --platform windows` 或 `--platform android` 可只取单端内核。内核、精确对应源码、APK、NSIS 为构建产物，不提交 Git；分发带内核安装包时必须一并保留对应源码及适用的完整 GPL/版权通知。
 
-Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127.0.0.1 代理，不修改系统代理、不启用 Android VPN/TUN、不共享连接至其他程序。订阅仅支持 HTTPS 获取或粘贴 Clash YAML 的 `proxies` 节点；不支持 Base64 URI 订阅和仅 `proxy-providers` 配置，不执行订阅 rules/DNS/TUN/scripts。禁止 `skip-cert-verify: true`，订阅限 2 MB，节点及订阅地址阻止私网/保留网段；连接时解析校验并固定所选节点 IP。订阅内容保存在本机应用目录，目前未实现独立的订阅密钥加密存储，请按敏感凭据保护本机账户。代理规则不会绕过主网关、隐藏 WebRTC/UDP，不能视为匿名或绝对不泄漏工具。
+Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127.0.0.1 代理，不修改系统代理、不启用 Android VPN/TUN、不共享连接至其他程序。订阅仅支持 HTTPS 获取或粘贴 Clash YAML 的 `proxies` 节点；不支持 Base64 URI 订阅和仅 `proxy-providers` 配置，不执行订阅 rules/DNS/TUN/scripts。请求订阅时双端使用一致的 Clash 兼容客户端标识以协商 YAML；对混合订阅仅排除要求 `skip-cert-verify: true` 的节点，并在导入提示及订阅卡中显示排除数量，绝不关闭证书校验；如果全部节点不安全则拒绝导入。订阅限 2 MB，节点及订阅地址阻止私网/保留网段；连接时解析校验并固定所选节点 IP。订阅内容保存在本机应用目录，目前未实现独立的订阅密钥加密存储，请按敏感凭据保护本机账户。代理规则不会绕过主网关、隐藏 WebRTC/UDP，不能视为匿名或绝对不泄漏工具。
 
 ## Android
 
