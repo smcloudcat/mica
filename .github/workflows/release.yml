@@ -19,6 +19,10 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - name: Install pinned Electron runtime explicitly
+        env:
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+        run: node node_modules/electron/install.js
       - run: npm test
       - run: npm run check:release
       - name: Fetch verified runtime and corresponding source
@@ -73,6 +77,9 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - run: npm ci
       - name: Validate paired versions and tag
