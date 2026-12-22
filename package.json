@@ -23,6 +23,7 @@
     "android:build": "npm run build && npm run android:sync && node scripts/android-build.cjs",
     "dist:win": "npm run build && node scripts/build-windows.cjs",
     "check:legal": "node scripts/check-legal.cjs",
+    "check:release": "node scripts/verify-release.cjs",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {

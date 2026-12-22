@@ -25,7 +25,7 @@ const {
   httpUrl,
   parseProfile,
   runtimeConfig,
-  compareVersions,
+  parseReleaseUpdate,
   publicAddress,
   publicHostname,
 } = require("../shared/core.cjs");
@@ -1174,37 +1174,14 @@ async function getUpdate() {
   if (response.status === 404)
     return {
       available: false,
-      notes: "目前还没有公开的正式版本。请到 GitHub 仓库查看项目进展。",
+      channel: "stable",
+      message: "目前还没有公开的正式版本；预览草稿不会出现在稳定更新通道。",
+      url: "https://github.com/smcloudcat/mica/releases/",
     };
   if (!response.ok)
     throw new Error(`GitHub 请求失败（HTTP ${response.status}），请稍后再试。`);
-  const data = await response.json();
-  if (
-    typeof data.tag_name !== "string" ||
-    !/^(?:v)?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(data.tag_name)
-  )
-    throw new Error("GitHub Release 的版本号格式无效");
-  const assets = Array.isArray(data.assets) ? data.assets : [];
-  const suffix =
-    process.platform === "win32"
-      ? /-Windows-x64-Setup\.exe$/i
-      : /-Android-arm64\.apk$/i;
-  const asset = assets.find(
-    (a) =>
-      suffix.test(a.name) &&
-      validExternal(a.browser_download_url, { httpsOnly: true }),
-  );
-  return {
-    available: compareVersions(data.tag_name, current) > 0,
-    version: data.tag_name,
-    url: validExternal(data.html_url, { httpsOnly: true })
-      ? data.html_url
-      : null,
-    asset: asset
-      ? { name: asset.name, size: asset.size, url: asset.browser_download_url }
-      : null,
-    notes: String(data.body || "").slice(0, 8000),
-  };
+  const bytes = await readBodyLimited(response, 1024 * 1024);
+  return parseReleaseUpdate(JSON.parse(bytes.toString("utf8")), current);
 }
 async function dispatch(action, payload = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload))

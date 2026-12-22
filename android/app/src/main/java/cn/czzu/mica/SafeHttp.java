@@ -26,6 +26,11 @@ import okhttp3.Response;
 final class SafeHttp {
     static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
     static final int PROFILE_LIMIT = 2 * 1024 * 1024;
+    static final class HttpStatusException extends IOException {
+        private static final long serialVersionUID = 1L;
+        final int status;
+        HttpStatusException(int status) { super("服务器请求失败（HTTP " + status + "）"); this.status = status; }
+    }
     static final Dns PUBLIC_DNS = hostname -> {
         requirePublicHostname(hostname);
         List<InetAddress> addresses = Arrays.asList(InetAddress.getAllByName(hostname));
@@ -90,14 +95,14 @@ final class SafeHttp {
         for (int hop = 0; hop <= 5; hop++) {
             // The same policy is enforced again by the socket resolver, not just a pre-flight DNS check.
             publicHost(current);
-            Request request = new Request.Builder().url(current).header("Accept", accept).header("User-Agent", "Mica/0.1.0 Android").header("Accept-Encoding", "identity").build();
+            Request request = new Request.Builder().url(current).header("Accept", accept).header("User-Agent", "Mica/" + BuildConfig.VERSION_NAME + " Android").header("Accept-Encoding", "identity").build();
             try (Response response = MANAGEMENT.newCall(request).execute()) {
                 if (redirect(response.code())) {
                     HttpUrl next = response.header("Location") == null ? null : current.resolve(response.header("Location"));
                     if (next == null) throw new IOException("重定向缺少有效目标");
                     current = url(next.toString(), true); continue;
                 }
-                if (!response.isSuccessful()) throw new IOException("服务器请求失败（HTTP " + response.code() + "）");
+                if (!response.isSuccessful()) throw new HttpStatusException(response.code());
                 if (response.body() == null || response.body().contentLength() > limit) throw new IOException("响应为空或超过大小限制");
                 return limited(response.body().byteStream(), limit);
             }

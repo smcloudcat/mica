@@ -275,6 +275,7 @@ export default function App() {
     version?: string;
     url?: string;
     notes?: string;
+    message?: string;
   } | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
@@ -1485,10 +1486,10 @@ export default function App() {
                         <strong>检查新版本</strong>
                         <p>
                           {update
-                            ? update.available
+                            ? update.message || (update.available
                               ? `发现新版本 ${update.version}`
-                              : update.notes || "当前已是最新版本"
-                            : "通过 GitHub Releases 获取版本信息"}
+                              : "当前已是最新正式版本")
+                            : "通过 GitHub Releases 稳定通道检查；预览草稿不参与更新"}
                         </p>
                       </div>
                       <button

@@ -20,28 +20,44 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: npm run check:release
       - name: Fetch verified runtime and corresponding source
         run: npm run cores -- --platform windows
       - name: Build install wizard without publishing
+        id: windows
         run: npm run dist:win
-      - name: Produce checksums
+      - name: Verify packaged application starts
+        timeout-minutes: 3
         shell: pwsh
+        env:
+          MICA_WINDOWS_DIRECTORY: ${{ steps.windows.outputs.directory }}
         run: |
-          $installer = Get-ChildItem release -Filter '*-Windows-x64-Setup.exe' | Select-Object -First 1
-          if (-not $installer -or $installer.Length -lt 30000000) { throw 'Installer missing or invalid' }
-          Copy-Item LICENSE release/LICENSE-Mica.txt
-          Copy-Item resources/licenses/mihomo-LICENSE.txt release/LICENSE-mihomo.txt
-          Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256 | ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), $installer.Name } | Set-Content -Encoding ascii "release/$($installer.Name).sha256"
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue
+          $exe = Join-Path $env:MICA_WINDOWS_DIRECTORY 'win-unpacked/Mica.exe'
+          $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru -RedirectStandardOutput release/windows-smoke.log -RedirectStandardError release/windows-smoke-error.log
+          if ($process.ExitCode -ne 0) { throw "Packaged application failed: $($process.ExitCode)" }
+          if (-not (Select-String -Path release/windows-smoke.log -Pattern 'MICA_SMOKE_OK')) { throw 'Packaged smoke verification missing' }
       - uses: actions/upload-artifact@v4
         with:
           name: Mica-windows-x64
           path: |
-            release/*-Windows-x64-Setup.exe
-            release/*.blockmap
-            release/*.sha256
-            release/*-SOURCE.tar.gz
-            release/LICENSE-*.txt
+            ${{ steps.windows.outputs.directory }}/*-Windows-x64-Setup.exe
+            ${{ steps.windows.outputs.directory }}/*.blockmap
+            ${{ steps.windows.outputs.directory }}/*.sha256
+            ${{ steps.windows.outputs.directory }}/*-SOURCE.tar.gz
+            ${{ steps.windows.outputs.directory }}/LICENSE-*.txt
+            ${{ steps.windows.outputs.directory }}/NOTICE-*.txt
+            ${{ steps.windows.outputs.directory }}/THIRD_PARTY_NOTICES.md
+            ${{ steps.windows.outputs.directory }}/build-manifest.json
           if-no-files-found: error
+      - name: Keep packaged smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mica-windows-smoke-logs
+          path: release/windows-smoke*.log
+          if-no-files-found: ignore
 
   android:
     name: Android arm64 development preview
@@ -58,14 +74,20 @@ jobs:
           java-version: "25"
       - uses: android-actions/setup-android@v3
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: npm ci
+      - name: Validate paired versions and tag
+        id: versions
+        run: npm run check:release
       - name: Build shared UI and fetch verified core
-        run: npm ci && npm run build && npm run cores -- --platform android && npm run android:sync
+        run: npm run build && npm run cores -- --platform android && npm run android:sync
       - name: Build and test installable development APK
         working-directory: android
         run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug --no-daemon
       - name: Stage APK and checksum
+        env:
+          MICA_ANDROID_ARTIFACT: ${{ steps.versions.outputs.android_artifact }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk release/Mica-0.1.0-dev-Android-arm64.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release/$MICA_ANDROID_ARTIFACT"
           cp LICENSE release/LICENSE-Mica.txt
           cp resources/licenses/mihomo-LICENSE.txt release/LICENSE-mihomo.txt
           cd release
@@ -91,8 +113,28 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: Mica-windows-x64
           path: release
-          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mica-android-arm64-dev
+          path: release
+      - name: Verify final payload checksums
+        working-directory: release
+        run: |
+          sha256sum --check Mica-*-Windows-x64-Setup.exe.sha256
+          sha256sum --check SHA256SUMS-android.txt
+          sha256sum --check mihomo-*-SOURCE.tar.gz.sha256
+          python3 - <<'PY'
+          import glob, hashlib, json
+          from pathlib import Path
+          manifest = json.loads(Path('build-manifest.json').read_text())
+          installer = Path(manifest['installer']).name
+          actual = hashlib.sha256(Path(installer).read_bytes()).hexdigest()
+          source = Path(glob.glob('mihomo-*-SOURCE.tar.gz')[0])
+          assert actual == manifest['sha256'], 'Installer manifest mismatch'
+          assert hashlib.sha256(source.read_bytes()).hexdigest() == manifest['sourceSha256'], 'Merged source mismatch'
+          PY
       - uses: softprops/action-gh-release@v2
         with:
           draft: true

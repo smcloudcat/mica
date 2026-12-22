@@ -241,37 +241,63 @@ function runtimeConfig(nodes, port, controllerPort, secret, selected) {
     rules: ["MATCH,Mica"],
   };
 }
+function parseVersion(value) {
+  if (typeof value !== "string" || value.length > 128) return null;
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const pre = match[4]?.split(".");
+  if (pre?.some((part) => /^0\d+$/.test(part))) return null;
+  return { numbers: match.slice(1, 4).map(BigInt), pre };
+}
 function compareVersions(a, b) {
-  const parse = (v) => {
-    const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(
-      String(v),
-    );
-    return match
-      ? { numbers: match.slice(1, 4).map(Number), pre: match[4] }
-      : null;
-  };
-  const aa = parse(a),
-    bb = parse(b);
+  const aa = parseVersion(a), bb = parseVersion(b);
   if (!aa || !bb) throw new Error("版本号格式无效");
   for (let i = 0; i < 3; i++)
     if (aa.numbers[i] !== bb.numbers[i])
       return aa.numbers[i] > bb.numbers[i] ? 1 : -1;
-  if (aa.pre === bb.pre) return 0;
+  if (!aa.pre && !bb.pre) return 0;
   if (!aa.pre) return 1;
   if (!bb.pre) return -1;
-  const x = aa.pre.split("."),
-    y = bb.pre.split(".");
+  const x = aa.pre, y = bb.pre;
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     if (x[i] === y[i]) continue;
     if (x[i] === undefined) return -1;
     if (y[i] === undefined) return 1;
-    if (/^\d+$/.test(x[i]) && /^\d+$/.test(y[i]))
-      return Number(x[i]) > Number(y[i]) ? 1 : -1;
-    if (/^\d+$/.test(x[i])) return -1;
-    if (/^\d+$/.test(y[i])) return 1;
+    const xn = /^\d+$/.test(x[i]), yn = /^\d+$/.test(y[i]);
+    if (xn && yn) return BigInt(x[i]) > BigInt(y[i]) ? 1 : -1;
+    if (xn !== yn) return xn ? -1 : 1;
     return x[i] > y[i] ? 1 : -1;
   }
   return 0;
+}
+function parseReleaseUpdate(data, current) {
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw new Error("GitHub Release 响应格式无效");
+  const version = parseVersion(data.tag_name);
+  if (!version || version.pre || data.draft !== false || data.prerelease !== false)
+    throw new Error("稳定更新通道只接受已公开的正式版本");
+  const tag = data.tag_name;
+  const base = "https://github.com/smcloudcat/mica/releases";
+  const page = `${base}/tag/${encodeURIComponent(tag)}`;
+  if (data.html_url !== page) throw new Error("GitHub Release 不是 Mica 官方发布页");
+  const name = `Mica-${tag.replace(/^v/, "")}-Windows-x64-Setup.exe`;
+  const url = `${base}/download/${encodeURIComponent(tag)}/${name}`;
+  const asset = (Array.isArray(data.assets) ? data.assets : []).find((item) =>
+    item && item.name === name && item.state === "uploaded" &&
+    Number.isSafeInteger(item.size) && item.size > 0 && item.browser_download_url === url,
+  );
+  const newer = compareVersions(tag, current) > 0;
+  return {
+    available: newer && !!asset,
+    version: tag,
+    url: page,
+    asset: asset ? { name, size: asset.size, url } : null,
+    channel: "stable",
+    message: !newer ? "当前已是最新正式版本" : asset
+      ? `发现新版本 ${tag}；请在官方发布页核验后安装。`
+      : `正式版本 ${tag} 暂未提供有效的 Windows x64 安装包。`,
+    notes: String(data.body || "").slice(0, 8000),
+  };
 }
 module.exports = {
   publicAddress,
@@ -282,4 +308,5 @@ module.exports = {
   parseProfile,
   runtimeConfig,
   compareVersions,
+  parseReleaseUpdate,
 };

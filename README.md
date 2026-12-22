@@ -52,9 +52,13 @@ adb shell monkey -p cn.czzu.mica.dev 1
 npm run dist:win
 ```
 
-需本地能下载与运行 electron-builder 对应 Electron x64 二进制、完整构建 NSIS 依赖。安装包提供安装目录选项和标准 Windows 安装流程。当前生成物**未进行代码签名**，受信任的 Authenticode 证书及签名 CI 流程尚未配置；Windows SmartScreen 可能提示风险。
+需本地能下载与运行 electron-builder 对应 Electron x64 二进制、完整构建 NSIS 依赖。每次构建写入全新的 `release/windows-<唯一后缀>/`，不会清理或复用旧的 `release/win-unpacked`；最新成功产物路径记录在 `release/windows-build.json`。独立目录包含安装器、SHA-256、构建 manifest、对应内核源码和许可；保留整个目录以便核验。安装包提供安装目录选项和标准 Windows 安装流程。当前生成物**未进行代码签名**，受信任的 Authenticode 证书及签名 CI 流程尚未配置；Windows SmartScreen 可能提示风险。
 
-在 GitHub Actions 创建 `v*.*.*` tag 后，Windows 与 Android 构建流生成平台安装包、APK 和 SHA-256 校验和，创建 GitHub Release 草稿。GitHub 托管的安装包不是经过签名的自动更新器：用户从官方 Releases 页面核验校验和并决定安装。App 内只读取 GitHub `/releases/latest` 并提供官方发布页链接，不会静默下载、写入启动项或自行执行升级。
+在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后仍只创建**预发布草稿**，不会自动公开或变成正式版。正式 Android 发行还需要持久 release 签名、递增的 `versionCode`、覆盖安装与数据保留验收；仅修改 tag 不满足这些条件。
+
+应用内检查更新**只读取 GitHub `/releases/latest` 稳定通道**，不会发现草稿或预发布。因此在尚无公开正式版时，显示「暂无公开正式版本」是预期，不能算已验证真实版本升级。更新元数据必须属于本仓库精确 tag 发布页，并具有该版本、该平台的有效已上传安装包；缺包不会提示「可以升级」。Android `.dev` 开发包与生产包隔离，仅匹配 `-dev-Android-arm64.apk`，不会宣传生产 APK 可直接覆盖开发应用；即使存在新开发包，签名连续性仍须另外验证。
+
+GitHub 托管的安装包不是签名自动更新器：用户从官方 Releases 页面核验 SHA-256 并决定安装。App 只提供已校验的官方发布页链接，不会静默下载、写入启动项或自行执行升级。发布说明与检查状态分开显示，避免把 Release 正文当成「已是最新」状态。
 
 ## 技术边界
 

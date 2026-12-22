@@ -98,6 +98,89 @@ test("update versions compare prereleases and release versions", () => {
   assert.equal(compareVersions("1.0.0-beta.2", "1.0.0-beta.10"), -1);
   assert.throws(() => compareVersions("latest", "1.0.0"));
 });
+test("semantic versions reject ambiguous identifiers and compare large numbers exactly", () => {
+  for (const invalid of ["01.2.3", "1.02.3", "1.2.03", "1.2.3-rc..1", "1.2.3-01", "1.2.3+meta", "1.2.3-", "1.2.3\n", "1.2.3\r\n", "1.2.3-" + "a".repeat(129)])
+    assert.throws(() => compareVersions(invalid, "1.0.0"), undefined, invalid);
+  assert.equal(compareVersions("9007199254740993.0.0", "9007199254740992.0.0"), 1);
+  assert.equal(compareVersions("1.0.0-9007199254740993", "1.0.0-9007199254740992"), 1);
+  assert.equal(compareVersions("1.0.0-beta", "1.0.0-beta"), 0);
+  assert.equal(compareVersions("1.0.0-1", "1.0.0-alpha"), -1);
+});
+function releaseFixture() {
+  const name = "Mica-1.2.3-Windows-x64-Setup.exe";
+  return {
+    tag_name: "v1.2.3", draft: false, prerelease: false,
+    html_url: "https://github.com/smcloudcat/mica/releases/tag/v1.2.3",
+    body: "Changes, not a version-check status.",
+    assets: [{ name, size: 123456789, state: "uploaded", browser_download_url: `https://github.com/smcloudcat/mica/releases/download/v1.2.3/${name}` }],
+  };
+}
+test("stable update requires a matching official Windows installer", () => {
+  const { parseReleaseUpdate } = require("../shared/core.cjs");
+  const result = parseReleaseUpdate(releaseFixture(), "0.1.0");
+  assert.equal(result.available, true);
+  assert.equal(result.asset.name, "Mica-1.2.3-Windows-x64-Setup.exe");
+  assert.equal(result.channel, "stable");
+  assert.notEqual(result.message, result.notes);
+  assert.equal(parseReleaseUpdate(releaseFixture(), "1.2.3").available, false);
+  assert.equal(parseReleaseUpdate(releaseFixture(), "1.3.0").available, false);
+  for (const change of [
+    (r) => { r.assets = []; },
+    (r) => { r.assets[0].name = "Mica-1.2.2-Windows-x64-Setup.exe"; },
+    (r) => { r.assets[0].size = 0; },
+    (r) => { r.assets[0].state = "new"; },
+    (r) => { r.assets[0].browser_download_url += "?redirect=external"; },
+    (r) => { r.assets[0].browser_download_url = "https://github.com.evil.test/smcloudcat/mica/releases/download/v1.2.3/a.exe"; },
+    (r) => { r.assets[0].browser_download_url = "https://evil.test/asset.exe"; },
+    (r) => { r.assets[0].browser_download_url = r.assets[0].browser_download_url.replace("v1.2.3", "v1.2.2"); },
+  ]) {
+    const release = releaseFixture(); change(release);
+    const update = parseReleaseUpdate(release, "0.1.0");
+    assert.equal(update.available, false);
+    assert.equal(update.asset, null);
+    assert.match(update.message, /安装包/);
+  }
+});
+test("stable update rejects drafts, previews, malformed metadata and unofficial pages", () => {
+  const { parseReleaseUpdate } = require("../shared/core.cjs");
+  for (const change of [
+    (r) => { r.draft = true; },
+    (r) => { r.prerelease = true; },
+    (r) => { delete r.draft; },
+    (r) => { r.tag_name = "v1.2.3-rc.1"; },
+    (r) => { r.tag_name = "v01.2.3"; },
+    (r) => { r.html_url = "https://github.com.evil.test/smcloudcat/mica/releases/tag/v1.2.3"; },
+    (r) => { r.html_url += "#other"; },
+    (r) => { r.html_url = "https://user@github.com/smcloudcat/mica/releases/tag/v1.2.3"; },
+  ]) {
+    const release = releaseFixture(); change(release);
+    assert.throws(() => parseReleaseUpdate(release, "0.1.0"));
+  }
+  for (const invalid of [null, [], "release"])
+    assert.throws(() => parseReleaseUpdate(invalid, "0.1.0"));
+});
+test("release inputs gate tag and paired versions without promoting development APKs", () => {
+  const { validateReleaseInputs } = require("../scripts/verify-release.cjs");
+  const gradle = "versionName '0.1.0'\nversionCode 1\ndebug { applicationIdSuffix '.dev'; versionNameSuffix '-dev' }";
+  const result = validateReleaseInputs({ version: "0.1.0" }, gradle, "refs/tags/v0.1.0");
+  assert.equal(result.androidArtifact, "Mica-0.1.0-dev-Android-arm64.apk");
+  assert.throws(() => validateReleaseInputs({ version: "0.1.0" }, gradle, "refs/tags/v0.2.0"));
+  assert.throws(() => validateReleaseInputs({ version: "0.2.0" }, gradle));
+  assert.throws(() => validateReleaseInputs({ version: "0.1.0" }, gradle.replace("versionCode 1", "versionCode 0")));
+  assert.throws(() => validateReleaseInputs({ version: "0.1.0" }, gradle.replace("'.dev'", "'.test'")));
+});
+test("Windows builds reserve distinct output directories without touching prior artifacts", (t) => {
+  const { createOutputDirectory } = require("../scripts/build-windows.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mica-build-dir-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const first = createOutputDirectory(root);
+  fs.writeFileSync(path.join(first, "old-artifact"), "keep");
+  const second = createOutputDirectory(root);
+  assert.notEqual(first, second);
+  assert.equal(fs.readFileSync(path.join(first, "old-artifact"), "utf8"), "keep");
+  assert.equal(path.dirname(first), root);
+  assert.equal(path.dirname(second), root);
+});
 test("range downloader assembles independent slices with exact content", async (t) => {
   const data = Buffer.from(
     Array.from({ length: 2097152 }, (_, i) => (i * 13 + 87) % 256),

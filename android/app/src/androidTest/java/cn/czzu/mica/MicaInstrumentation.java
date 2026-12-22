@@ -86,7 +86,21 @@ public final class MicaInstrumentation extends Instrumentation {
             await("real HTTP file download", "window.__lastNativeSnapshot&&window.__lastNativeSnapshot.downloads.some(d=>d.id==='"+downloadId+"'&&d.status==='completed')",30000);
             note("DOWNLOAD_OK id="+downloadId);
             invoke("downloadAction","{\"id\":\""+downloadId+"\",\"command\":\"remove\"}");
-            evaluate(chrome,"document.querySelector('[aria-label=\"偏好设置\"]').click()"); screenshot("settings");
+            evaluate(chrome,"document.querySelector('[aria-label=\"偏好设置\"]').click()");
+            await("settings update controls","document.querySelector('.update-row button')!==null",5000);
+            // Click the real settings control and observe its native promise; do not fabricate update metadata.
+            evaluate(chrome,"(()=>{window.__nativeUpdateCheck=null;const nativeInvoke=mica.invoke.bind(mica);mica.invoke=(action,payload)=>{const promise=nativeInvoke(action,payload);if(action==='checkUpdate')promise.then(value=>window.__nativeUpdateCheck={ok:true,value},error=>window.__nativeUpdateCheck={ok:false,error:error.message});return promise};const button=document.querySelector('.update-row button');button.scrollIntoView({block:'center'});button.click();return true})()");
+            await("real stable channel update response","window.__nativeUpdateCheck!==null",60000);
+            JsonObject updateReply = SafeHttp.JSON.fromJson(evaluate(chrome,"window.__nativeUpdateCheck"),JsonObject.class);
+            require(updateReply.get("ok").getAsBoolean(),"real stable update request succeeds: "+updateReply);
+            JsonObject update = updateReply.getAsJsonObject("value");
+            require(!update.get("available").getAsBoolean(),"draft-only repository does not advertise an Android update");
+            require("stable".equals(update.get("channel").getAsString()),"only stable latest channel is checked");
+            require("https://github.com/smcloudcat/mica/releases".equals(update.get("url").getAsString()),"404 falls back to official release page");
+            require(update.get("message").getAsString().contains("暂无公开正式版本"),"404 has explicit no-public-release status, not already-current status");
+            require(update.get("notes").getAsString().isEmpty(),"status is separate from release notes");
+            await("no release status rendered in settings","document.querySelector('.update-row p').textContent.includes('暂无公开正式版本')&&!document.querySelector('.update-banner')",5000);
+            note("UPDATE_NO_PUBLIC_RELEASE_OK "+update); screenshot("settings-update-no-release");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) { note("MICA_DEVICE_SMOKE_FAILED " + error); result.putString("stream",log.toString()); finish(Activity.RESULT_CANCELED,result); }
     }

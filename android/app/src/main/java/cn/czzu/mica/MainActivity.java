@@ -44,6 +44,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -362,21 +365,67 @@ public final class MainActivity extends Activity {
     }
     private void openOfficialRelease(String raw) { String url = SafeHttp.url(raw,true).toString(); if (!(url.equals(RELEASE_PAGE) || url.equals(RELEASE_PAGE + "/") || url.startsWith(RELEASE_PAGE + "/tag/"))) throw new IllegalArgumentException("只允许打开 Mica 官方 GitHub Release 页面"); confirmExternal(url); }
     private void confirmExternal(String url) { new AlertDialog.Builder(this).setTitle("打开官方项目页面？").setMessage("将在系统浏览器打开 GitHub 上的 Mica 页面。更新不会静默下载或安装。").setNegativeButton("取消",null).setPositiveButton("打开",(dialog,which) -> { try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); } catch (ActivityNotFoundException e) { toast("没有可打开链接的外部浏览器"); } }).show(); }
-    private Object checkUpdate() throws Exception {
+    private Map<String,Object> checkUpdate() throws IOException {
         byte[] bytes;
-        try { bytes = SafeHttp.fetchPublic(UPDATE_API,1024 * 1024,"application/vnd.github+json"); } catch (Exception e) { if (e.getMessage() != null && e.getMessage().contains("404")) return Map.of("available",false,"notes","目前还没有公开正式版本。可在官方仓库查看进展。","url",RELEASE_PAGE); throw e; }
-        JsonObject release = SafeHttp.JSON.fromJson(SafeHttp.text(bytes),JsonObject.class); String tag = string(release,"tag_name","");
-        if (!tag.matches("v?\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?")) throw new IllegalArgumentException("GitHub Release 版本号格式无效");
-        String page = string(release,"html_url",RELEASE_PAGE); if (!page.startsWith(RELEASE_PAGE + "/tag/")) page = RELEASE_PAGE;
-        Map<String,Object> result = new LinkedHashMap<>(); result.put("available",compareVersions(tag,BuildConfig.VERSION_NAME) > 0); result.put("version",tag); result.put("url",page); String body = string(release,"body",""); result.put("notes",body.substring(0,Math.min(body.length(),8000)));
-        if (release.has("assets") && release.get("assets").isJsonArray()) for (JsonElement item : release.getAsJsonArray("assets")) { if (!item.isJsonObject()) continue; JsonObject asset = item.getAsJsonObject(); String name = string(asset,"name",""), url = string(asset,"browser_download_url",""); if (name.matches("(?i).*-Android-arm64\\.apk") && url.startsWith(RELEASE_PAGE + "/download/")) { result.put("asset",Map.of("name",name,"size",(long)number(asset,"size",0),"url",url)); break; } }
-        return result;
+        try { bytes = SafeHttp.fetchPublic(UPDATE_API,1024 * 1024,"application/vnd.github+json"); }
+        catch (IOException error) { return updateFailure(error,BuildConfig.DEBUG); }
+        return parseReleaseUpdate(SafeHttp.JSON.fromJson(SafeHttp.text(bytes),JsonObject.class),BuildConfig.VERSION_NAME,BuildConfig.DEBUG);
+    }
+    static Map<String,Object> updateFailure(IOException error,boolean development) throws IOException {
+        if (!(error instanceof SafeHttp.HttpStatusException) || ((SafeHttp.HttpStatusException)error).status != 404) throw error;
+        Map<String,Object> result = new LinkedHashMap<>(); result.put("available",false); result.put("channel","stable"); result.put("url",RELEASE_PAGE); result.put("notes","");
+        result.put("message",updateMessage("暂无公开正式版本；目前仅检查 GitHub 稳定通道，草稿和预发布不参与更新。",development)); return result;
+    }
+    private static String updateMessage(String message,boolean development) {
+        return development ? message + " 当前为 .dev 开发预览包；仅匹配开发 APK，需手动核验安装。同一调试签名无法保证，可能不能覆盖安装；生产包不会覆盖 .dev。" : message;
+    }
+    static Map<String,Object> parseReleaseUpdate(JsonObject release,String current,boolean development) {
+        if (release == null) throw new IllegalArgumentException("GitHub Release 响应格式无效");
+        String tag = string(release,"tag_name",""); Matcher version = parseVersion(tag);
+        if (version.group(4) != null || !explicitFalse(release,"draft") || !explicitFalse(release,"prerelease")) throw new IllegalArgumentException("稳定更新通道只接受已公开的正式版本");
+        String page = SafeHttp.url(RELEASE_PAGE,true).newBuilder().addPathSegment("tag").addPathSegment(tag).build().toString();
+        if (!page.equals(string(release,"html_url",""))) throw new IllegalArgumentException("GitHub Release 不是 Mica 官方发布页");
+        String base = tag.startsWith("v") ? tag.substring(1) : tag;
+        String appVersion = base + (development ? "-dev" : ""), name = "Mica-" + appVersion + "-Android-arm64.apk";
+        String download = SafeHttp.url(RELEASE_PAGE,true).newBuilder().addPathSegment("download").addPathSegment(tag).addPathSegment(name).build().toString();
+        Map<String,Object> matched = null;
+        if (release.has("assets") && release.get("assets").isJsonArray()) for (JsonElement item : release.getAsJsonArray("assets")) {
+            if (!item.isJsonObject()) continue; JsonObject asset = item.getAsJsonObject(); long size = releaseAssetSize(asset);
+            if (name.equals(string(asset,"name","")) && "uploaded".equals(string(asset,"state","")) && size > 0 && download.equals(string(asset,"browser_download_url",""))) {
+                matched = Map.of("name",name,"size",size,"url",download); break;
+            }
+        }
+        // A stable tag may contain a .dev artifact; compare that APK's version, not the stable tag.
+        boolean newer = compareVersions(appVersion,current) > 0;
+        String message = matched == null ? "正式版本 " + tag + " 暂未提供有效的 Android arm64 " + (development ? ".dev 开发" : "生产") + "安装包。"
+            : !newer ? "当前已是最新" + (development ? "开发预览包（稳定通道）" : "正式版本") + "。"
+            : "发现" + (development ? "匹配 .dev 的开发预览包 " + appVersion : "新正式版本 " + tag) + "；请在官方发布页核验后手动安装。";
+        Map<String,Object> result = new LinkedHashMap<>(); result.put("available",newer && matched != null); result.put("version",tag); result.put("url",page); result.put("asset",matched); result.put("channel","stable"); result.put("message",updateMessage(message,development));
+        String body = string(release,"body",""); result.put("notes",body.substring(0,Math.min(body.length(),8000))); return result;
+    }
+    private static boolean explicitFalse(JsonObject object,String key) {
+        JsonElement value = object.get(key); return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean() && !value.getAsBoolean();
+    }
+    private static long releaseAssetSize(JsonObject asset) {
+        JsonElement value = asset.get("size");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber() || value.getAsString().length() > 32) return 0;
+        try { long size = new BigDecimal(value.getAsString()).longValueExact(); return size > 0 && size <= 9007199254740991L ? size : 0; }
+        catch (ArithmeticException | NumberFormatException ignored) { return 0; }
+    }
+    // Same bounded SemVer subset as shared/core.cjs: optional v, no build metadata, max 128 characters.
+    private static final Pattern VERSION_PATTERN = Pattern.compile("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$");
+    private static Matcher parseVersion(String value) {
+        if (value == null || value.length() > 128) throw new IllegalArgumentException("版本号格式无效（最多 128 字符，不支持 build metadata）");
+        Matcher parsed = VERSION_PATTERN.matcher(value);
+        if (!parsed.matches()) throw new IllegalArgumentException("版本号格式无效（不支持 build metadata）");
+        if (parsed.group(4) != null) for (String identifier : parsed.group(4).split("\\.",-1)) if (identifier.matches("0[0-9]+")) throw new IllegalArgumentException("数字预发布标识符不得有前导零");
+        return parsed;
     }
     static int compareVersions(String a,String b) {
-        Pattern pattern = Pattern.compile("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?$"); Matcher x = pattern.matcher(a), y = pattern.matcher(b); if (!x.matches() || !y.matches()) throw new IllegalArgumentException("版本号格式无效");
-        for (int i = 1; i <= 3; i++) { int compared = new java.math.BigInteger(x.group(i)).compareTo(new java.math.BigInteger(y.group(i))); if (compared != 0) return compared; }
+        Matcher x = parseVersion(a), y = parseVersion(b);
+        for (int i = 1; i <= 3; i++) { int compared = new BigInteger(x.group(i)).compareTo(new BigInteger(y.group(i))); if (compared != 0) return compared; }
         String left = x.group(4), right = y.group(4); if (java.util.Objects.equals(left,right)) return 0; if (left == null) return 1; if (right == null) return -1;
-        String[] ls = left.split("\\."), rs = right.split("\\."); for (int i = 0; i < Math.max(ls.length,rs.length); i++) { if (i >= ls.length) return -1; if (i >= rs.length) return 1; if (ls[i].equals(rs[i])) continue; boolean ln = ls[i].matches("\\d+"), rn = rs[i].matches("\\d+"); if (ln && rn) return new java.math.BigInteger(ls[i]).compareTo(new java.math.BigInteger(rs[i])); if (ln != rn) return ln ? -1 : 1; return ls[i].compareTo(rs[i]); } return 0;
+        String[] ls = left.split("\\.",-1), rs = right.split("\\.",-1); for (int i = 0; i < Math.max(ls.length,rs.length); i++) { if (i >= ls.length) return -1; if (i >= rs.length) return 1; if (ls[i].equals(rs[i])) continue; boolean ln = ls[i].matches("[0-9]+"), rn = rs[i].matches("[0-9]+"); if (ln && rn) return new BigInteger(ls[i]).compareTo(new BigInteger(rs[i])); if (ln != rn) return ln ? -1 : 1; return ls[i].compareTo(rs[i]); } return 0;
     }
     @Override protected void onResume() { super.onResume(); foreground = true; if (ui != null) ui.onResume(); for (Tab tab : tabs) if (tab.view != null) tab.view.onResume(); positionPages(); }
     @Override protected void onPause() { foreground = false; if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); positionPages(); super.onPause(); }
