@@ -88,13 +88,14 @@ public final class MainActivity extends Activity {
     private AlertDialog pendingInstall, pendingDebugging;
     private String activeId;
     private boolean ready, destroyed, foreground, changeQueued, viewportVisible, webDebuggingEnabled;
+    private boolean restoringSession = true;
     private Boolean appliedNightMode;
     private int requestedNightMode = Integer.MIN_VALUE;
     private int viewportX, viewportY, viewportWidth, viewportHeight;
     private int connectionCount = 8;
     private static final class Tab {
         String id = UUID.randomUUID().toString(), title = "新标签页", url = HOME, error = "";
-        boolean loading, loaded, scriptBlocked;
+        boolean loading, loaded, scriptBlocked, titleReady;
         WebView view;
     }
     @Override public void onCreate(Bundle saved) {
@@ -159,18 +160,29 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageStarted(WebView web, String url, Bitmap icon) {
                 if (HOME.equals(tab.url)) return;
+                tab.titleReady = false;
                 if (!SafeHttp.webUrl(url)) { web.stopLoading(); tab.loading = false; tab.error = "已阻止不安全网页地址"; changed(); return; }
                 tab.url = url; tab.loading = true; tab.error = ""; tab.scriptBlocked = false; changed(); positionPages();
             }
-            @Override public void onPageFinished(WebView web, String url) { if (HOME.equals(tab.url) || !url.equals(web.getUrl())) return; tab.loading = false; if (SafeHttp.webUrl(url)) tab.url = url; tab.title = cleanTitle(web.getTitle(), tab.url); recordHistory(tab); saveSession(); changed(); positionPages(); injectUserScripts(tab,web,url); }
+            @Override public void onPageFinished(WebView web, String url) {
+                if (HOME.equals(tab.url) || !url.equals(web.getUrl())) return;
+                tab.loading = false;
+                if (tab.error.isEmpty() && !tab.scriptBlocked && SafeHttp.webUrl(url)) {
+                    tab.url = url; tab.title = cleanTitle(web.getTitle(), tab.url); tab.titleReady = true; recordHistory(tab);
+                }
+                saveSession(); changed(); positionPages(); injectUserScripts(tab,web,url);
+            }
             @Override public void doUpdateVisitedHistory(WebView web, String url, boolean reload) { if (!HOME.equals(tab.url) && SafeHttp.webUrl(url)) { tab.url = url; changed(); saveSession(); } }
-            @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) { if (request.isForMainFrame() && !HOME.equals(tab.url)) { tab.loading = false; tab.error = error.getErrorCode() == ERROR_HOST_LOOKUP ? "无法解析此网站，请检查地址或代理设置" : error.getErrorCode() == ERROR_CONNECT ? "无法连接网站，请检查网络或代理" : "网页加载失败（" + error.getErrorCode() + "）"; changed(); positionPages(); } }
-            @Override public void onReceivedHttpError(WebView web, WebResourceRequest request, WebResourceResponse response) { if (request.isForMainFrame() && response.getStatusCode() >= 400) { tab.loading = false; tab.scriptBlocked = true; changed(); } }
-            @Override public void onReceivedSslError(WebView web, SslErrorHandler handler, SslError error) { handler.cancel(); tab.loading = false; tab.error = "网站 TLS 证书无效，为保护安全已停止加载"; changed(); positionPages(); }
-            @Override public boolean onRenderProcessGone(WebView web, android.webkit.RenderProcessGoneDetail detail) { root.removeView(web); tab.view = null; tab.loaded = false; tab.loading = false; tab.error = "网页进程已退出，请刷新"; web.destroy(); changed(); return true; }
+            @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) { if (request.isForMainFrame() && !HOME.equals(tab.url)) { tab.loading = false; tab.titleReady = false; tab.error = error.getErrorCode() == ERROR_HOST_LOOKUP ? "无法解析此网站，请检查地址或代理设置" : error.getErrorCode() == ERROR_CONNECT ? "无法连接网站，请检查网络或代理" : "网页加载失败（" + error.getErrorCode() + "）"; changed(); positionPages(); } }
+            @Override public void onReceivedHttpError(WebView web, WebResourceRequest request, WebResourceResponse response) { if (request.isForMainFrame() && response.getStatusCode() >= 400) { tab.loading = false; tab.titleReady = false; tab.scriptBlocked = true; changed(); } }
+            @Override public void onReceivedSslError(WebView web, SslErrorHandler handler, SslError error) { handler.cancel(); tab.loading = false; tab.titleReady = false; tab.error = "网站 TLS 证书无效，为保护安全已停止加载"; changed(); positionPages(); }
+            @Override public boolean onRenderProcessGone(WebView web, android.webkit.RenderProcessGoneDetail detail) { root.removeView(web); tab.view = null; tab.loaded = false; tab.loading = false; tab.titleReady = false; tab.error = "网页进程已退出，请刷新"; web.destroy(); changed(); return true; }
         });
         view.setWebChromeClient(new WebChromeClient() {
-            @Override public void onReceivedTitle(WebView web, String title) { if (HOME.equals(tab.url)) return; tab.title = cleanTitle(title, tab.url); changed(); }
+            @Override public void onReceivedTitle(WebView web, String title) {
+                if (HOME.equals(tab.url) || !tab.titleReady || !tab.error.isEmpty() || tab.scriptBlocked || !tab.url.equals(web.getUrl())) return;
+                tab.title = cleanTitle(title, tab.url); saveSession(); changed();
+            }
             @Override public void onProgressChanged(WebView web, int progress) { if (progress == 100) { tab.loading = false; changed(); } }
             @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); toast("网页摄像头、麦克风等权限默认拒绝"); }
             @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) { callback.invoke(origin, false, false); }
@@ -202,12 +214,17 @@ public final class MainActivity extends Activity {
         Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; viewportVisible = false; positionPages(); saveSession(); changed(); return tab;
     }
     private void navigate(Tab tab, String input) {
-        String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine"))); tab.url = url; tab.error = "";
+        String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine"))); tab.url = url; tab.error = ""; tab.titleReady = false; tab.scriptBlocked = false;
         if (HOME.equals(url)) { if (tab.view != null) { tab.view.stopLoading(); tab.view.loadUrl("about:blank"); } tab.loading = false; tab.loaded = false; tab.title = "新标签页"; viewportVisible = false; }
-        else { attach(tab); tab.loaded = true; tab.loading = true; tab.title = cleanTitle(null, url); tab.view.loadUrl(url); }
+        else { tab.title = cleanTitle(null, url); tab.loaded = false; loadExisting(tab); }
         positionPages(); saveSession(); changed();
     }
-    private void switchTab(String id) { Tab tab = tabById(id); activeId = id; viewportVisible = false; if (!HOME.equals(tab.url) && !tab.loaded) navigate(tab, tab.url); else { positionPages(); changed(); } saveSession(); }
+    /** Restore/switch lazy pages without replacing their persisted title or rewriting the session mid-restore. */
+    private void loadExisting(Tab tab) {
+        if (HOME.equals(tab.url) || tab.loaded) return;
+        attach(tab); tab.loaded = true; tab.loading = true; tab.titleReady = false; tab.scriptBlocked = false; tab.error = ""; tab.view.loadUrl(tab.url);
+    }
+    private void switchTab(String id) { Tab tab = tabById(id); activeId = id; viewportVisible = false; loadExisting(tab); positionPages(); changed(); saveSession(); }
     private void closeTab(String id) {
         Tab tab = tabById(id); int index = tabs.indexOf(tab); tabs.remove(tab);
         if (tab.view != null) { root.removeView(tab.view); tab.view.stopLoading(); tab.view.destroy(); }
@@ -467,14 +484,28 @@ public final class MainActivity extends Activity {
         try { JsonArray array = SafeHttp.JSON.fromJson(preferences.getString(key,"[]"),JsonArray.class); if (array == null) return; for (JsonElement element : array) { if (target.size() >= limit) break; if (!element.isJsonObject()) continue; JsonObject record = element.getAsJsonObject(); String url = string(record,"url",""); if (!SafeHttp.webUrl(url)) continue; long time = (long) number(record,"time",0); if (time <= 0) continue; target.add(Map.of("title",cleanTitle(string(record,"title",""),url),"url",url,"time",time)); } } catch (Exception ignored) {}
     }
     private void restoreTabs() {
-        if (Boolean.TRUE.equals(settings.get("restoreSession"))) {
-            try { JsonArray array = SafeHttp.JSON.fromJson(preferences.getString("session","[]"),JsonArray.class); if (array != null) for (JsonElement item : array) { if (tabs.size() >= 20) break; if (!item.isJsonObject()) continue; String url = string(item.getAsJsonObject(),"url",""); if (!SafeHttp.webUrl(url)) continue; Tab tab = new Tab(); tab.url = url; tab.title = cleanTitle(string(item.getAsJsonObject(),"title",""),url); tabs.add(tab); } } catch (Exception ignored) {}
-        }
-        if (tabs.isEmpty()) { Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; } else { activeId = tabs.get(0).id; navigate(tabs.get(0),tabs.get(0).url); }
+        restoringSession = true;
+        try {
+            SessionState.State saved = SessionState.decode(Boolean.TRUE.equals(settings.get("restoreSession")) ? preferences.getString("session","[]") : "[]");
+            for (SessionState.Entry entry : saved.tabs) {
+                if (!HOME.equals(entry.url) && !SafeHttp.webUrl(entry.url)) continue;
+                Tab tab = new Tab(); tab.id = entry.id; tab.url = entry.url; tab.title = entry.title; tabs.add(tab);
+            }
+            activeId = saved.activeId;
+            if (tabs.isEmpty()) { Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; }
+            else if (active() == null) activeId = tabs.get(0).id;
+            // The full ordered session and active identity exist before a WebView can emit callbacks.
+            loadExisting(active());
+        } finally { restoringSession = false; }
     }
     private void saveLocal() { preferences.edit().putString("settings",SafeHttp.JSON.toJson(settings)).putString("bookmarks",SafeHttp.JSON.toJson(bookmarks)).putString("history",SafeHttp.JSON.toJson(history)).apply(); }
-    private void saveSession() { List<Map<String,Object>> saved = new ArrayList<>(); if (Boolean.TRUE.equals(settings.get("restoreSession"))) for (Tab tab : tabs) if (SafeHttp.webUrl(tab.url) && saved.size() < 20) saved.add(Map.of("url",tab.url,"title",tab.title)); preferences.edit().putString("session",SafeHttp.JSON.toJson(saved)).apply(); }
-    private void recordHistory(Tab tab) { if (!SafeHttp.webUrl(tab.url) || !tab.error.isEmpty()) return; history.removeIf(item -> tab.url.equals(item.get("url"))); history.add(0,Map.of("url",tab.url,"title",tab.title,"time",System.currentTimeMillis())); while (history.size() > 2000) history.remove(history.size() - 1); saveLocal(); }
+    private void saveSession() {
+        if (restoringSession || !Boolean.TRUE.equals(settings.get("restoreSession"))) return;
+        List<SessionState.Entry> saved = new ArrayList<>();
+        for (Tab tab : tabs) saved.add(new SessionState.Entry(tab.id,tab.url,tab.title));
+        preferences.edit().putString("session",SessionState.encode(saved,activeId)).apply();
+    }
+    private void recordHistory(Tab tab) { if (!SafeHttp.webUrl(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked || !tab.titleReady) return; history.removeIf(item -> tab.url.equals(item.get("url"))); history.add(0,Map.of("url",tab.url,"title",tab.title,"time",System.currentTimeMillis())); while (history.size() > 2000) history.remove(history.size() - 1); saveLocal(); }
     private static String cleanTitle(String title, String url) { String value = title; if (value == null || value.isBlank()) { try { value = SafeHttp.url(url,false).host(); } catch (Exception e) { value = "新标签页"; } } value = value.replaceAll("[\\p{Cntrl}]", " "); return value.substring(0,Math.min(160,value.length())); }
     private static String string(JsonObject object,String key,String fallback) { try { if (object != null && object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isString()) return object.get(key).getAsString(); } catch (Exception ignored) {} return fallback; }
     private static double number(JsonObject object,String key,double fallback) { try { if (object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isNumber()) { double value = object.get(key).getAsDouble(); return Double.isFinite(value) ? value : fallback; } } catch (Exception ignored) {} return fallback; }

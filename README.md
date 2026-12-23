@@ -37,7 +37,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.2.0-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.2.1-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -48,7 +48,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.2.0` 对应 `versionCode=2`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.2.1` 对应 `versionCode=3`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
@@ -57,6 +57,12 @@ node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-releas
 校验独立检查 applicationId、版本名/码、非调试属性、APK v2/v3 签名及持久证书 SHA-256（`resources/android-release-certificate.sha256` 是可公开指纹，不是私钥）。本机 Windows 可使用 `scripts/android-release.ps1 -Initialize` 创建**仓库外**持久 PKCS12 身份，`-Build` 仅在当前构建进程解封密码并构建/验签；已有目录绝不覆盖。默认目录为用户主目录 `.mica-signing/mica-release`。初始化由使用者明确执行，不会在 npm/CI 中自动生成发布身份。
 
 **必须另行安全备份私钥及可恢复的密码。** 当前密码以 Windows DPAPI CurrentUser 保护，只能由当前 Windows 账户/机器解封；复制 `.clixml` 到新电脑不等于密码备份。重装系统、丢失账户或密钥都可能使已安装发布版无法继续更新。不要将整个签名目录放进安装包、Git 或日志。本仓库不自动上传密钥到 GitHub；云端签名 job 仅在 workflow_dispatch 显式选择 `signed_android=true` 时使用 `android-release` 环境，需要维护者设置环境审批保护与 `MICA_KEYSTORE_BASE64`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_PASSWORD`、`MICA_KEY_ALIAS` Secrets；未设置会失败，不能自动生成临时发布密钥。默认云端构建仍是隔离 `.dev` 开发包，签名 job 不会公开 Release。签名仅标识同一发布者，不等于商店上架、独立安全审计或已完成跨版本升级验收。
+
+## 标签页与重启恢复
+
+开启「恢复上次的标签页」后，0.2.1 在两端按原顺序保存最多 40 个标签，包括新标签页、重复网址和当前选中的标签。达到上限时请先关闭不再需要的标签；不会静默丢掉第 41 页。重启只加载当前网页，其他网页在选中时加载。恢复的是地址和标题，不包括网页表单、滚动位置或未提交的内容。
+
+从 0.2.0 升级时只能迁移旧版实际保存的网页记录。旧版未保存的空白标签、原始标签 ID 和选中位置无法还原。Windows 同一配置目录重复启动会唤回已有窗口，不会自动打开第二个进程参数中的网址；正常退出会暂停未完成下载。
 
 ## 开发者模式、脚本插件与主题
 

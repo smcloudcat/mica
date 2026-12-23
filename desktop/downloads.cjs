@@ -11,6 +11,8 @@ class DownloadManager {
     this.connections = connections;
     this.items = [];
     this.running = new Map();
+    this.shuttingDown = false;
+    this.shutdownPromise = null;
     fs.mkdirSync(directory, { recursive: true });
     try {
       this.items = JSON.parse(fs.readFileSync(statePath, "utf8")).map(
@@ -33,7 +35,7 @@ class DownloadManager {
   persist(force = false) {
     if (!force && Date.now() - this.lastEmit < 220) return;
     this.lastEmit = Date.now();
-    const temp = `${this.statePath}.tmp`;
+    const temp = `${this.statePath}.${process.pid}.tmp`;
     fs.writeFileSync(
       temp,
       JSON.stringify(this.items.map(({ headers, ...item }) => item)),
@@ -42,6 +44,7 @@ class DownloadManager {
     this.emit();
   }
   async add(url, options = {}) {
+    if (this.shuttingDown) throw new Error("浏览器正在退出，不能添加下载");
     url = httpUrl(url);
     if (this.items.length >= 100)
       throw new Error("请先清理部分下载任务（最多 100 个）");
@@ -74,6 +77,7 @@ class DownloadManager {
     return id;
   }
   pump() {
+    if (this.shuttingDown) return;
     for (const item of this.items)
       if (
         this.running.size < 3 &&
@@ -306,6 +310,7 @@ class DownloadManager {
     }
   }
   async action(id, command) {
+    if (this.shuttingDown && command === "resume") throw new Error("浏览器正在退出，不能继续下载");
     const item = this.items.find((i) => i.id === id);
     if (!item) throw new Error("下载任务不存在");
     const job = this.running.get(id);
@@ -329,12 +334,20 @@ class DownloadManager {
     this.persist(true);
     return null;
   }
-  async shutdown() {
-    await Promise.all(
-      this.items
-        .filter((i) => ["downloading", "queued"].includes(i.status))
-        .map((i) => this.action(i.id, "pause")),
-    );
+  shutdown() {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    this.shuttingDown = true;
+    // Mark the entire queue before aborting any task. Settling a task must not
+    // start a previously queued download while the application is closing.
+    for (const item of this.items)
+      if (["downloading", "queued"].includes(item.status)) item.status = "paused";
+    const jobs = [...this.running.values()];
+    for (const job of jobs) job.controller.abort(new Error("浏览器正在退出"));
+    this.persist(true);
+    this.shutdownPromise = Promise.allSettled(jobs.map((job) => job.finished)).then(() => {
+      this.persist(true);
+    });
+    return this.shutdownPromise;
   }
 }
 module.exports = { DownloadManager };

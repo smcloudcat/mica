@@ -15,6 +15,15 @@ const fs = require("node:fs");
 const fsp = fs.promises;
 const path = require("node:path");
 const crypto = require("node:crypto");
+// Explicit local CLI profiles are isolated before the single-instance lock.
+// No renderer IPC can choose a profile or filesystem path.
+const explicitProfile = typeof app.commandLine?.getSwitchValue === "function"
+  ? app.commandLine.getSwitchValue("user-data-dir") : "";
+if (explicitProfile) {
+  if (!path.isAbsolute(explicitProfile)) throw new Error("Profile directory must be absolute");
+  fs.mkdirSync(explicitProfile, { recursive: true });
+  app.setPath("userData", path.resolve(explicitProfile));
+}
 const liveProxyTest = process.argv.includes("--live-proxy-test");
 const featureTestEnabled = process.argv.includes("--feature-test");
 let liveSubscription = liveProxyTest ? process.env.MICA_TEST_SUBSCRIPTION : null;
@@ -24,6 +33,20 @@ if (process.argv.includes("--smoke-test") || liveProxyTest || featureTestEnabled
     "userData",
     path.join(app.getPath("temp"), `mica-smoke-${crypto.randomUUID()}`),
   );
+// Own the profile before any settings, partition or download state is loaded.
+// The second process only asks the owner to focus; its arguments are never executed.
+const ownsProfile = typeof app.requestSingleInstanceLock !== "function" || app.requestSingleInstanceLock();
+let shutdownPhase = "running", shutdownPromise = null, focusWhenReady = false;
+if (!ownsProfile) app.quit();
+function focusExistingWindow() {
+  if (shutdownPhase !== "running") return;
+  if (!mainWindow || mainWindow.isDestroyed()) { focusWhenReady = true; return; }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  focusWhenReady = false;
+}
+app.on("second-instance", () => { if (ownsProfile) focusExistingWindow(); });
 const {
   normalizeUrl,
   httpUrl,
@@ -43,6 +66,7 @@ const {
   USER_SCRIPT_ID,
 } = require("../shared/userscripts.cjs");
 const { DownloadManager } = require("./downloads.cjs");
+const { parseSession, serializeSession, MAX_SESSION_TABS } = require("../shared/session.cjs");
 const isDev = !app.isPackaged && process.argv.includes("--dev");
 const isAndroid = process.platform === "android";
 const PORT = Number(process.env.MICA_DEV_PORT || 5173);
@@ -548,7 +572,7 @@ function createMicaMenu() {
         {
           label: "新建标签页",
           accelerator: "CmdOrCtrl+T",
-          click: () => newTab(),
+          click: () => requestNewTab(),
         },
         { type: "separator" },
         {
@@ -701,11 +725,7 @@ function attachView(tab) {
     if (!state.settings.developerMode || wc !== webpageDevToolsTarget()) wc.closeDevTools();
   });
   wc.setWindowOpenHandler(({ url }) => {
-    try {
-      newTab(url);
-    } catch (error) {
-      notify(error.message);
-    }
+    if (validTabUrl(url)) requestNewTab(url);
     return { action: "deny" };
   });
   wc.on("will-navigate", (event, url) => {
@@ -729,12 +749,12 @@ function attachView(tab) {
   wc.on("did-stop-loading", () => {
     if(tab.url==='mica://newtab')return;
     tab.loading = false;
-    tab.title = wc.getTitle() || hostLabel(tab.url);
+    if (!tab.error) tab.title = wc.getTitle() || tab.title || hostLabel(tab.url);
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
   wc.on("page-title-updated", (_e, title) => {
-    if(tab.url==='mica://newtab')return;
-    tab.title = (title || hostLabel(tab.url)).slice(0, 160);
+    if(tab.url==='mica://newtab' || tab.error)return;
+    tab.title = (title || tab.title || hostLabel(tab.url)).slice(0, 160);
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
   wc.on("did-navigate", (_e, url) => {
@@ -828,8 +848,9 @@ function hostLabel(value) {
 }
 function dedupeHistory(items) {
   const seen = new Set();
+  if (!Array.isArray(items)) return [];
   return items.filter((item) => {
-    if (!validTabUrl(item.url) || seen.has(item.url)) return false;
+    if (!item || typeof item !== "object" || !validTabUrl(item.url) || seen.has(item.url)) return false;
     seen.add(item.url);
     return true;
   });
@@ -896,7 +917,14 @@ async function navigateTab(tab, input) {
     publishSnapshotSoon();
   }
 }
+function requestNewTab(url) {
+  void newTab(url).catch((error) => notify(error.message));
+}
 async function newTab(url) {
+  if (shutdownPhase !== "running" || !mainWindow || mainWindow.isDestroyed())
+    throw new Error("浏览器正在退出，无法新建标签页");
+  if (state.tabs.length >= MAX_SESSION_TABS)
+    throw new Error(`最多同时打开 ${MAX_SESSION_TABS} 个标签页`);
   const tab = {
     id: crypto.randomUUID(),
     title: "新标签页",
@@ -907,17 +935,26 @@ async function newTab(url) {
   };
   state.tabs.push(tab);
   state.activeId = tab.id;
-  attachView(tab);
+  // Home is rendered by the trusted UI; create a native view only on HTTP(S) navigation.
   positionViews();
   if (url) await navigateTab(tab, url);
+  // A popup's loadURL may settle after its tab or the whole window has closed.
+  if (!state.tabs.includes(tab)) return tab.id;
+  saveSessionState();
   emitSnapshot();
   return tab.id;
 }
 function switchTab(id) {
-  if (!state.tabs.some((t) => t.id === id)) throw new Error("标签页不存在");
+  const tab = state.tabs.find((t) => t.id === id);
+  if (!tab) throw new Error("标签页不存在");
   state.activeId = id;
   state.tabs.forEach((t) => (t.visible = t.id === id));
+  if (tab.restored && tab.url !== "mica://newtab") {
+    tab.restored = false;
+    void navigateTab(tab, tab.url);
+  }
   positionViews();
+  saveSessionState();
   emitSnapshot();
 }
 function closeTab(id) {
@@ -940,24 +977,23 @@ function closeTab(id) {
       view: null,
     };
     state.tabs.push(fallback);
-    attachView(fallback);
     state.activeId = fallback.id;
   } else if (state.activeId === id)
     state.activeId = state.tabs[Math.max(0, i - 1)].id;
   state.tabs.forEach((t) => (t.visible = t.id === state.activeId));
+  const selected = activeTab();
+  if (selected?.restored && selected.url !== "mica://newtab") {
+    selected.restored = false;
+    void navigateTab(selected, selected.url);
+  }
   positionViews();
   saveSessionState();
   emitSnapshot();
   return null;
 }
 function saveSessionState() {
-  atomicJson(
-    dataPath("session.json"),
-    state.tabs
-      .filter((t) => t.url !== "mica://newtab" && validTabUrl(t.url))
-      .slice(-20)
-      .map((t) => ({ url: t.url, title: t.title })),
-  );
+  if (state.settings.restoreSession === false || !state.tabs.length) return;
+  atomicJson(dataPath("session.json"), serializeSession(state.tabs, state.activeId));
 }
 function navigation(command) {
   const tab = activeTab();
@@ -1118,7 +1154,6 @@ async function stopCore() {
   coreProcess = null;
   await partition?.setProxy({ mode: "system" }).catch(() => {});
   const tab = activeTab();
-  if (tab) tab.loading = true;
   try {
     proc.kill();
   } catch {}
@@ -1133,7 +1168,8 @@ async function stopCore() {
     status: "已断开，使用系统网络",
     coreAvailable: fs.existsSync(coreExecutable()),
   };
-  if (tab?.view) {
+  if (shutdownPhase === "running" && tab === activeTab() && tab?.view &&
+      validTabUrl(tab.url) && !tab.view.webContents.isDestroyed()) {
     try {
       tab.view.webContents.reloadIgnoringCache();
     } catch {}
@@ -1180,8 +1216,9 @@ async function addDownload(url, metadata = {}) {
   return id;
 }
 function initializeState() {
-  const saved = loadJson(dataPath("browser.json"), {});
-  const settings = saved.settings || {};
+  const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const saved = record(loadJson(dataPath("browser.json"), {}));
+  const settings = record(saved.settings);
   state.settings = {
     ...DEFAULT_SETTINGS,
     ...settings,
@@ -1217,34 +1254,23 @@ function initializeState() {
   createDownloadManager();
 }
 async function initializeTabs() {
-  const old = state.tabs;
-  const saved = state.settings.restoreSession
-    ? loadJson(dataPath("session.json"), [], (v) => (Array.isArray(v) ? v : []))
-    : [];
-  if (Array.isArray(saved) && saved.length) {
-    for (const item of saved.slice(0, 20)) {
-      if (item && validTabUrl(item.url)) {
-        const tab = {
-          id: crypto.randomUUID(),
-          title: String(item.title || hostLabel(item.url)).slice(0, 160),
-          url: item.url,
-          loading: false,
-          visible: false,
-          view: null,
-        };
-        state.tabs.push(tab);
-        attachView(tab);
-      }
-    }
-  }
+  const restored = parseSession(state.settings.restoreSession
+    ? loadJson(dataPath("session.json"), null) : null);
+  state.tabs = restored.tabs.map((item) => ({ ...item, loading: false, visible: false, view: null, restored: item.url !== "mica://newtab" }));
   if (!state.tabs.length) {
     await newTab();
     return;
   }
-  state.activeId = state.tabs[0].id;
-  state.tabs.forEach((t) => (t.visible = t.id === state.activeId));
+  state.activeId = restored.activeId;
+  state.tabs.forEach((tab) => { tab.visible = tab.id === state.activeId; });
+  const selected = activeTab();
+  if (selected?.url !== "mica://newtab") {
+    // Preserve the saved title until the site actually supplies a new one.
+    selected.restored = false;
+    void navigateTab(selected, selected.url);
+  }
   positionViews();
-  await navigateTab(state.tabs[0], state.tabs[0].url);
+  saveSessionState();
 }
 function createWindow() {
   const appearance = resolvedAppearance();
@@ -1272,9 +1298,7 @@ function createWindow() {
     },
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      if (validExternal(url)) newTab(url);
-    } catch {}
+    if (validExternal(url)) requestNewTab(url);
     return { action: "deny" };
   });
   mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -1297,35 +1321,45 @@ function createWindow() {
       void addBookmark();
     }
   });
-  mainWindow.once("ready-to-show", () => mainWindow.show());
-  mainWindow.on("resize", positionViews);
-  mainWindow.on("close", () => {
+  const owner = mainWindow;
+  let showFallback = setTimeout(() => {
+    if (!owner.isDestroyed() && shutdownPhase === "running") owner.show();
+  }, 6000);
+  owner.once("ready-to-show", () => {
+    clearTimeout(showFallback);
+    if (shutdownPhase !== "running" || owner.isDestroyed()) return;
+    owner.show();
+    if (focusWhenReady) focusExistingWindow();
+  });
+  owner.webContents.on("will-prevent-unload", (event) => event.preventDefault());
+  owner.on("resize", positionViews);
+  owner.on("close", () => {
     saveSessionState();
     clearTimeout(historyWriteTimer);
     atomicJson(dataPath("history.json"), state.history);
   });
-  mainWindow.on("closed", () => {
+  owner.on("closed", () => {
+    clearTimeout(showFallback);
     for (const tab of state.tabs) {
       try {
-        tab.view?.webContents.close({ waitForBeforeUnload: false });
+        if (tab.view && !tab.view.webContents.isDestroyed()) {
+          tab.view.webContents.closeDevTools();
+          tab.view.webContents.close({ waitForBeforeUnload: false });
+        }
       } catch {}
     }
     state.tabs = [];
     windowViews.clear();
-    mainWindow = null;
+    if (mainWindow === owner) mainWindow = null;
   });
-  if (isDev) {
-    mainWindow
-      .loadURL(`http://127.0.0.1:${PORT}`)
-      .catch((error) =>
-        console.error("Dev server is not running:", error.message),
-      );
-  } else
-    mainWindow
-      .loadFile(path.join(app.getAppPath(), "dist/index.html"))
-      .catch((error) =>
-        console.error("Failed to load the Mica UI:", error.message),
-      );
+  const loadFailed = () => {
+    clearTimeout(showFallback);
+    console.error("MICA_UI_LOAD_FAILED");
+    if (!owner.isDestroyed()) owner.destroy();
+    app.quit();
+  };
+  if (isDev) owner.loadURL(`http://127.0.0.1:${PORT}`).catch(loadFailed);
+  else owner.loadFile(path.join(app.getAppPath(), "dist/index.html")).catch(loadFailed);
 }
 async function addBookmark(payload = {}) {
   const tab = activeTab();
@@ -1657,7 +1691,12 @@ async function featureTest() {
     const tab = activeTab();
     const loadFixture = async () => {
       featureUrl = `https://feature.mica.example/demo?mode=local&document=${++featureDocument}#test`;
-      await eventAfter(tab.view.webContents, "did-stop-loading", () => { void navigateTab(tab, featureUrl); });
+      // The home tab has no native view until its first navigation. loadURL may
+      // resolve at did-finish-load, before did-stop-loading triggers injection.
+      await navigateTab(tab, featureUrl);
+      if (tab.error) throw new Error("FEATURE_FIXTURE_LOAD_FAILED");
+      if (tab.loading) await eventAfter(tab.view.webContents, "did-stop-loading", () => {});
+      assert.equal(tab.view.webContents.getURL(), featureUrl);
     };
     await loadFixture();
     assert.equal(tab.error, "");
@@ -1818,6 +1857,7 @@ async function smokeTest() {
   app.quit();
 }
 app.whenReady().then(async () => {
+  if (!ownsProfile) return;
   try {
     if (process.platform === "win32") app.setAppUserModelId("cn.czzu.mica");
     initializeState();
@@ -1858,34 +1898,40 @@ app.whenReady().then(async () => {
       app.exit(1);
       return;
     }
-    console.error("Mica startup failed:", error);
-    if (process.argv.includes("--smoke-test")) {
-      app.exit(1);
-      return;
-    }
-    if (mainWindow)
-      dialog.showErrorBox("Mica 无法启动", String(error.message || error));
-    else throw error;
+    console.error("MICA_STARTUP_FAILED", error?.constructor?.name || "Error");
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    process.exitCode = 1;
+    app.quit();
   }
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 app.on("activate", () => {
-  if (!mainWindow) createWindow();
+  if (!ownsProfile || shutdownPhase !== "running") return;
+  if (!mainWindow) { createWindow(); void initializeTabs().then(emitSnapshot); }
+  else focusExistingWindow();
 });
 app.on("before-quit", (event) => {
-  if (downloadManager && !app._micaQuitting) {
-    event.preventDefault();
-    app._micaQuitting = true;
-    void Promise.allSettled([
-      downloadManager.shutdown(),
-      saveProfiles(),
-    ]).finally(async () => {
+  if (!ownsProfile || shutdownPhase === "complete") return;
+  event.preventDefault();
+  if (shutdownPromise) return;
+  shutdownPhase = "closing";
+  shutdownPromise = (async () => {
+    try {
+      const results = await Promise.allSettled([
+        downloadManager?.shutdown(),
+        saveProfiles(),
+      ]);
+      if (results.some((item) => item.status === "rejected")) console.error("MICA_SHUTDOWN_SAVE_FAILED");
       if (coreProcess) await stopCore();
+    } catch {
+      console.error("MICA_SHUTDOWN_CLEANUP_FAILED");
+    } finally {
+      shutdownPhase = "complete";
       app.quit();
-    });
-  }
+    }
+  })();
 });
 ipcMain.handle("mica:invoke", async (event, action, payload) => {
   if (
@@ -1895,6 +1941,8 @@ ipcMain.handle("mica:invoke", async (event, action, payload) => {
     event.senderFrame !== mainWindow.webContents.mainFrame
   )
     throw new Error("请求来源无效");
+  if (shutdownPhase !== "running" && !["snapshot", "viewport"].includes(action))
+    throw new Error("浏览器正在退出，请稍后重试");
   if (typeof action !== "string" || action.length > 40)
     throw new Error("请求格式无效");
   const clean =

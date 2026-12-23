@@ -2,6 +2,8 @@ param(
     [switch]$Initialize,
     [switch]$Build,
     [switch]$FeatureTest,
+    [switch]$InstrumentationOnly,
+    [switch]$WithInstrumentation,
     [string]$DeviceSerial = 'HA1XXATJ',
     [string]$SigningDirectory = (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.mica-signing\mica-release')
 )
@@ -10,6 +12,7 @@ $project = Split-Path -Parent $PSScriptRoot
 if (-not $Initialize -and -not $Build) { throw 'Choose -Initialize or -Build. No signing material is printed.' }
 if ($Initialize -and $Build) { throw 'Initialize and build are separate explicit operations.' }
 if ($FeatureTest -and -not $Build) { throw '-FeatureTest requires -Build.' }
+if ($InstrumentationOnly -and (-not $Build -or $FeatureTest)) { throw '-InstrumentationOnly requires -Build and cannot install or run -FeatureTest.' }
 if ($FeatureTest -and $DeviceSerial -notmatch '^[A-Za-z0-9._:-]+$') { throw 'Unexpected device serial.' }
 $projectPrefix = [IO.Path]::GetFullPath($project).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
 $signingPath = [IO.Path]::GetFullPath($SigningDirectory)
@@ -66,8 +69,15 @@ try {
         $env:MICA_KEY_ALIAS = $identity.keyAlias
         & node (Join-Path $project 'scripts\verify-release.cjs')
         if ($LASTEXITCODE -ne 0) { throw 'Paired application version check failed.' }
+        if ($InstrumentationOnly) {
+            $env:MICA_ANDROID_TEST_BUILD_TYPE = 'release'
+            & node (Join-Path $project 'scripts\android-build.cjs') assembleReleaseAndroidTest --offline
+            if ($LASTEXITCODE -ne 0) { throw 'Release test APK build failed.' }
+            [PSCustomObject]@{ TestApkBuilt=$true; TargetApkInstalled=$false; PrivateMaterialIncluded=$false } | ConvertTo-Json -Compress
+            return
+        }
         $tasks = @('testReleaseUnitTest','assembleRelease','--offline')
-        if ($FeatureTest) {
+        if ($FeatureTest -or $WithInstrumentation) {
             $env:MICA_ANDROID_TEST_BUILD_TYPE = 'release'
             $tasks = @('testReleaseUnitTest','assembleRelease','assembleReleaseAndroidTest','--offline')
         }

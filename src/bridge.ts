@@ -25,7 +25,7 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.2.0', tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  platform: 'preview', version: '0.2.1', tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   bookmarks: [], history: [], downloads: [], profiles: [], scripts: [],
   proxy: { enabled: false, status: '未连接', coreAvailable: false },
   settings: { theme: 'system', connections: 8, searchEngine: 'bing', restoreSession: true, developerMode: false, webDebugging: false },

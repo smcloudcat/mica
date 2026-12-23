@@ -3,6 +3,11 @@ package cn.czzu.mica;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.Environment;
@@ -20,13 +25,17 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,21 +48,38 @@ public final class MicaInstrumentation extends Instrumentation {
     private MainActivity activity;
     private WebView chrome;
     private String liveSubscription;
-    private boolean liveRequested, featureRequested;
-    private String liveStep = "bootstrap", featureStep = "bootstrap";
+    private boolean liveRequested, featureRequested, upgradeRequested;
+    private String upgradeStage, expectedUpgradeVersion = "0.2.1", expectedUpgradeVersionCode = "3";
+    private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
+    private String sessionStage, sessionStep = "bootstrap";
+    private static final String SESSION_RECORD = "mica-session-restart-test.json";
+    private static final String UPGRADE_RECORD = "mica-upgrade-test.json";
+    // Public certificate fingerprint only; never read a keystore, signing password or runtime proxy secret.
+    private static final String UPGRADE_SIGNER = "eef8a7ea" + "6e4d7f30" + "77bf54af" + "c5bc5607" + "2598fee3" + "40121ba0" + "f4609107" + "405182ff";
     private final StringBuilder log = new StringBuilder();
     @Override public void onCreate(Bundle arguments) {
         liveRequested = arguments != null && arguments.containsKey("liveSubscription");
         featureRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("featureTest","false"));
+        upgradeRequested = arguments != null && arguments.containsKey("upgradeStage");
+        upgradeStage = upgradeRequested ? arguments.getString("upgradeStage","") : null;
+        if (upgradeRequested) {
+            expectedUpgradeVersion = arguments.getString("expectedVersion","0.2.1");
+            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","3");
+        }
+        sessionStage = arguments != null ? arguments.getString("sessionStage") : null;
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); }
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
     private void runSmoke() {
         Bundle result = new Bundle();
         try {
-            note("DEVICE_SMOKE_START");
+            if (upgradeRequested) {
+                require(!featureRequested && !liveRequested,"upgrade stages are mutually exclusive with other tests");
+                require(List.of("prepare","verify","cleanup").contains(upgradeStage),"upgrade stage must be explicit");
+                note("UPGRADE_START stage=" + upgradeStage);
+            } else note("DEVICE_SMOKE_START");
             Intent intent = new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             activity = (MainActivity) startActivitySync(intent); waitForIdleSync(); note("ACTIVITY_RESUMED");
             runOnMainSync(() -> { ViewGroup content = activity.findViewById(android.R.id.content); ViewGroup root = (ViewGroup) content.getChildAt(0); for (int i=0;i<root.getChildCount();i++) if (root.getChildAt(i) instanceof WebView) { WebView candidate = (WebView)root.getChildAt(i); if (candidate.getUrl()!=null&&candidate.getUrl().startsWith("https://appassets.androidplatform.net/")) chrome=candidate; } });
@@ -61,6 +87,15 @@ public final class MicaInstrumentation extends Instrumentation {
             await("trusted UI ready", "typeof window.mica==='object'&&document.querySelector('.app')!==null", 25000);
             JsonElement initial = invoke("snapshot","{}"); require(initial.isJsonObject(),"snapshot returns complete object");
             JsonObject state = initial.getAsJsonObject(); require(state.getAsJsonArray("tabs").size() >= 1 && state.get("platform").getAsString().equals("android"),"valid Android initial state");
+            if (sessionStage != null) {
+                require(!upgradeRequested && !featureRequested && !liveRequested,"session restart check is exclusive");
+                runSessionRestart(state);
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (upgradeRequested) {
+                runUpgrade(state);
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             note("SNAPSHOT_OK tabs=" + state.getAsJsonArray("tabs").size() + " coreAvailable=" + state.getAsJsonObject("proxy").get("coreAvailable"));
             if (featureRequested) {
                 require(!liveRequested,"feature and private proxy tests must run separately");
@@ -137,9 +172,398 @@ public final class MicaInstrumentation extends Instrumentation {
             note("UPDATE_NO_PUBLIC_RELEASE_OK "+update); screenshot("settings-update-no-release");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) {
-            note((featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
+            note(sessionStage != null ? "SESSION_RESTART_FAILED stage=" + sessionStage + " step=" + sessionStep + " errorKind=" + errorKind(error) : upgradeRequested ? "UPGRADE_FAILED stage=" + (List.of("prepare","verify","cleanup").contains(upgradeStage) ? upgradeStage : "invalid") + " step=" + upgradeStep + " errorKind=" + errorKind(error) : (featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
             result.putString("stream",log.toString()); finish(Activity.RESULT_CANCELED,result);
         } finally { liveSubscription = null; }
+    }
+
+    /** Opt-in process-restart verification. Production storage/network code is unchanged. */
+    private void runSessionRestart(JsonObject initial) throws Exception {
+        require(List.of("prepare","verify","cleanup").contains(sessionStage),"explicit session restart stage");
+        PackageInfo identity = upgradeIdentity();
+        require("0.2.1".equals(identity.versionName) && identity.getLongVersionCode() == 3,"current release identity");
+        File file = new File(activity.getFilesDir(),SESSION_RECORD);
+        sessionStep = "record";
+        if ("prepare".equals(sessionStage)) {
+            require(!file.exists(),"prior session fixture must be cleaned");
+            require(initial.getAsJsonObject("settings").get("restoreSession").getAsBoolean(),"restore session enabled");
+            require(initial.getAsJsonArray("tabs").size() <= 34,"session fixture capacity");
+            JsonObject record = new JsonObject();
+            record.addProperty("originalActiveId",initial.get("activeId").getAsString());
+            record.addProperty("ownUrl","https://restart.mica.example/" + UUID.randomUUID());
+            record.add("ownIds",new JsonArray());
+            writeSessionRecord(file,record);
+            sessionStep = "create";
+            for (int index = 0; index < 4; index++) {
+                String id = invoke("newTab","{}").getAsString();
+                record.getAsJsonArray("ownIds").add(id); writeSessionRecord(file,record);
+                if (index == 1 || index == 2) {
+                    installUpgradeFixture(id,record.get("ownUrl").getAsString());
+                    JsonObject navigation = new JsonObject(); navigation.addProperty("input",record.get("ownUrl").getAsString());
+                    invoke("navigate",navigation.toString());
+                    WebView page = awaitFeaturePage("restart.mica.example");
+                    awaitPage(page,"document.readyState==='complete'&&document.title==='Mica upgrade fixture'",10000);
+                }
+            }
+            upgradePersistAndSync();
+            JsonObject state = invoke("snapshot","{}").getAsJsonObject();
+            record.addProperty("expectedActiveId",state.get("activeId").getAsString());
+            record.addProperty("tabsSha256",upgradeHash(sessionProjection(state)));
+            record.addProperty("ready",true); writeSessionRecord(file,record);
+            note("SESSION_RESTART_PREPARED version=0.2.1 schema=2 fixtureTabs=4 network=none cleanupPending=true");
+            return;
+        }
+        require(file.isFile() && file.length() < 16384,"dedicated session fixture exists");
+        JsonObject record;
+        try (FileInputStream input = new FileInputStream(file)) { record = SafeHttp.JSON.fromJson(new String(SafeHttp.limited(input,16384),StandardCharsets.UTF_8),JsonObject.class); }
+        require(record != null && record.has("ownIds") && record.getAsJsonArray("ownIds").size() <= 4,"bounded fixture record");
+        String ownUrl = record.get("ownUrl").getAsString();
+        require(ownUrl.matches("https://restart\\.mica\\.example/[0-9a-f-]{36}"),"exact fixture URL");
+        if ("verify".equals(sessionStage)) {
+            sessionStep = "compare";
+            require(record.get("ready").getAsBoolean(),"preparation completed");
+            require(upgradeHash(sessionProjection(initial)).equals(record.get("tabsSha256").getAsString()),"ordered ids home urls and titles survive restart");
+            require(initial.get("activeId").getAsString().equals(record.get("expectedActiveId").getAsString()),"non-first active tab survives");
+            int duplicates = 0, homes = 0;
+            for (JsonElement tab : initial.getAsJsonArray("tabs")) {
+                JsonObject row = tab.getAsJsonObject();
+                if (ownUrl.equals(row.get("url").getAsString())) duplicates++;
+                if ("mica://newtab".equals(row.get("url").getAsString())) homes++;
+            }
+            require(duplicates == 2 && homes >= 2,"duplicates and home tabs retained");
+            AtomicBoolean lazy = new AtomicBoolean(true);
+            runOnMainSync(() -> { try {
+                for (Object tab : (List<?>)privateField(activity,"tabs")) if (ownUrl.equals(privateField(tab,"url")) && privateField(tab,"view") != null) lazy.set(false);
+            } catch (Exception error) { throw new IllegalStateException("lazy inspection failed"); } });
+            require(lazy.get(),"inactive restored web tabs remain lazy");
+            SharedPreferences prefs = (SharedPreferences)privateField(activity,"preferences");
+            JsonObject stored = SafeHttp.JSON.fromJson(prefs.getString("session","{}"),JsonObject.class);
+            require(stored.get("schemaVersion").getAsInt() == 2,"native versioned session persisted");
+            note("SESSION_RESTART_VERIFIED version=0.2.1 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
+            return;
+        }
+        sessionStep = "cleanup";
+        for (JsonElement own : record.getAsJsonArray("ownIds")) {
+            String id = own.getAsString(); require(testId(id),"own session tab id");
+            JsonObject state = invoke("snapshot","{}").getAsJsonObject();
+            if (upgradeFind(state.getAsJsonArray("tabs"),"id",id) != null) { JsonObject close = new JsonObject(); close.addProperty("id",id); invoke("closeTab",close.toString()); }
+        }
+        JsonObject state = invoke("snapshot","{}").getAsJsonObject();
+        String original = record.get("originalActiveId").getAsString();
+        if (upgradeFind(state.getAsJsonArray("tabs"),"id",original) != null) { JsonObject select = new JsonObject(); select.addProperty("id",original); invoke("switchTab",select.toString()); }
+        runOnMainSync(() -> { try {
+            @SuppressWarnings("unchecked") List<Map<String,Object>> history = (List<Map<String,Object>>)privateField(activity,"history");
+            history.removeIf(row -> ownUrl.equals(row.get("url")));
+            java.lang.reflect.Method save = MainActivity.class.getDeclaredMethod("saveLocal"); save.setAccessible(true); save.invoke(activity);
+        } catch (Exception error) { throw new IllegalStateException("own history cleanup failed"); } });
+        upgradePersistAndSync(); require(file.delete(),"dedicated session fixture removed");
+        note("SESSION_RESTART_CLEANED ownTabsRemoved=true ownHistoryRemoved=true recordRemoved=true");
+    }
+    private JsonArray sessionProjection(JsonObject state) {
+        JsonArray result = new JsonArray();
+        for (JsonElement entry : state.getAsJsonArray("tabs")) { JsonObject tab = entry.getAsJsonObject(), row = new JsonObject(); for (String key : List.of("id","url","title")) row.add(key,tab.get(key)); result.add(row); }
+        return result;
+    }
+    private void writeSessionRecord(File file, JsonObject record) throws Exception {
+        byte[] bytes = SafeHttp.JSON.toJson(record).getBytes(StandardCharsets.UTF_8); require(bytes.length < 16384,"bounded session record");
+        try (FileOutputStream output = new FileOutputStream(file)) { output.write(bytes); output.getFD().sync(); }
+    }
+
+    /** Cross-install checks are opt-in and never run feature/default/live checks or change user settings. */
+    private void runUpgrade(JsonObject initial) throws Exception {
+        upgradeStep = "identity";
+        PackageInfo installed = upgradeIdentity();
+        upgradeOperationsBarrier();
+        // Establish the baseline only after the old app's ordinary active-tab
+        // navigation settles; a title arriving during startup is not an upgrade.
+        long stableUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        String previousTabs = null;
+        int stableSamples = 0;
+        while (System.nanoTime() < stableUntil) {
+            JsonObject sample = invoke("snapshot","{}").getAsJsonObject();
+            boolean loading = false;
+            for (JsonElement tab : sample.getAsJsonArray("tabs"))
+                if (tab.getAsJsonObject().has("loading") && tab.getAsJsonObject().get("loading").getAsBoolean()) loading = true;
+            String projection = upgradeHash(upgradeHttpTabs(sample,""));
+            stableSamples = !loading && projection.equals(previousTabs) ? stableSamples + 1 : 0;
+            previousTabs = projection;
+            if (stableSamples >= 5) break;
+            liveTick();
+        }
+        require(stableSamples >= 5,"old application startup has a stable tab baseline");
+        JsonObject state = invoke("snapshot","{}").getAsJsonObject();
+        if ("prepare".equals(upgradeStage)) { upgradePrepare(installed,state); return; }
+        upgradeStep = "record";
+        JsonObject record = readUpgradeRecord();
+        require(UPGRADE_SIGNER.equals(record.get("signerSha256").getAsString()),"record signer pin matches");
+        if ("verify".equals(upgradeStage)) {
+            upgradeStep = "version";
+            require(expectedUpgradeVersion != null && expectedUpgradeVersion.matches("[0-9]+\\.[0-9]+\\.[0-9]+") && expectedUpgradeVersionCode != null && expectedUpgradeVersionCode.matches("[0-9]{1,9}"),"valid version assertions");
+            require(expectedUpgradeVersion.equals(installed.versionName) && Long.parseLong(expectedUpgradeVersionCode) == installed.getLongVersionCode(),"installed upgraded version matches");
+            require(expectedUpgradeVersion.equals(BuildConfig.VERSION_NAME) && Long.parseLong(expectedUpgradeVersionCode) == BuildConfig.VERSION_CODE,"BuildConfig upgraded version matches");
+            require("0.2.0".equals(record.get("previousVersion").getAsString()) && record.get("previousVersionCode").getAsLong() == 2 && installed.getLongVersionCode() > 2,"real old-to-new upgrade");
+            require("ready".equals(record.get("status").getAsString()),"prepare finished before upgrade");
+            upgradeStep = "preservation";
+            JsonObject current = upgradeDigests(state,record);
+            boolean oldPreserved = upgradeCompare(record.getAsJsonObject("oldData"),current);
+            String ownUrl = upgradeUrl(record), scriptId = record.get("scriptId").getAsString();
+            JsonObject bookmark = upgradeFind(state.getAsJsonArray("bookmarks"),"url",ownUrl);
+            JsonObject script = upgradeFind(state.getAsJsonArray("scripts"),"id",scriptId);
+            JsonObject tab = upgradeFind(state.getAsJsonArray("tabs"),"url",ownUrl);
+            boolean bookmarkOk = bookmark != null && upgradeHash(bookmark).equals(record.get("bookmarkSha256").getAsString());
+            boolean scriptOk = script != null && !script.get("enabled").getAsBoolean() && upgradeHash(script).equals(record.get("scriptSha256").getAsString());
+            boolean tabOk = tab != null && "Mica upgrade fixture".equals(tab.get("title").getAsString()) && upgradeHash(upgradeHttpTabs(state,"")).equals(record.get("preparedHttpTabsSha256").getAsString());
+            note("UPGRADE_CHECK bookmark=" + bookmarkOk + " scripts=" + scriptOk + " tabs=" + tabOk + " oldData=" + oldPreserved);
+            JsonObject files = upgradeFileDigests();
+            note("UPGRADE_FILES sourceByteHashesEqual=" + files.equals(record.getAsJsonObject("preparedFiles")) + " sourceSemanticDigestsVerified=" + oldPreserved);
+            require(oldPreserved && bookmarkOk && scriptOk && tabOk,"all upgrade preservation checks pass");
+            upgradeStep = "complete";
+            note("UPGRADE_VERIFIED previous=0.2.0 previousCode=2 current=" + installed.versionName + " currentCode=" + installed.getLongVersionCode() + " bookmark=true scripts=true settings=true tabs=true history=true downloads=true profiles=true signer=PASS legacyEmptyTabsAndActiveIdNotPersisted=true historyRecencyExcluded=true downloadRuntimeFieldsExcluded=true cleanupPending=true");
+            return;
+        }
+        upgradeCleanup(state,record);
+    }
+    private PackageInfo upgradeIdentity() throws Exception {
+        PackageManager manager = getTargetContext().getPackageManager();
+        PackageInfo info = manager.getPackageInfo(getTargetContext().getPackageName(),PackageManager.GET_SIGNING_CERTIFICATES);
+        require("cn.czzu.mica".equals(info.packageName) && "cn.czzu.mica".equals(BuildConfig.APPLICATION_ID),"target package identity");
+        require(!BuildConfig.DEBUG && (info.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0,"release is not debuggable");
+        require(info.signingInfo != null && !info.signingInfo.hasMultipleSigners(),"single current signing certificate");
+        Signature[] signatures = info.signingInfo.getApkContentsSigners();
+        require(signatures != null && signatures.length == 1 && UPGRADE_SIGNER.equals(upgradeSha(signatures[0].toByteArray())),"pinned public signing certificate");
+        note("UPGRADE_IDENTITY package=PASS release=PASS signer=PASS");
+        return info;
+    }
+    private void upgradePrepare(PackageInfo installed, JsonObject state) throws Exception {
+        upgradeStep = "preflight";
+        require("0.2.0".equals(installed.versionName) && installed.getLongVersionCode() == 2 && "0.2.0".equals(BuildConfig.VERSION_NAME) && BuildConfig.VERSION_CODE == 2,"prepare runs on actual old release");
+        require(!new File(activity.getFilesDir(),UPGRADE_RECORD).exists(),"cleanup existing test record before another prepare");
+        require(state.getAsJsonObject("settings").get("restoreSession").getAsBoolean(),"session restore must already be enabled");
+        require(!state.getAsJsonObject("settings").get("webDebugging").getAsBoolean(),"temporary remote inspection must already be off");
+        require(state.getAsJsonArray("tabs").size() < 40 && upgradeHttpTabs(state,"").size() < 20,"legacy session has spare tab capacity");
+        require(state.getAsJsonArray("bookmarks").size() < 2000 && state.getAsJsonArray("history").size() < 2000 && state.getAsJsonArray("scripts").size() < 50,"creation cannot evict old user data");
+        for (JsonElement item : state.getAsJsonArray("downloads")) require(!List.of("queued","downloading").contains(item.getAsJsonObject().get("status").getAsString()),"wait for existing downloads before preparing");
+        JsonObject record = new JsonObject();
+        record.addProperty("schema",1); record.addProperty("runId",UUID.randomUUID().toString()); record.addProperty("status","preparing");
+        record.addProperty("previousVersion","0.2.0"); record.addProperty("previousVersionCode",2); record.addProperty("signerSha256",UPGRADE_SIGNER);
+        record.addProperty("originalActiveId",state.get("activeId").getAsString());
+        JsonObject active = upgradeFind(state.getAsJsonArray("tabs"),"id",state.get("activeId").getAsString());
+        require(active != null,"original active tab exists");
+        record.addProperty("originalActiveUrlSha256",upgradeHash(active.get("url")));
+        int occurrence = 0;
+        for (JsonElement item : state.getAsJsonArray("tabs")) { JsonObject tab = item.getAsJsonObject(); if (tab.get("id").equals(active.get("id"))) break; if (tab.get("url").equals(active.get("url"))) occurrence++; }
+        record.addProperty("originalActiveUrlOccurrence",occurrence);
+        record.addProperty("bookmarkCreated",false); record.addProperty("tabId",""); record.addProperty("scriptId","");
+        record.add("oldData",upgradeDigests(state,record)); record.add("originalFiles",upgradeFileDigests());
+        writeUpgradeRecord(record);
+        String ownUrl = upgradeUrl(record);
+        require(upgradeFind(state.getAsJsonArray("bookmarks"),"url",ownUrl) == null && upgradeFind(state.getAsJsonArray("tabs"),"url",ownUrl) == null,"random test namespace unused");
+        upgradeStep = "bookmark";
+        JsonObject payload = new JsonObject(); payload.addProperty("url",ownUrl);
+        require(invoke("bookmark",payload.toString()).getAsBoolean(),"normal bookmark path adds only own test URL");
+        record.addProperty("bookmarkCreated",true); writeUpgradeRecord(record);
+        upgradeStep = "script-confirmation";
+        String source = "// ==UserScript==\n// @name Mica upgrade " + record.get("runId").getAsString() + "\n// @version 1.0\n// @description Disabled cross-version preservation fixture\n// @match https://upgrade.mica.example/*\n// @grant none\n// @run-at document-end\n// @noframes\n// ==/UserScript==\nvoid 0;\n";
+        payload = new JsonObject(); payload.addProperty("source",source);
+        JsonObject script = invokeDialog("installUserScript",payload.toString(),true).getAsJsonObject();
+        require(testId(script.get("id").getAsString()) && !script.get("enabled").getAsBoolean(),"native confirmed script is initially disabled");
+        record.addProperty("scriptId",script.get("id").getAsString()); record.addProperty("scriptSha256",upgradeHash(script)); writeUpgradeRecord(record);
+        upgradeStep = "fixture-tab";
+        String tabId = invoke("newTab","{}").getAsString(); require(testId(tabId),"own tab id valid");
+        record.addProperty("tabId",tabId); writeUpgradeRecord(record);
+        installUpgradeFixture(tabId,ownUrl);
+        payload = new JsonObject(); payload.addProperty("input",ownUrl); invoke("navigate",payload.toString());
+        await("upgrade fixture completes","window.__lastNativeSnapshot&&window.__lastNativeSnapshot.tabs.some(t=>t.id===" + SafeHttp.JSON.toJson(tabId) + "&&t.title==='Mica upgrade fixture'&&!t.loading)",12000);
+        upgradeStep = "persist";
+        upgradePersistAndSync();
+        state = invoke("snapshot","{}").getAsJsonObject();
+        JsonObject bookmark = upgradeFind(state.getAsJsonArray("bookmarks"),"url",ownUrl);
+        require(bookmark != null,"own bookmark remains persisted");
+        record.addProperty("bookmarkSha256",upgradeHash(bookmark));
+        require(upgradeCompare(record.getAsJsonObject("oldData"),upgradeDigests(state,record)),"preparation preserved every old user category");
+        record.addProperty("preparedHttpTabsSha256",upgradeHash(upgradeHttpTabs(state,"")));
+        record.add("preparedFiles",upgradeFileDigests()); record.addProperty("status","ready"); writeUpgradeRecord(record);
+        // A second synchronous barrier closes the apply()/onPause window without destroying the record or test data.
+        upgradePersistAndSync();
+        require(upgradeCompare(record.getAsJsonObject("oldData"),upgradeDigests(invoke("snapshot","{}").getAsJsonObject(),record)),"old data still unchanged before close");
+        record.add("preparedFiles",upgradeFileDigests()); writeUpgradeRecord(record);
+        require("ready".equals(readUpgradeRecord().get("status").getAsString()),"dedicated integrity record is durable");
+        upgradeStep = "complete";
+        note("UPGRADE_PREPARED previous=0.2.0 previousCode=2 bookmark=true scripts=true settings=true tabs=true history=true downloads=true profiles=true signer=PASS record=true network=none legacyEmptyTabsAndActiveIdNotPersisted=true historyRecencyExcluded=true downloadRuntimeFieldsExcluded=true cleanupPending=true");
+    }
+    private void upgradeCleanup(JsonObject state, JsonObject record) throws Exception {
+        upgradeStep = "cleanup-preflight";
+        String ownUrl = upgradeUrl(record), scriptId = record.get("scriptId").getAsString(), ownTabId = record.get("tabId").getAsString();
+        JsonObject before = upgradeDigests(state,record);
+        boolean oldHistory = before.get("history").equals(record.getAsJsonObject("oldData").get("history"));
+        require(oldHistory,"old history must be preserved before cleanup");
+        JsonObject payload = new JsonObject(); payload.addProperty("url",ownUrl);
+        if (upgradeFind(state.getAsJsonArray("bookmarks"),"url",ownUrl) != null) invoke("removeBookmark",payload.toString());
+        if (!scriptId.isEmpty() && upgradeFind(state.getAsJsonArray("scripts"),"id",scriptId) != null) { payload = new JsonObject(); payload.addProperty("id",scriptId); invoke("removeUserScript",payload.toString()); }
+        List<String> ownTabs = new ArrayList<>();
+        for (JsonElement item : state.getAsJsonArray("tabs")) { JsonObject tab = item.getAsJsonObject(); if (ownUrl.equals(tab.get("url").getAsString()) || (!ownTabId.isEmpty() && ownTabId.equals(tab.get("id").getAsString()) && "mica://newtab".equals(tab.get("url").getAsString()))) ownTabs.add(tab.get("id").getAsString()); }
+        require(ownTabs.size() <= 1,"own UUID tab is unambiguous");
+        for (String id : ownTabs) { payload = new JsonObject(); payload.addProperty("id",id); invoke("closeTab",payload.toString()); }
+        // There is deliberately no clearHistory call. Remove only the UUID fixture's automatic history row.
+        AtomicBoolean removedHistory = new AtomicBoolean();
+        runOnMainSync(() -> { try {
+            @SuppressWarnings("unchecked") List<Map<String,Object>> history = (List<Map<String,Object>>)privateField(activity,"history");
+            removedHistory.set(history.removeIf(item -> ownUrl.equals(item.get("url"))));
+            java.lang.reflect.Method save = MainActivity.class.getDeclaredMethod("saveLocal"); save.setAccessible(true); save.invoke(activity);
+        } catch (Exception error) { throw new IllegalStateException("own history cleanup failed"); } });
+        state = invoke("snapshot","{}").getAsJsonObject();
+        String original = record.get("originalActiveId").getAsString(), restore = null; boolean fallback = false;
+        if (upgradeFind(state.getAsJsonArray("tabs"),"id",original) != null) restore = original;
+        else {
+            int target = record.get("originalActiveUrlOccurrence").getAsInt(), seen = 0;
+            for (JsonElement item : state.getAsJsonArray("tabs")) { JsonObject tab = item.getAsJsonObject(); if (upgradeHash(tab.get("url")).equals(record.get("originalActiveUrlSha256").getAsString())) { if (seen++ == target) { restore = tab.get("id").getAsString(); fallback = true; break; } } }
+        }
+        if (restore != null) { payload = new JsonObject(); payload.addProperty("id",restore); invoke("switchTab",payload.toString()); }
+        upgradePersistAndSync();
+        state = invoke("snapshot","{}").getAsJsonObject();
+        JsonObject after = upgradeDigests(state,record);
+        require(upgradeCompare(before,after),"cleanup preserves all unrelated current user data");
+        require(upgradeFind(state.getAsJsonArray("bookmarks"),"url",ownUrl) == null && (scriptId.isEmpty() || upgradeFind(state.getAsJsonArray("scripts"),"id",scriptId) == null) && upgradeFind(state.getAsJsonArray("tabs"),"url",ownUrl) == null,"only own fixture entries removed");
+        require(new File(activity.getFilesDir(),UPGRADE_RECORD).delete(),"only dedicated upgrade record deleted");
+        upgradeStep = "complete";
+        note("UPGRADE_CLEANED bookmark=true scripts=true tabs=true settings=true ownHistoryRemoved=" + removedHistory.get() + " oldHistoryPreserved=true oldUserDataPreserved=true recordRemoved=true legacyActiveFallback=" + fallback + " legacyActiveUnavailable=" + (restore == null) + " legacyEmptyTabsAndActiveIdNotPersisted=true");
+    }
+    private void upgradeOperationsBarrier() throws Exception {
+        ((ExecutorService)privateField(activity,"operations")).submit(() -> {}).get(15,TimeUnit.SECONDS);
+    }
+    private void upgradePersistAndSync() throws Exception {
+        runOnMainSync(() -> { callActivityOnPause(activity); callActivityOnResume(activity); });
+        upgradeOperationsBarrier();
+        SharedPreferences preferences = (SharedPreferences)privateField(activity,"preferences");
+        require(preferences.edit().commit(),"native preferences apply is synchronously durable");
+        waitForIdleSync();
+    }
+    private JsonObject upgradeDigests(JsonObject state, JsonObject record) throws Exception {
+        JsonObject result = new JsonObject(); String ownUrl = upgradeUrl(record), ownScript = record.get("scriptId").getAsString();
+        for (String category : List.of("settings","bookmarks","history","scripts","downloads","profiles")) {
+            JsonElement value = state.get(category); require(value != null,"required snapshot category exists");
+            if (value.isJsonArray()) {
+                List<String> normalized = new ArrayList<>(); JsonArray ordered = new JsonArray();
+                for (JsonElement item : value.getAsJsonArray()) {
+                    JsonObject row = item.getAsJsonObject();
+                    if ((category.equals("bookmarks") || category.equals("history")) && ownUrl.equals(row.get("url").getAsString())) continue;
+                    if (category.equals("scripts") && row.get("id").getAsString().equals(ownScript)) continue;
+                    JsonObject copy = row.deepCopy();
+                    if (category.equals("history")) copy.remove("time");
+                    if (category.equals("downloads")) {
+                        boolean completed = "completed".equals(copy.get("status").getAsString());
+                        for (String key : List.of("speed","error","path","connections")) copy.remove(key);
+                        if (!completed) { copy.remove("received"); copy.remove("total"); }
+                        copy.addProperty("status",completed ? "completed" : "unfinished");
+                    }
+                    ordered.add(copy); normalized.add(upgradeCanonical(copy));
+                }
+                if (category.equals("history") || category.equals("profiles")) { Collections.sort(normalized); result.addProperty(category,upgradeHash(SafeHttp.JSON.toJsonTree(normalized))); }
+                else result.addProperty(category,upgradeHash(ordered));
+            } else result.addProperty(category,upgradeHash(value));
+        }
+        result.addProperty("tabs",upgradeHash(upgradeHttpTabs(state,ownUrl)));
+        File sourceFile = new File(activity.getFilesDir(),"userscripts.json"); JsonArray sourceRows = new JsonArray();
+        if (sourceFile.isFile()) try (FileInputStream input = new FileInputStream(sourceFile)) {
+            JsonArray stored = SafeHttp.JSON.fromJson(new String(SafeHttp.limited(input,UserScripts.STORAGE_LIMIT),StandardCharsets.UTF_8),JsonArray.class);
+            require(stored != null,"private script source JSON valid");
+            for (JsonElement row : stored) if (!ownScript.equals(row.getAsJsonObject().get("id").getAsString())) sourceRows.add(row);
+        }
+        result.addProperty("scriptSources",upgradeHash(sourceRows));
+        result.addProperty("profileSources",upgradeProfileFiles());
+        return result;
+    }
+    private boolean upgradeCompare(JsonObject expected, JsonObject actual) {
+        boolean all = expected.keySet().equals(actual.keySet());
+        for (String key : expected.keySet()) { boolean matches = expected.get(key).equals(actual.get(key)); note("UPGRADE_PRESERVED category=" + key + " value=" + matches); all &= matches; }
+        return all;
+    }
+    private JsonArray upgradeHttpTabs(JsonObject state, String excludedUrl) {
+        JsonArray result = new JsonArray();
+        for (JsonElement item : state.getAsJsonArray("tabs")) {
+            JsonObject tab = item.getAsJsonObject(); String url = tab.get("url").getAsString();
+            if (url.equals(excludedUrl) || !SafeHttp.webUrl(url)) continue;
+            JsonObject row = new JsonObject(); row.add("url",tab.get("url")); row.add("title",tab.get("title")); result.add(row);
+        }
+        return result;
+    }
+    private static JsonObject upgradeFind(JsonArray array, String key, String value) {
+        JsonObject found = null;
+        for (JsonElement item : array) { JsonObject row = item.getAsJsonObject(); if (row.has(key) && value.equals(row.get(key).getAsString())) { require(found == null,"own test identity must be unique"); found = row; } }
+        return found;
+    }
+    private static String upgradeUrl(JsonObject record) { return "https://upgrade.mica.example/?mica_upgrade=" + record.get("runId").getAsString(); }
+    private JsonObject upgradeFileDigests() throws Exception {
+        JsonObject files = new JsonObject();
+        files.addProperty("preferences",upgradeFileSha(new File(new File(activity.getApplicationInfo().dataDir,"shared_prefs"),"mica-local-v1.xml")));
+        files.addProperty("scripts",upgradeFileSha(new File(activity.getFilesDir(),"userscripts.json")));
+        files.addProperty("downloads",upgradeFileSha(new File(activity.getFilesDir(),"downloads.json")));
+        files.addProperty("profiles",upgradeProfileFiles());
+        return files;
+    }
+    private String upgradeProfileFiles() throws Exception {
+        File directory = new File(activity.getFilesDir(),"profiles"); File[] files = directory.listFiles();
+        List<String> hashes = new ArrayList<>();
+        if (files != null) for (File file : files) if (file.getName().matches("[0-9a-f-]{36}\\.json")) { require(file.getCanonicalFile().getParentFile().equals(directory.getCanonicalFile()),"profile file remains private"); hashes.add(file.getName() + ":" + upgradeFileSha(file)); }
+        Collections.sort(hashes); return upgradeHash(SafeHttp.JSON.toJsonTree(hashes));
+    }
+    private static String upgradeFileSha(File file) throws Exception {
+        if (!file.exists()) return "absent";
+        require(file.isFile() && file.length() <= 32L * 1024 * 1024,"bounded private state file");
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream input = new FileInputStream(file)) { byte[] buffer = new byte[16384]; int read; while ((read = input.read(buffer)) != -1) hash.update(buffer,0,read); }
+        return upgradeHex(hash.digest());
+    }
+    private static String upgradeHash(JsonElement value) throws Exception { return upgradeSha(upgradeCanonical(value).getBytes(StandardCharsets.UTF_8)); }
+    private static String upgradeSha(byte[] value) throws Exception { return upgradeHex(MessageDigest.getInstance("SHA-256").digest(value)); }
+    private static String upgradeHex(byte[] bytes) { StringBuilder value = new StringBuilder(); for (byte item : bytes) value.append(String.format(Locale.ROOT,"%02x",item & 255)); return value.toString(); }
+    private static String upgradeCanonical(JsonElement value) {
+        if (value == null || value.isJsonNull()) return "null";
+        if (value.isJsonObject()) { List<String> keys = new ArrayList<>(value.getAsJsonObject().keySet()); Collections.sort(keys); StringBuilder text = new StringBuilder("{"); for (String key : keys) { if (text.length() > 1) text.append(','); text.append(SafeHttp.JSON.toJson(key)).append(':').append(upgradeCanonical(value.getAsJsonObject().get(key))); } return text.append('}').toString(); }
+        if (value.isJsonArray()) { StringBuilder text = new StringBuilder("["); for (JsonElement item : value.getAsJsonArray()) { if (text.length() > 1) text.append(','); text.append(upgradeCanonical(item)); } return text.append(']').toString(); }
+        return value.toString();
+    }
+    private void writeUpgradeRecord(JsonObject record) throws Exception {
+        record.remove("integritySha256"); record.addProperty("integritySha256",upgradeHash(record));
+        File destination = new File(activity.getFilesDir(),UPGRADE_RECORD), temporary = new File(activity.getFilesDir(),UPGRADE_RECORD + ".tmp");
+        byte[] bytes = upgradeCanonical(record).getBytes(StandardCharsets.UTF_8); require(bytes.length < 128 * 1024,"record contains only bounded test identities and digests");
+        try (FileOutputStream output = new FileOutputStream(temporary)) { output.write(bytes); output.getFD().sync(); }
+        java.nio.file.Files.move(temporary.toPath(),destination.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+    private JsonObject readUpgradeRecord() throws Exception {
+        File file = new File(activity.getFilesDir(),UPGRADE_RECORD); require(file.isFile(),"prepared upgrade record exists");
+        JsonObject record;
+        try (FileInputStream input = new FileInputStream(file)) { record = SafeHttp.JSON.fromJson(new String(SafeHttp.limited(input,128 * 1024),StandardCharsets.UTF_8),JsonObject.class); }
+        require(record != null && record.has("integritySha256"),"record structure exists");
+        JsonObject body = record.deepCopy(); String expected = body.remove("integritySha256").getAsString();
+        require(upgradeHash(body).equals(expected) && body.get("schema").getAsInt() == 1 && testId(body.get("runId").getAsString()),"canonical record integrity verified");
+        require(body.get("scriptId").getAsString().isEmpty() || testId(body.get("scriptId").getAsString()),"record own script id valid");
+        require(body.get("tabId").getAsString().isEmpty() || testId(body.get("tabId").getAsString()),"record own tab id valid");
+        note("UPGRADE_RECORD integrity=PASS"); return record;
+    }
+    /** Test APK only: all requests on this freshly-created UUID tab are memory responses, never the network. */
+    private void installUpgradeFixture(String tabId, String exactUrl) {
+        runOnMainSync(() -> { try {
+            Object selected = null;
+            for (Object tab : (List<?>)privateField(activity,"tabs")) if (tabId.equals(privateField(tab,"id"))) selected = tab;
+            require(selected != null,"own fixture tab exists");
+            java.lang.reflect.Method attach = MainActivity.class.getDeclaredMethod("attach",selected.getClass()); attach.setAccessible(true); attach.invoke(activity,selected);
+            WebView page = (WebView)privateField(selected,"view"); android.webkit.WebViewClient original = page.getWebViewClient();
+            page.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view,android.webkit.WebResourceRequest request) {
+                    boolean own = exactUrl.equals(request.getUrl().toString()); String html = own ? "<!doctype html><meta charset=utf-8><title>Mica upgrade fixture</title><body>Offline upgrade fixture</body>" : "Blocked";
+                    return new android.webkit.WebResourceResponse("text/html","UTF-8",own ? 200 : 403,own ? "OK" : "Blocked",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+                }
+                @Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest request) { return !exactUrl.equals(request.getUrl().toString()) || original.shouldOverrideUrlLoading(view,request); }
+                @Override public void onPageStarted(WebView view,String url,Bitmap icon) { original.onPageStarted(view,url,icon); }
+                @Override public void onPageFinished(WebView view,String url) { original.onPageFinished(view,url); }
+                @Override public void doUpdateVisitedHistory(WebView view,String url,boolean reload) { original.doUpdateVisitedHistory(view,url,reload); }
+                @Override public void onReceivedError(WebView view,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error) { original.onReceivedError(view,request,error); }
+                @Override public void onReceivedHttpError(WebView view,android.webkit.WebResourceRequest request,android.webkit.WebResourceResponse response) { original.onReceivedHttpError(view,request,response); }
+                @Override public void onReceivedSslError(WebView view,android.webkit.SslErrorHandler handler,android.net.http.SslError error) { original.onReceivedSslError(view,handler,error); }
+                @Override public boolean onRenderProcessGone(WebView view,android.webkit.RenderProcessGoneDetail detail) { return original.onRenderProcessGone(view,detail); }
+            });
+        } catch (Exception error) { throw new IllegalStateException("upgrade fixture setup failed"); } });
     }
 
     /** Optional release-compatible feature checks; no private subscription or release endpoint is used. */
@@ -612,7 +1036,7 @@ public final class MicaInstrumentation extends Instrumentation {
     }
 
     private void note(String value) { log.append(value).append('\n'); Bundle progress = new Bundle(); progress.putString("stream",value+"\n"); sendStatus(0,progress); }
-    private void require(boolean value,String label) { if (!value) throw new AssertionError(label); }
+    private static void require(boolean value,String label) { if (!value) throw new AssertionError(label); }
     private JsonElement invoke(String action,String payload) throws Exception {
         evaluate(chrome,"(()=>{window.__nativeTest=null;if(!window.__nativeListener){window.__nativeListener=true;mica.onEvent(e=>{if(e.type==='snapshot')window.__lastNativeSnapshot=e.data})}mica.invoke("+SafeHttp.JSON.toJson(action)+","+payload+").then(value=>window.__nativeTest={ok:true,value},error=>window.__nativeTest={ok:false,error:error.message});return true})()");
         await("bridge "+action,"window.__nativeTest!==null",60000);
