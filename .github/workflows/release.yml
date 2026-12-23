@@ -31,6 +31,8 @@ jobs:
       - run: npm test
       - run: npm run check:release
       - name: Fetch verified runtime and corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run cores -- --platform windows
       - name: Build install wizard without publishing
         id: windows
@@ -105,6 +107,8 @@ jobs:
         id: versions
         run: npm run check:release
       - name: Build shared UI and fetch verified core
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run build && npm run cores -- --platform android && npm run android:sync
       - name: Build and test installable development APK
         working-directory: android
@@ -154,6 +158,8 @@ jobs:
         id: versions
         run: npm run check:release
       - name: Build shared UI and fetch verified core
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run build && npm run cores -- --platform android && npm run android:sync
       - name: Restore signing identity and build without printing credentials
         working-directory: android
