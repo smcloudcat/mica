@@ -4,7 +4,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type FormEvent,
   type ReactNode,
 } from "react";
 import {
@@ -61,13 +60,17 @@ import {
 import { bridge, isPreview } from "./bridge";
 import UserScriptsPanel from "./UserScriptsPanel";
 import PrivacyPanel from "./PrivacyPanel";
+import AddressBar from "./AddressBar";
+import LibraryPanel from "./LibraryPanel";
 import type { Snapshot } from "./types";
 
 type Panel =
   "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.3.1",
+  version: "0.4.0",
+  bookmarkRevision: 0,
+  historyRevision: 0,
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   tabs: [],
@@ -288,7 +291,9 @@ export default function App() {
   const [drawer, setDrawer] = useState(false);
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
   const currentTabId = useRef("");
-  const [address, setAddress] = useState("");
+  const [matchesOpen, setMatchesOpen] = useState(false);
+  const overlay = drawer ? 'drawer' : matchesOpen ? 'address' : panel ? 'panel' : '';
+  const overlayRef = useRef(overlay);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
   const [developerConfirmation, setDeveloperConfirmation] = useState<"developer" | "usb" | null>(null);
@@ -362,10 +367,16 @@ export default function App() {
         if (event.command === "focusAddress") {
           addressRef.current?.focus();
           addressRef.current?.select();
-        } else if (event.command === "downloads" || event.command === "scripts") {
+        } else if (event.command === "backOverlay") {
+          if (overlayRef.current === 'address') addressRef.current?.blur();
+          else if (overlayRef.current === 'drawer') setDrawer(false);
+          else setPanel(null);
+        } else if (event.command === "downloads" || event.command === "scripts" || event.command === "history" || event.command === "bookmarks") {
+          addressRef.current?.blur();
           setPanel(event.command);
           setDrawer(false);
         } else {
+          addressRef.current?.blur();
           setPanel(null);
           setDrawer(false);
         }
@@ -381,9 +392,7 @@ export default function App() {
     const t = setTimeout(() => setToast(null), 4200);
     return () => clearTimeout(t);
   }, [toast]);
-  useLayoutEffect(() => {
-    setAddress(home ? "" : (active?.url ?? ""));
-  }, [state.activeId, active?.url, home]);
+  useLayoutEffect(() => { overlayRef.current = overlay; }, [overlay]);
   useLayoutEffect(() => {
     currentTabId.current = state.activeId;
     setToast(previous => previous?.tabId === null ? previous : null);
@@ -424,7 +433,8 @@ export default function App() {
           height: Math.round(r.height),
           tabId: state.activeId,
           viewportRevision: state.viewportRevision,
-          visible: !home && !panel && !drawer,
+          visible: !home && !overlay,
+          overlay: !!overlay,
           dpr: devicePixelRatio,
         })
         .catch(() => {});
@@ -437,7 +447,7 @@ export default function App() {
       observer.disconnect();
       window.removeEventListener("resize", send);
     };
-  }, [home, panel, drawer, state.activeId, state.viewportRevision]);
+  }, [home, overlay, state.activeId, state.viewportRevision]);
   useEffect(() => {
     // Only acknowledge a committed ordinary UI. Native keeps capture protection
     // until WebView has also drawn it, and rejects acknowledgements from old tabs.
@@ -451,7 +461,22 @@ export default function App() {
   }, [state.platform, state.privateExitPending, state.activeId, state.viewportRevision, hasPrivateTabs, active?.id]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented) return;
+      if (event.key === 'Escape' && overlayRef.current && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) {
+        event.preventDefault();
+        if (overlayRef.current === 'drawer') setDrawer(false);
+        else if (overlayRef.current === 'address') addressRef.current?.blur();
+        else setPanel(null);
+        return;
+      }
       if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (!event.altKey && ((!event.shiftKey && key === 'h') || (event.shiftKey && key === 'o'))) {
+        event.preventDefault();
+        addressRef.current?.blur();
+        setDrawer(false); setPanel(key === 'h' ? 'history' : 'bookmarks');
+        return;
+      }
       if (event.key === "l") {
         event.preventDefault();
         addressRef.current?.focus();
@@ -491,12 +516,8 @@ export default function App() {
     setSearch("");
     void invoke("navigate", { input: value, tabId: active.id });
   };
-  const submitAddress = (event: FormEvent) => {
-    event.preventDefault();
-    addressRef.current?.blur();
-    navigate(address);
-  };
   const openPanel = (next: Panel) => {
+    addressRef.current?.blur();
     setPanel((p) => (p === next ? null : next));
     setDrawer(false);
   };
@@ -738,27 +759,18 @@ export default function App() {
               <RefreshCw size={15} className={active?.loading ? "spin" : ""} />
             </IconButton>
           </div>
-          <form className="address-bar" onSubmit={submitAddress}>
-            <span className="address-symbol">
-              {home ? (
-                <Search size={15} />
-              ) : active?.url.startsWith("https:") ? (
-                <LockKeyhole size={14} />
-              ) : (
-                <Globe2 size={15} />
-              )}
-            </span>
-            {privateMode && <span className="private-badge"><VenetianMask size={14} />无痕</span>}
-            <input
-              key={state.activeId}
-              ref={addressRef}
-              autoComplete="off" autoCorrect="off" spellCheck={false} autoCapitalize="off"
-              aria-label="地址栏"
-              placeholder="搜索，或输入网址"
-              value={address}
-              onChange={(event) => setAddress(event.target.value)}
-              onFocus={(event) => event.target.select()}
-            />
+          <AddressBar key={state.activeId} state={state} inputRef={addressRef} onOpen={setMatchesOpen}
+            navigate={navigate} switchTo={async item => {
+              if (await invoke('switchTab', {id:item.tabId, expectedUrl:item.url, tabId:state.activeId}) !== undefined) {
+                setPanel(null); setDrawer(false);
+              }
+            }}
+            leading={<>
+              <span className="address-symbol">
+                {home ? <Search size={15} /> : active?.url.startsWith('https:') ? <LockKeyhole size={14} /> : <Globe2 size={15} />}
+              </span>
+              {privateMode && <span className="private-badge"><VenetianMask size={14} />无痕</span>}
+            </>}>
             <kbd>Ctrl L</kbd>
             <IconButton
               label={`隐私与拦截 · ${filterPaused ? "已暂停" : `本页 ${active?.blockedCount ?? 0} 次`}`}
@@ -779,7 +791,7 @@ export default function App() {
             >
               <Star size={15} fill={bookmarked ? "currentColor" : "none"} />
             </IconButton>}
-          </form>
+          </AddressBar>
           <div className="toolbar-actions">
             <IconButton
               label="连接与订阅"
@@ -821,6 +833,7 @@ export default function App() {
         </header>
 
         <div className="page-area">
+          {matchesOpen && <button type="button" aria-label="收起地址栏建议" tabIndex={-1} className="address-dismiss" onClick={() => addressRef.current?.blur()} />}
           <div
             id="web-viewport"
             ref={viewport}
@@ -1434,83 +1447,8 @@ export default function App() {
                 </>
               )}
               {(panel === "bookmarks" || panel === "history") && (
-                <>
-                  <div className="panel-intro">
-                    <p>
-                      {panel === "bookmarks"
-                        ? "那些想再看一眼的风景，替你好好收着。"
-                        : "走过的路，只留在自己的设备。"}
-                    </p>
-                    {panel === "history" && !!state.history.length && (
-                      <button
-                        className="subtle"
-                        onClick={() => {
-                          if (confirm("清空本机浏览历史？"))
-                            void invoke("clearHistory");
-                        }}
-                      >
-                        <Trash2 size={15} />
-                        清空历史
-                      </button>
-                    )}
-                  </div>
-                  {(panel === "bookmarks" ? state.bookmarks : state.history)
-                    .length === 0 ? (
-                    <Empty
-                      icon={
-                        panel === "bookmarks" ? (
-                          <Star size={32} />
-                        ) : (
-                          <History size={32} />
-                        )
-                      }
-                      title={
-                        panel === "bookmarks"
-                          ? "好风景，值得收藏。"
-                          : "每一次好奇，都值得出发。"
-                      }
-                      description={
-                        panel === "bookmarks"
-                          ? "浏览网页时，点击地址栏星标，或按 Ctrl+D。"
-                          : "你访问过的网页会显示在这里。"
-                      }
-                    />
-                  ) : (
-                    <div className="collection-list">
-                      {(panel === "bookmarks"
-                        ? state.bookmarks
-                        : state.history
-                      ).map((item, index) => (
-                        <div
-                          className="collection-item"
-                          key={`${item.url}-${index}`}
-                        >
-                          <button onClick={() => navigate(item.url)}>
-                            <span className="collection-icon">
-                              <Globe2 size={20} />
-                            </span>
-                            <span>
-                              <strong>{item.title || item.url}</strong>
-                              <small>{item.url}</small>
-                            </span>
-                            <time>{date(item.time)}</time>
-                            <ArrowUpRight size={16} />
-                          </button>
-                          {panel === "bookmarks" && (
-                            <IconButton
-                              label="移除收藏"
-                              onClick={() =>
-                                void invoke("removeBookmark", { url: item.url })
-                              }
-                            >
-                              <X size={15} />
-                            </IconButton>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
+                <LibraryPanel key={`${panel}:${state.activeId}`} kind={panel} state={state}
+                  readOnly={privateMode} navigate={navigate} invoke={invoke} />
               )}
               {panel === "scripts" && (
                 <UserScriptsPanel

@@ -1,0 +1,102 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const ts = require('typescript');
+const native = require('../desktop/library.cjs');
+const source = fs.readFileSync(path.join(__dirname,'../src/library.ts'),'utf8');
+const compiled = ts.transpileModule(source, { compilerOptions: { target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.CommonJS } });
+const ui = {};
+new Function('exports',compiled.outputText)(ui);
+const record = (title,path,time=123) => ({title,url:`https://books.example/${path}`,time});
+const notes = { ...record('Lecture Notes','notes',100), folder:'读书' };
+const plain = record('Library','index',200);
+const active = {id:'a',url:'mica://newtab',title:'Home'};
+const opened = {id:'b',...record('Lecture Notes','notes')};
+const hidden = {id:'private',isPrivate:true,...record('Secret','secret')};
+const snapshot = { activeId:'a', tabs:[active,opened,hidden], bookmarks:[notes,plain], history:[plain,notes, record('China','%E4%B8%AD%E6%96%87')] };
+
+test('local results route to other ordinary tabs, deduplicate URLs and never search across modes', () => {
+  const rows = ui.suggestions('ＢＯＯＫＳ',snapshot);
+  assert.deepEqual(rows.map(x => x.source), ['tab','bookmark','history']);
+  assert.equal(rows[0].tabId, 'b');
+  assert.deepEqual(ui.suggestions('secret',snapshot),[]);
+  assert.deepEqual(ui.suggestions('books',{...snapshot,activeId:'private'}),[]);
+  assert.deepEqual(ui.suggestions('books',{...snapshot,activeId:'missing'}),[]);
+  assert.deepEqual(ui.suggestions('  ',snapshot),[]);
+  assert.equal(ui.suggestions('中文',snapshot)[0].title,'China');
+  assert.equal(ui.suggestions('notes lecture',snapshot).length,1);
+  assert.equal(ui.suggestions('读书',snapshot)[0].tabId,'b');
+  assert.equal(ui.suggestions('读书',{...snapshot,tabs:[active,hidden]})[0].source,'bookmark');
+});
+test('address ranking prefers exact hosts and limits long result sets', () => {
+  const history = Array.from({length:120},(_,i) => record('stuff','example.org/'+i));
+  history.push({...plain,url:'https://example.org/'});
+  const rows = ui.suggestions('example.org',{...snapshot,history});
+  assert.equal(rows.length,7); assert.equal(rows[0].url,'https://example.org/');
+  assert.equal(ui.suggestions('example.org',{...snapshot,history})[1].url,history[0].url);
+});
+test('filtering retains original indices across folder filters, date and natural title sort', () => {
+  const items = [record('A10','x',50),plain,notes,record('A2','y',88)];
+  const indices = (...args) => ui.filterRecords(items,...args).map(r=>r.index);
+  assert.deepEqual(indices('',null,'title'),[3,0,2,1]);
+  assert.deepEqual(indices('books',null,'recent'),[1,2,3,0]);
+  assert.deepEqual(indices('读书 notes','读书','recent'),[2]);
+  assert.deepEqual(indices('','', 'oldest'),[0,3,1]);
+  assert.deepEqual(items.map(b=>b.title),['A10','Library','Lecture Notes','A2']);
+});
+test('calendar groups use local dates across year and month boundaries', () => {
+  const now = new Date(2026,0,1,0,5);
+  assert.equal(ui.dayLabel(+now,now),'今天');
+  assert.equal(ui.dayLabel(+new Date(2025,11,31,0,1),now),'昨天');
+  assert.equal(ui.dayLabel(+new Date(2025,11,30,23,59),now),'2025 年 12 月 30 日');
+  assert.equal(ui.dayLabel(0,now),'日期未知');
+});
+test('import preview treats documents as data and skips disallowed or repeated addresses', () => {
+  const invalid = ['file:///a','data:text/plain,abc','http://a@b.example/', 'https://appassets.androidplatform.net/','https://a.example/\\b', 'javascript:void(0)'];
+  const bookmarks = [notes,plain,{...plain,url:'https://BOOKS.example:443/index'},...invalid.map(url=>({...plain,url})),null];
+  const preview = ui.previewImport('\uFEFF'+JSON.stringify({format:'mica-bookmarks-v1',bookmarks}),[plain]);
+  assert.deepEqual(preview,{records:[notes],duplicate:2,invalid:7});
+  for (const url of invalid) assert.throws(() => native.merge([],[notes,{...plain,url}]));
+  for (const text of ['null','[]','{','<html>','{"bookmarks":[]}']) assert.throws(() => ui.previewImport(text,[]));
+  assert.throws(() => ui.previewImport(JSON.stringify({format:'mica-bookmarks-v1',bookmarks:Array(2001).fill(plain)}),[]));
+});
+test('native backup and renderer import preserve only bookmark fields, never overwrite existing URLs', () => {
+  const bytes = native.backup([{...notes,other:'not exported'},plain]);
+  const preview = ui.previewImport(bytes.toString(),[]);
+  assert.deepEqual(native.merge([],preview.records),[notes,plain]);
+  assert.equal(bytes.includes('not exported'),false);
+  assert.throws(()=>native.merge([plain],[notes,plain]));
+  assert.throws(()=>native.merge([plain],[{...notes,time:0}]));
+  assert.throws(()=>native.merge([plain],[{...notes,folder:'x'.repeat(41)}]));
+  assert.throws(()=>native.merge(Array(2000).fill(plain),[notes]));
+  assert.throws(()=>native.backup(Array(500).fill(record('X','x'.repeat(5000)))));
+});
+test('native edits keep URL and time, and reject malformed history selections', () => {
+  const items = [plain,notes];
+  const edited = native.edit(items,{...notes,time:999,folder:'',title:'  Reading  '});
+  assert.deepEqual(edited[1],record('Reading','notes',100));
+  assert.equal(items[1].folder,'读书');
+  assert.throws(()=>native.edit(items,{...notes,title:'\t'}));
+  for (const selection of [null,[],[0,0],[-1],[1.1],['1'],[2]]) assert.throws(()=>native.removeRows(items,selection));
+  assert.deepEqual(native.removeRows(items,[1]),[plain]);
+  assert.deepEqual(native.removeRows(items,[1,0]),[]);
+  assert.throws(()=>native.checkRevision(4,5));
+});
+test('file dialog round trip is bounded, cancellable, rejects stale exports and existing files',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mica-library-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const filePath=path.join(dir,'fixture.json');
+  const dialog={showSaveDialog:async()=>({filePath}),showOpenDialog:async()=>({filePaths:[filePath]})};
+  await assert.rejects(native.save(dialog,null,[notes],()=>false));
+  assert.ok(!fs.existsSync(filePath));
+  assert.equal(await native.save(dialog,null,[notes],()=>true),1);
+  await assert.rejects(native.save(dialog,null,[plain],()=>true),/已存在/);
+  assert.deepEqual(ui.previewImport(await native.pick(dialog,null),[]).records,[notes]);
+  fs.writeFileSync(filePath,Buffer.alloc(2*1024*1024+1));
+  await assert.rejects(native.pick(dialog,null),/2 MiB/);
+  const cancel = async()=>({canceled:true});
+  assert.equal(await native.pick({showOpenDialog:cancel},null),null);
+  assert.equal(await native.save({showSaveDialog:cancel},null,[notes],()=>true),null);
+});

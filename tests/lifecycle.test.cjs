@@ -82,6 +82,64 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
   return { api: context.lifecycle, app, window, dir, sessions, createdViews: () => createdViews, startup: () => startup() };
 }
 
+test('bookmark edits and imports persist atomically, and never act on stale selections or a private tab', async t => {
+  const {api,dir} = desktopHarness(t);
+  const id = await api.newTab();
+  const url = 'https://books.mica.example/';
+  const read = () => JSON.parse(fs.readFileSync(path.join(dir,'browser.json'),'utf8')).bookmarks;
+  await api.dispatch('bookmark',{url,tabId:id});
+  const original = read();
+  const revision = api.snapshot().bookmarkRevision;
+  await api.dispatch('editBookmark',{tabId:id,revision,url,title:'Local title',folder:'Notes'});
+  assert.deepEqual(read(),[{...original[0],title:'Local title',folder:'Notes'}]);
+  await assert.rejects(api.dispatch('removeBookmark',{url,revision}),/已更新/);
+  const added = {url:'https://new.example/',title:'Extra',time:123};
+  const next = {tabId:id,revision:api.snapshot().bookmarkRevision};
+  await assert.rejects(api.dispatch('importBookmarks',{...next,records:[added,added]}));
+  assert.equal(read().length,1);
+  await api.dispatch('importBookmarks',{...next,records:[added]});
+  assert.equal(read().length,2);
+  const saved = read();
+  const secret = await api.newTab(undefined,true);
+  for (const action of ['removeBookmark','editBookmark','importBookmarks','exportBookmarks','pickBookmarkFile','clearHistory','removeHistory']) {
+    await assert.rejects(api.dispatch(action,{tabId:secret,url}),/无痕/);
+  }
+  assert.deepEqual(read(),saved);
+  await assert.rejects(api.dispatch('switchTab',{id,expectedUrl:'mica://newtab'}),/目标标签页/);
+  api.closeTab(secret);
+  await assert.rejects(api.dispatch('switchTab',{id,expectedUrl:url}),/目标标签页/);
+});
+
+test('history indices are revision-bound and a late page title cannot resurrect deleted or replaced visits',async t=>{
+  const {api,dir} = desktopHarness(t);
+  const id = await api.newTab();
+  const url = 'https://library.mica.example/page';
+  const load = async () => {
+    const tab = api.tabs().find(row=>row.id===api.activeId());
+    await api.navigateTab(tab,url);
+    tab.view.webContents.emit('did-navigate',{},url);
+    return tab.view.webContents;
+  };
+  const first = await load();
+  const old = api.snapshot().historyRevision;
+  await api.newTab();
+  const second = await load();
+  second.emit('page-title-updated',{},'Second visit');
+  first.emit('page-title-updated',{},'Old title');
+  assert.equal(api.snapshot().history[0].title,'Second visit');
+  await assert.rejects(api.dispatch('clearHistory',{revision:old}),/已更新/);
+  await assert.rejects(api.dispatch('removeHistory',{indices:[0],revision:old}),/已更新/);
+  await assert.rejects(api.dispatch('removeHistory',{tabId:id,indices:[0],revision:api.snapshot().historyRevision}),/标签页/);
+  assert.equal(api.snapshot().history.length,1);
+  await api.dispatch('removeHistory',{indices:[0],revision:api.snapshot().historyRevision});
+  second.emit('page-title-updated',{},'Too late');
+  assert.equal(api.snapshot().history.length,0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'history.json'),'utf8')),[]);
+  await load();
+  await api.dispatch('clearHistory',{revision:api.snapshot().historyRevision});
+  assert.equal(api.snapshot().history.length,0);
+});
+
 test('new and last-closed home tabs do not allocate an uninitialized native page', async (t) => {
   const h = desktopHarness(t);
   const home = await h.api.newTab();

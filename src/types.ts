@@ -22,7 +22,7 @@ export type Download = {
   error?: string;
   path?: string;
 };
-export type Bookmark = { title: string; url: string; time: number };
+export type Bookmark = { title: string; url: string; time: number; folder?: string };
 export type Profile = {
   id: string;
   name: string;
@@ -51,6 +51,8 @@ export type Snapshot = {
   activeId: string;
   viewportRevision?: number;
   privateExitPending?: boolean;
+  bookmarkRevision: number;
+  historyRevision: number;
   bookmarks: Bookmark[];
   history: Bookmark[];
   downloads: Download[];
@@ -75,7 +77,7 @@ export type Snapshot = {
 export type NativeEvent =
   | { type: "snapshot"; data: Snapshot }
   | { type: "toast"; message: string; global?: boolean }
-  | { type: "ui"; command: "focusAddress" | "downloads" | "scripts" | "escape" | "showTab" };
+  | { type: "ui"; command: "focusAddress" | "downloads" | "scripts" | "history" | "bookmarks" | "backOverlay" | "escape" | "showTab" };
 export interface NativeBridge {
   invoke(action: string, payload?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (event: NativeEvent) => void): () => void;

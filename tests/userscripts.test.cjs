@@ -234,13 +234,13 @@ function desktopHarness(t) {
   nativeTheme.themeSource = "system";
   nativeTheme.shouldUseDarkColors = false;
   const Menu = { template: null, buildFromTemplate(template) { this.template = template; return template; }, setApplicationMenu() {} };
+  const mainPath = path.resolve(__dirname, "../desktop/main.cjs");
+  const desktopRequire = require("node:module").createRequire(mainPath);
   const context = {
     require(name) {
       if (name === "electron") return { app, dialog, nativeTheme, Menu, ipcMain: { handle() {} } };
-      if (name === "../shared/core.cjs") return require("../shared/core.cjs");
-      if (name === "../shared/userscripts.cjs") return require("../shared/userscripts.cjs");
       if (name === "./downloads.cjs") return {};
-      return require(name);
+      return desktopRequire(name);
     },
     __dirname: path.resolve(__dirname, "../desktop"),
     Buffer, TextDecoder, URL, console: { warn() {}, error() {}, log() {} },
@@ -248,7 +248,7 @@ function desktopHarness(t) {
     setTimeout, clearTimeout,
   };
   vm.createContext(context);
-  const main = fs.readFileSync(path.resolve(__dirname, "../desktop/main.cjs"), "utf8");
+  const main = fs.readFileSync(mainPath, "utf8");
   vm.runInContext(main + `\nglobalThis.mainTest = {
     dispatch, snapshot, loadUserScripts, saveUserScripts, createMicaMenu, developerShortcut, injectUserScripts,
     setTabs(tabs) { state.tabs = tabs; state.activeId = tabs[0]?.id || ''; },

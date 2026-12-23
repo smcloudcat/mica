@@ -1,0 +1,113 @@
+import type { Bookmark, Snapshot } from './types';
+
+export const MAX_BOOKMARKS = 2000;
+export const PAGE_SIZE = 60;
+const controls = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+export function label(value: string, length: number) {
+  return value.replace(controls, ' ').trim().slice(0, length).replace(/[\ud800-\udbff]$/, '');
+}
+
+export function webAddress(input: unknown) {
+  if (typeof input !== 'string' || input.length > 8192 || !/^https?:\/\/[^/\\\s]/i.test(input) || /[\s\\\u0000-\u001f\u007f-\u009f]/.test(input)) return null;
+  try {
+    const u = new URL(input);
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+    if (!host || /^https?:\/\/[^/?#]*@/i.test(input) || u.href.length > 8192 || /(^|\.)appassets\.androidplatform\.net$/.test(host)) return null;
+    return u;
+  } catch { return null; }
+}
+
+const fold = (value: string) => value.normalize('NFKC').toLowerCase();
+const terms = (query: string) => fold(query).trim().split(/\s+/).filter(Boolean);
+function searchable(item: Pick<Bookmark, 'title' | 'url' | 'folder'>) {
+  let address = item.url;
+  if (address.includes('%')) {
+    try { address += ' ' + decodeURIComponent(address); } catch { /* Keep the literal URL searchable. */ }
+  }
+  return fold(`${item.title} ${address} ${item.folder ?? ''}`);
+}
+
+export type Suggestion = { url: string; title: string; source: 'tab' | 'bookmark' | 'history'; tabId?: string };
+export function suggestions(input: string, state: Pick<Snapshot, 'activeId' | 'tabs' | 'bookmarks' | 'history'>): Suggestion[] {
+  const active = state.tabs.find(t => t.id === state.activeId);
+  const query = fold(input.trim()).trim();
+  if (!active || active.isPrivate || !query || query.length > 256) return [];
+  const words = terms(query);
+  // A bookmark's custom name or folder can match even when its open tab's
+  // page title does not. Still route to that tab instead of loading a copy.
+  const ordinary = state.tabs.filter(t => !t.isPrivate && t.id !== active.id);
+  const opened = new Map<string, typeof ordinary[number]>();
+  for (const tab of ordinary) {
+    const url = webAddress(tab.url);
+    if (url && !opened.has(url.href)) opened.set(url.href,tab);
+  }
+  const matches = new Map<string, { rank: number; row: Suggestion }>();
+  function add(item: Pick<Bookmark, 'title' | 'url' | 'folder'>, source: Suggestion['source'], tabId?: string) {
+    if (typeof item.url !== 'string' || typeof item.title !== 'string') return;
+    const text = searchable(item);
+    if (!words.every(word => text.includes(word))) return;
+    const u = webAddress(item.url);
+    if (!u || matches.has(u.href)) return;
+    const target = source === 'tab' ? undefined : opened.get(u.href);
+    const kind = target ? 'tab' : source;
+    const host = u.hostname.replace(/^www\./, '');
+    const title = fold(item.title);
+    const rank = (host === query || u.href.toLowerCase() === query ? 100 :
+      host.startsWith(query) || title.startsWith(query) ? 60 : title.includes(query) ? 40 : 20)
+      + (kind === 'tab' ? 15 : kind === 'bookmark' ? 8 : 0);
+    matches.set(u.href, { rank, row: { source: kind, tabId: target?.id ?? tabId, url: target?.url ?? item.url, title: label(item.title, 160) || host } });
+  }
+  for (const t of ordinary) add(t, 'tab', t.id);
+  for (const b of state.bookmarks) add(b, 'bookmark');
+  for (const h of state.history) add(h, 'history');
+  return [...matches.values()].sort((a,b) => b.rank - a.rank).slice(0, 7).map(m => m.row);
+}
+
+export type Order = 'recent' | 'oldest' | 'title';
+export function filterRecords(items: Bookmark[], query: string, folder: string | null, order: Order) {
+  const words = terms(query);
+  const rows = items.map((item,index) => ({ item, index })).filter(({item}) => {
+    if (folder !== null && (item.folder ?? '') !== folder) return false;
+    if (!words.length) return true;
+    const text = searchable(item);
+    return words.every(word => text.includes(word));
+  });
+  if (order === 'title') {
+    const compare = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare;
+    rows.sort((a,b) => compare(a.item.title,b.item.title));
+  } else rows.sort((a,b) => (order === 'oldest' ? 1 : -1) * (a.item.time - b.item.time));
+  return rows;
+}
+
+export function dayLabel(time: number, now = new Date()) {
+  const d = new Date(time);
+  if (!(time > 0) || !Number.isFinite(d.getTime())) return '日期未知';
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return '今天';
+  if (d.toDateString() === yesterday.toDateString()) return '昨天';
+  return `${d.getFullYear()} 年 ${d.getMonth()+1} 月 ${d.getDate()} 日`;
+}
+
+// Both native pickers supply a bounded UTF-8 document. No HTML is ever rendered,
+// no URLs are fetched, and native storage validates the projected records again.
+export function previewImport(raw: string, existing: Bookmark[]) {
+  let data;
+  try { data = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { throw new Error('文件不是有效的 JSON。'); }
+  if (data?.format !== 'mica-bookmarks-v1' || !Array.isArray(data.bookmarks)) throw new Error('请选择 Mica 导出的收藏 JSON 文件。');
+  if (data.bookmarks.length > MAX_BOOKMARKS) throw new Error('文件超过 2,000 条，请拆分后再导入。');
+  const seen = new Set(existing.map(b => webAddress(b.url)?.href));
+  let invalid = 0, duplicate = 0;
+  const records: Bookmark[] = [];
+  for (const row of data.bookmarks) {
+    const u = webAddress(row?.url);
+    if (!u || typeof row.title !== 'string' || (row.folder !== undefined && typeof row.folder !== 'string')) { invalid++; continue; }
+    if (seen.has(u.href)) { duplicate++; continue; }
+    seen.add(u.href);
+    const folder = label(row.folder ?? '', 40);
+    const time = Number.isSafeInteger(row.time) && row.time > 0 && row.time <= 8640000000000000 ? row.time : Date.now();
+    records.push({ title: label(row.title, 160) || label(u.hostname,160), url: u.href, time, ...(folder ? { folder } : {}) });
+  }
+  if (existing.length + records.length > MAX_BOOKMARKS) throw new Error('合并后将超过 2,000 条，未导入任何收藏。');
+  if (JSON.stringify(records).length > 2500000) throw new Error('规范化后的内容过大，请拆分后导入。');
+  return { records, duplicate, invalid };
+}

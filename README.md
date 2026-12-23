@@ -39,7 +39,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.3.1-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.4.0-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -50,7 +50,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.3.1` 对应 `versionCode=5`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.4.0` 对应 `versionCode=6`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
@@ -60,13 +60,19 @@ node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-releas
 
 **必须另行安全备份私钥及可恢复的密码。** 当前密码以 Windows DPAPI CurrentUser 保护，只能由当前 Windows 账户/机器解封；复制 `.clixml` 到新电脑不等于密码备份。重装系统、丢失账户或密钥都可能使已安装发布版无法继续更新。不要将整个签名目录放进安装包、Git 或日志。本仓库不自动上传密钥到 GitHub；云端签名 job 仅在 workflow_dispatch 显式选择 `signed_android=true` 时使用 `android-release` 环境，需要维护者设置环境审批保护与 `MICA_KEYSTORE_BASE64`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_PASSWORD`、`MICA_KEY_ALIAS` Secrets；未设置会失败，不能自动生成临时发布密钥。默认云端构建仍是隔离 `.dev` 开发包，签名 job 不会公开 Release。签名仅标识同一发布者，不等于商店上架、独立安全审计或已完成跨版本升级验收。
 
+## 地址栏、收藏与足迹（0.4.0 预览）
+
+- 地址栏输入后只在本机匹配普通标签、收藏与历史。支持多词、中文及网址片段，同一地址优先提供「切换标签」。按 ↑ / ↓ 选择，Enter 打开，Esc 取消；未选中时 Enter 仍提交原输入。无痕页不提供联想，普通页不会列出无痕标签。输入阶段不请求搜索引擎或网站图标。
+- 「我的收藏」（Windows：Ctrl+Shift+O）支持改标题、单层文件夹、按标题或时间排序。编辑收藏时输入新文件夹名即可创建，留空回到未分类；文件夹随最后一条收藏移出而消失。旧收藏无需迁移。可通过系统文件选择器导出或导入 **Mica 收藏 JSON**（UTF-8，最多 2 MiB、合并后最多 2,000 条），不是 Chrome HTML 书签。导入需确认，只新增有效 HTTP(S) 地址，不覆盖重复项。备份仅包含收藏，未加密，网址可能含私人信息，请妥善保管。
+- 「浏览足迹」（Windows：Ctrl+H）按本地日期分组，每个网址只保留最近一次访问。支持搜索、逐条或多选删除；「全选结果」包含未展开的匹配项。若列表顺序变化须重新选择。删除仅作用于 Mica 历史，不删除收藏、已打开标签、Cookie 或站点数据。无痕下这两个管理面板只读，主动打开其中的网页仍在当前无痕页浏览。
+
 ## 标签页与重启恢复
 
 开启「恢复上次的标签页」后，两端都按原顺序保存普通标签，包括新标签页、重复网址和最后选中的普通标签。普通与无痕标签合计最多 40 个。达到上限时请先关闭不再需要的标签；不会静默丢掉第 41 页。重启只加载当前网页，其他网页在选中时加载。恢复的是地址和标题，不包括网页表单、滚动位置或未提交的内容。
 
 从 0.2.0 升级时只能迁移旧版实际保存的网页记录。旧版未保存的空白标签、原始标签 ID 和选中位置无法还原。Windows 同一配置目录重复启动会唤回已有窗口，不会自动打开第二个进程参数中的网址；正常退出会暂停未完成下载。
 
-## 隐私与广告拦截（0.3.1 预览）
+## 隐私与广告拦截（0.4.0 预览）
 
 点击地址栏盾牌或侧栏「隐私与广告拦截」。两端默认使用同一份离线广告域名表，匹配 HTTP(S) 网页子资源，不过滤主页面、浏览器更新和独立下载任务。自定义拦截支持域名及子域名，白名单仅按地址栏的精确主机名放行。每组最多 256 行，使用 ASCII 域名（国际化域名请用 Punycode），不支持通配符、路径、正则或完整 ABP 语法。更改后刷新网页。计数只表示本页被拦下的请求次数，不写入浏览历史。页面内嵌内容、部分重定向、Service Worker 等可能不经过过滤回调。
 

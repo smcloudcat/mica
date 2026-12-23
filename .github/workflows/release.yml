@@ -68,6 +68,7 @@ jobs:
           $process = Start-Process -FilePath $exe -ArgumentList '--privacy-test' -Wait -PassThru -RedirectStandardOutput release/windows-privacy.log -RedirectStandardError release/windows-privacy-error.log
           if ($process.ExitCode -ne 0) { throw "Privacy test failed: $($process.ExitCode)" }
           if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_PRIVACY_OK')) { throw 'Privacy verification marker missing' }
+          if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_LIBRARY_OK')) { throw 'Library verification marker missing' }
       - name: Verify developer mode, themes and user scripts offline
         timeout-minutes: 3
         shell: pwsh

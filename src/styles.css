@@ -3012,6 +3012,88 @@ select {
   .private-home .hero-search input { font-size: 13px; }
   .privacy-actions button { min-height: 42px; }
 }
+.address-bar { position: relative; }
+.address-bar input { min-width: 0; }
+.address-menu {
+  position: absolute; z-index: 16; inset: calc(100% + 9px) -1px auto;
+  border-radius: 15px; padding: 7px; border: 1px solid var(--line);
+  background: var(--solid); box-shadow: 0 12px 44px #21375624;
+  color: var(--text); -webkit-app-region: no-drag;
+}
+.address-menu [role="listbox"] { max-height: min(425px, max(56px, calc(100dvh - 125px))); overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.address-dismiss { position: absolute; inset: 0; z-index: 8; background: color-mix(in srgb, var(--bg) 75%, transparent); width: 100%; cursor: default; }
+.address-caption { padding: 6px 10px 9px; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; color: var(--sub); }
+.address-caption span { font-size: 10px; font-weight: 400; }
+.address-menu button { display: flex; align-items: center; gap: 12px; text-align: left; border-radius: 9px; width: 100%; min-height: 55px; padding: 9px 11px; }
+.address-menu button:hover,.address-menu button[aria-selected="true"] { background: var(--accent-soft); }
+.address-menu button[aria-selected="true"] { box-shadow: inset 3px 0 var(--accent); }
+.address-menu button span { flex: 1; min-width: 0; }
+.address-menu strong,.address-menu small,.library-edit small,.library-prompt small,.library .collection-item em { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.address-menu strong { font-size: 13px; font-weight: 550; }
+.address-menu small { font-size: 11px; margin-top: 4px; color: var(--sub); }
+.address-menu svg,.address-menu em { color: var(--sub); flex-shrink: 0; }
+.address-menu em { font-size: 11px; font-style: normal; }
+.address-menu button[data-source="tab"] em { font-weight: 600; color: #406c9c; }
+.library { max-width: 960px; margin-inline: auto; }
+.library-intro,.library-actions,.library-summary,.library-filter,.library-search { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.library-intro,.library-summary { justify-content: space-between; color: var(--sub); font-size: 12px; line-height: 1.6; }
+.library-summary { min-height: 40px; margin: 10px 0; font-variant-numeric: tabular-nums; }
+.library .primary,.library .subtle { font-size: 12px; min-height: 39px; }
+.library .icon-btn,.library-check { width: 38px; height: 42px; display: grid; place-items: center; flex-shrink: 0; }
+.library-filter { margin-top: 20px; }
+.library-search,.library select,.library-edit input { min-width: 0; border: 1px solid var(--line); background: var(--solid); border-radius: 10px; padding-inline: 13px; height: 44px; font-size: 13px; }
+.library-filter select { max-width: 27%; }
+.library-search { flex: 1; flex-wrap: nowrap; color: var(--sub); }
+.library-search:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+.library-search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; }
+.library .collection-item { border-color: var(--line); padding-right: 7px; min-width: 0; }
+.library .collection-item:hover { border-color: var(--accent); }
+.library .collection-item.checked { background: var(--accent-soft); border-color: var(--accent); }
+.library .collection-item strong { font-size: 13px; font-weight: 550; }
+.library .collection-item small { font-size: 11px; color: var(--sub); max-width: 100%; }
+.library .collection-item time { display: block; font-size: 11px; color: var(--sub); }
+.library .collection-item em { font-style: normal; color: #4f7093; font-size: 11px; margin-top: 6px; }
+.library .collection-item em svg { vertical-align: -2px; color: inherit; }
+.library .icon-btn svg { color: var(--sub); }
+.library-check { order: -1; margin-left: 6px; cursor: pointer; }
+.library-check input { accent-color: #526f98; width: 17px; height: 17px; cursor: pointer; }
+.library-day { font-size: 13px; font-weight: 600; margin: 9px 0 3px; }
+.library-edit,.library-prompt { padding: 18px; border: 1px solid var(--line); background: var(--surface); border-radius: 12px; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.library-edit { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.library-edit label { display: grid; gap: 6px; min-width: 0; }
+.library-edit :is(small, .library-actions, p) { grid-column: 1 / -1; }
+.library-edit small,.library-prompt small { color: var(--sub); }
+.library-prompt { background: var(--accent-soft); margin-bottom: 18px; }
+.library-prompt .library-actions { margin-top: 13px; }
+.library .destructive { background: #a34345; border-color: #a34345; }
+.library .destructive:hover:not(:disabled) { background: #8b3438; }
+.library-message { margin: 14px 0; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
+.library .library-more { display: flex; margin: 20px auto; }
+.library .empty button { margin-top: 12px; }
+[data-theme="dark"] .address-menu button[data-source="tab"] em,[data-theme="dark"] .library .collection-item em { color: #a6c7ef; }
+@media (max-width: 820px) {
+  .address-caption span { display: none; }
+  .address-menu button { gap: 8px; padding-inline: 8px; }
+  .address-menu button svg:last-child { display: none; }
+}
+@media (max-width: 650px) {
+  .address-bar { position: static; }
+  .toolbar { position: relative; z-index: 12; }
+  .address-menu { inset: calc(100% - 4px) 8px auto; }
+  .address-caption span { display: block; }
+  .library-search { flex: 1 0 100%; }
+  .library-filter select { flex: 1; max-width: calc(50% - 5px); }
+  .library-actions { gap: 7px; }
+  .library .subtle,.library .primary { min-height: 42px; padding: 8px 10px; }
+  .library-edit { grid-template-columns: minmax(0,1fr); }
+  .library .collection-item { padding-right: 3px; }
+  .library .collection-item > button:first-child { padding: 14px 6px 14px 11px; gap: 8px; }
+  .library .collection-item:has(.library-check) > button:first-child { padding-left: 2px; }
+  .library .collection-item .collection-icon { display: none; }
+  .library .collection-item em { font-size: 12px; }
+  .library .collection-item small { font-size: 11px; }
+  .library .collection-item time { font-size: 10px; }
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

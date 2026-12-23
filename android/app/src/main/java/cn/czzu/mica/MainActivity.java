@@ -76,6 +76,8 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService operations = Executors.newSingleThreadExecutor();
     private final List<Tab> tabs = new ArrayList<>();
+    private long bookmarkRevision, historyRevision;
+    private boolean chromeOverlay;
     private final List<Map<String, Object>> bookmarks = new ArrayList<>(), history = new ArrayList<>();
     private final List<MicaProxy.Profile> profiles = new CopyOnWriteArrayList<>();
     private final Map<String, Object> settings = new LinkedHashMap<>();
@@ -126,6 +128,7 @@ public final class MainActivity extends Activity {
         // Request callbacks run off the main thread. Do not access WebView there.
         volatile String topHost = "", pausedHost = "";
         final java.util.concurrent.atomic.AtomicInteger blockedCount = new java.util.concurrent.atomic.AtomicInteger();
+        Map<String,Object> lastVisit;
         WebView view, popup;
     }
     @Override public void onCreate(Bundle saved) {
@@ -234,7 +237,14 @@ public final class MainActivity extends Activity {
         view.setWebChromeClient(new WebChromeClient() {
             @Override public void onReceivedTitle(WebView web, String title) {
                 if (HOME.equals(tab.url) || !tab.titleReady || !tab.error.isEmpty() || tab.scriptBlocked || !tab.url.equals(web.getUrl())) return;
-                tab.title = cleanTitle(title, tab.url); saveSession(); changed();
+                tab.title = cleanTitle(title, tab.url);
+                // A late title must not replace a newer visit from another tab or
+                // recreate a record the user already removed.
+                if (!tab.isPrivate && tab.lastVisit != null && tab.url.equals(tab.lastVisit.get("url"))
+                        && !tab.title.equals(tab.lastVisit.get("title")) && history.stream().anyMatch(row -> row == tab.lastVisit)) {
+                    tab.lastVisit.put("title",tab.title); historyRevision++; saveLocal();
+                }
+                saveSession(); changed();
             }
             @Override public void onProgressChanged(WebView web, int progress) { if (progress == 100) { tab.loading = false; changed(); } }
             @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); toast("网页摄像头、麦克风等权限默认拒绝"); }
@@ -385,7 +395,8 @@ public final class MainActivity extends Activity {
     private void viewport(JsonObject payload) {
         double ratio = number(payload, "dpr", getResources().getDisplayMetrics().density); if (!Double.isFinite(ratio) || ratio < 0.5 || ratio > 6) ratio = getResources().getDisplayMetrics().density;
         viewportX = (int) Math.max(0, Math.min(20000, number(payload,"x",0) * ratio)); viewportY = (int) Math.max(0, Math.min(20000, number(payload,"y",0) * ratio)); viewportWidth = (int) Math.max(0, Math.min(20000, number(payload,"width",0) * ratio)); viewportHeight = (int) Math.max(0, Math.min(20000, number(payload,"height",0) * ratio));
-        viewportVisible = payload.has("visible") && payload.get("visible").isJsonPrimitive() && payload.get("visible").getAsJsonPrimitive().isBoolean() && payload.get("visible").getAsBoolean(); positionPages();
+        chromeOverlay = hasBoolean(payload,"overlay") && payload.get("overlay").getAsBoolean();
+        viewportVisible = !chromeOverlay && hasBoolean(payload,"visible") && payload.get("visible").getAsBoolean(); positionPages();
     }
     private void positionPages() {
         if (root == null || ui == null || destroyed) return;
@@ -439,6 +450,7 @@ public final class MainActivity extends Activity {
             if (!tab.error.isEmpty()) value.put("error",tab.error);
             values.add(value);
         }
+        result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision);
         result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
         List<Map<String,Object>> summaries = new ArrayList<>(); for (MicaProxy.Profile profile : profiles) summaries.add(profile.summary()); result.put("profiles",summaries); result.put("proxy",proxy == null ? Map.of("enabled",false,"status","未连接","coreAvailable",false) : proxy.snapshot()); result.put("settings",new LinkedHashMap<>(settings)); return result;
     }
@@ -457,11 +469,14 @@ public final class MainActivity extends Activity {
                         reply(id,null,null); return; // Drop late layout messages without a user-visible error.
                     }
                     if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new IllegalStateException("标签页已切换，请重新操作");
-                    if (active().isPrivate && List.of("bookmark","download","setAdBlock").contains(action))
-                        throw new IllegalStateException("无痕页不写入收藏、下载或过滤规则，请切换到普通标签页");
+                    if (active().isPrivate && List.of("bookmark","removeBookmark","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","download","setAdBlock").contains(action))
+                        throw new IllegalStateException("请切换到普通标签页后再管理收藏、历史、下载或过滤规则");
                     if (action.equals("settings") && viewportState.protectedWindow && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
                         throw new IllegalStateException("请等待无痕页完全关闭后再启用 WebView 调试");
-                    if (action.equals("installUserScript")) {
+                    if (action.equals("pickBookmarkFile") || action.equals("exportBookmarks")) {
+                        BrowserLibrary.checkRevision(payload,bookmarkRevision);
+                        chooseBookmarkFile(action.equals("exportBookmarks"),id);
+                    } else if (action.equals("installUserScript")) {
                         confirmUserScriptInstall(string(payload,"source",""),id);
                     } else if (action.equals("settings") && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean()) {
                         updateSettings(payload); confirmWebDebugging(id);
@@ -474,6 +489,56 @@ public final class MainActivity extends Activity {
         }
     }
     private void reply(String id, Object result, String error) { Map<String,Object> response = new LinkedHashMap<>(); response.put("requestId",id); if (error == null) response.put("result",result); else response.put("error",error); send(response); }
+    // Only the trusted browser chrome may launch a document picker. The page
+    // WebViews have neither this bridge nor access to content:// documents.
+    private static final int BOOKMARK_DOCUMENT = 6104;
+    private String pickerRequest, pickerTab;
+    private long pickerRevision, pickerStarted;
+    private boolean pickerExport;
+    private void chooseBookmarkFile(boolean exporting, String requestId) {
+        if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
+        Intent intent = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(exporting ? "application/json" : "*/*");
+        if (exporting) intent.putExtra(Intent.EXTRA_TITLE,"Mica-bookmarks.json");
+        pickerRequest = requestId; pickerTab = activeId; pickerRevision = bookmarkRevision;
+        pickerStarted = android.os.SystemClock.elapsedRealtime(); pickerExport = exporting;
+        try { startActivityForResult(intent, BOOKMARK_DOCUMENT); }
+        catch (RuntimeException ex) { pickerRequest = null; throw new IllegalStateException("无法打开系统文件选择器"); }
+    }
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != BOOKMARK_DOCUMENT || pickerRequest == null || destroyed) return;
+        String request = pickerRequest; pickerRequest = null;
+        if (result != RESULT_OK || data == null) { reply(request,null,null); return; }
+        Uri target = data.getData();
+        if (target == null || !"content".equals(target.getScheme()) || (getPackageName()+".files").equals(target.getAuthority())) {
+            reply(request,null,"请使用系统文件选择器选择文档"); return;
+        }
+        if (active() == null || active().isPrivate || !pickerTab.equals(activeId) || pickerRevision != bookmarkRevision
+                || android.os.SystemClock.elapsedRealtime() - pickerStarted >= 300000L) {
+            reply(request,null,"列表已变化或操作已过期，请重新选择"); return;
+        }
+        final List<Map<String,Object>> export = pickerExport ? new ArrayList<>(bookmarks) : null;
+        operations.execute(() -> {
+            try {
+                if (export != null) {
+                    byte[] bytes = BrowserLibrary.backup(export);
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(target,"wt")) {
+                        if (out == null) throw new IOException();
+                        out.write(bytes);
+                    }
+                    reply(request,export.size(),null);
+                } else {
+                    try (InputStream in = getContentResolver().openInputStream(target)) {
+                        byte[] bytes = SafeHttp.limited(in,BrowserLibrary.FILE_LIMIT);
+                        String text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+                        reply(request,text,null);
+                    }
+                }
+            } catch (Exception e) { reply(request,null,export == null ? "请选择不超过 2 MiB 的 UTF-8 收藏文件" : "导出失败，请检查文件位置和 2 MiB 备份上限"); }
+        });
+    }
     private Object dispatch(String action, JsonObject payload) throws Exception {
         switch (action) {
             case "snapshot": return snapshot();
@@ -494,7 +559,14 @@ public final class MainActivity extends Activity {
                     throw new IllegalStateException("当前网站已变化，请重新操作");
                 tab.pausedHost = payload.get("paused").getAsBoolean() ? tab.topHost : ""; changed(); return null;
             }
-            case "switchTab": switchTab(string(payload,"id","")); return null;
+            case "switchTab": {
+                String targetId = string(payload,"id","");
+                if (payload.has("expectedUrl")) {
+                    Tab tab = tabById(targetId);
+                    if (active().isPrivate || tab.isPrivate || !tab.url.equals(string(payload,"expectedUrl",""))) throw new IllegalStateException("目标标签页已变化，请重试");
+                }
+                switchTab(targetId); return null;
+            }
             case "closeTab": closeTab(string(payload,"id","")); return null;
             case "navigate": navigate(active(),string(payload,"input","")); return null;
             case "back": if (active().view != null && active().view.canGoBack()) { active().error = ""; active().view.goBack(); } return null;
@@ -502,10 +574,35 @@ public final class MainActivity extends Activity {
             case "reload": if (!HOME.equals(active().url)) { if (active().view == null) navigate(active(),active().url); else { active().error = ""; active().view.reload(); positionPages(); } } return null;
             case "bookmark": {
                 String url = string(payload,"url",active().url); if (!SafeHttp.webUrl(url)) throw new IllegalArgumentException("当前页面无法收藏");
-                boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url"))); if (!removed) { if (bookmarks.size() >= 2000) throw new IllegalStateException("收藏已满，请先清理"); bookmarks.add(0, Map.of("title",url.equals(active().url) ? active().title : cleanTitle(null,url),"url",url,"time",System.currentTimeMillis())); } saveLocal(); changed(); return !removed;
+                boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url")));
+                if (!removed) {
+                    if (bookmarks.size() >= BrowserLibrary.MAX_BOOKMARKS) throw new IllegalStateException("收藏已满，请先清理");
+                    bookmarks.add(0, BrowserLibrary.record(url, url.equals(active().url) ? active().title : cleanTitle(null,url), System.currentTimeMillis(), ""));
+                }
+                bookmarkRevision++; saveLocal(); changed(); return !removed;
             }
-            case "removeBookmark": { String url = string(payload,"url",active().url); boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url"))); saveLocal(); changed(); return removed; }
-            case "clearHistory": history.clear(); saveLocal(); changed(); return null;
+            case "removeBookmark": {
+                if (payload.has("revision")) BrowserLibrary.checkRevision(payload,bookmarkRevision);
+                String url = string(payload,"url",active().url);
+                if (!bookmarks.removeIf(entry -> url.equals(entry.get("url")))) return false;
+                bookmarkRevision++; saveLocal(); changed(); return true;
+            }
+            case "editBookmark":
+            case "importBookmarks": {
+                BrowserLibrary.checkRevision(payload,bookmarkRevision);
+                List<Map<String,Object>> next = action.equals("editBookmark")
+                    ? BrowserLibrary.edit(bookmarks,payload) : BrowserLibrary.merge(bookmarks,payload.get("records"));
+                bookmarks.clear(); bookmarks.addAll(next);
+                bookmarkRevision++; saveLocal(); changed(); return null;
+            }
+            case "removeHistory":
+            case "clearHistory": {
+                BrowserLibrary.checkRevision(payload,historyRevision);
+                // Indices refer to this exact native snapshot, never a filtered/sorted row number.
+                List<Map<String,Object>> next = action.equals("clearHistory") ? List.of() : BrowserLibrary.removeRows(history,payload.get("indices"));
+                history.clear(); history.addAll(next);
+                historyRevision++; saveLocal(); changed(); return null;
+            }
             case "settings": updateSettings(payload); return null;
             case "previewUserScript": return UserScripts.parse(string(payload,"source","")).metadata();
             case "setUserScriptEnabled": {
@@ -666,7 +763,19 @@ public final class MainActivity extends Activity {
         readRecords("bookmarks",bookmarks,2000); readRecords("history",history,2000);
     }
     private void readRecords(String key, List<Map<String,Object>> target, int limit) {
-        try { JsonArray array = SafeHttp.JSON.fromJson(preferences.getString(key,"[]"),JsonArray.class); if (array == null) return; for (JsonElement element : array) { if (target.size() >= limit) break; if (!element.isJsonObject()) continue; JsonObject record = element.getAsJsonObject(); String url = string(record,"url",""); if (!SafeHttp.webUrl(url)) continue; long time = (long) number(record,"time",0); if (time <= 0) continue; target.add(Map.of("title",cleanTitle(string(record,"title",""),url),"url",url,"time",time)); } } catch (Exception ignored) {}
+        try {
+            JsonArray array = SafeHttp.JSON.fromJson(preferences.getString(key,"[]"),JsonArray.class);
+            if (array == null) return;
+            for (JsonElement element : array) {
+                if (target.size() >= limit) break;
+                if (!element.isJsonObject()) continue;
+                JsonObject record = element.getAsJsonObject();
+                String url = string(record,"url",""); long time = (long)number(record,"time",0);
+                if (!SafeHttp.webUrl(url) || time <= 0) continue;
+                String folder = "bookmarks".equals(key) ? BrowserLibrary.restoredFolder(record) : "";
+                target.add(BrowserLibrary.record(url,cleanTitle(string(record,"title",""),url),time,folder));
+            }
+        } catch (Exception ignored) {}
     }
     private void restoreTabs() {
         restoringSession = true;
@@ -692,7 +801,14 @@ public final class MainActivity extends Activity {
         for (Tab tab : tabs) if (!tab.isPrivate) saved.add(new SessionState.Entry(tab.id,tab.url,tab.title,tab.isPrivate));
         preferences.edit().putString("session",SessionState.encode(saved,lastNormalId)).apply();
     }
-    private void recordHistory(Tab tab) { if (tab.isPrivate || !tabs.contains(tab) || !SafeHttp.webUrl(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked || !tab.titleReady) return; history.removeIf(item -> tab.url.equals(item.get("url"))); history.add(0,Map.of("url",tab.url,"title",tab.title,"time",System.currentTimeMillis())); while (history.size() > 2000) history.remove(history.size() - 1); saveLocal(); }
+    private void recordHistory(Tab tab) {
+        if (tab.isPrivate || !tabs.contains(tab) || !SafeHttp.webUrl(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked || !tab.titleReady) return;
+        history.removeIf(item -> tab.url.equals(item.get("url")));
+        tab.lastVisit = BrowserLibrary.record(tab.url,tab.title,System.currentTimeMillis(),"");
+        history.add(0,tab.lastVisit);
+        while (history.size() > 2000) history.remove(history.size() - 1);
+        historyRevision++; saveLocal();
+    }
     private static String cleanTitle(String title, String url) { String value = title; if (value == null || value.isBlank()) { try { value = SafeHttp.url(url,false).host(); } catch (Exception e) { value = "新标签页"; } } value = value.replaceAll("[\\p{Cntrl}]", " "); return value.substring(0,Math.min(160,value.length())); }
     private static String string(JsonObject object,String key,String fallback) { try { if (object != null && object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isString()) return object.get(key).getAsString(); } catch (Exception ignored) {} return fallback; }
     private static double number(JsonObject object,String key,double fallback) { try { if (object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isNumber()) { double value = object.get(key).getAsDouble(); return Double.isFinite(value) ? value : fallback; } } catch (Exception ignored) {} return fallback; }
@@ -780,7 +896,13 @@ public final class MainActivity extends Activity {
         if (viewportState.protectedWindow) viewportState.invalidate();
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); changed(); positionPages(); super.onPause();
     }
-    @Override public void onBackPressed() { Tab tab = active(); if (tab != null && tab.view != null && viewportVisible && tab.view.canGoBack()) { tab.error = ""; tab.view.goBack(); } else if (tab != null && viewportVisible && !HOME.equals(tab.url)) navigate(tab,HOME); else super.onBackPressed(); }
+    @Override public void onBackPressed() {
+        if (chromeOverlay) { send(Map.of("type","ui","command","backOverlay")); return; }
+        Tab tab = active();
+        if (tab != null && tab.view != null && viewportVisible && tab.view.canGoBack()) { tab.error = ""; tab.view.goBack(); }
+        else if (tab != null && viewportVisible && !HOME.equals(tab.url)) navigate(tab,HOME);
+        else super.onBackPressed();
+    }
     @Override protected void onDestroy() {
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> { try { proxy.disconnect(); } catch (Exception ignored) {} }); operations.shutdown();

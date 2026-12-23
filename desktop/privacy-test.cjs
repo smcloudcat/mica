@@ -4,9 +4,17 @@ const fs = require('node:fs');
 const http = require('node:http');
 const { once } = require('node:events');
 
-async function run({ dispatch, activeTab, snapshot, partition, window, dataPath, privateSession, cleanup }) {
+async function run({ dispatch, activeTab, snapshot, partition, window, dataPath, privateSession, cleanup, dialog }) {
   const chrome = window.webContents;
-  const evaluate = expression => chrome.executeJavaScript(expression);
+  // An occluded runner or renderer failure must fail the test rather than hang CI.
+  const evaluate = async expression => {
+    let timer;
+    try {
+      return await Promise.race([chrome.executeJavaScript(expression), new Promise((_,reject) => {
+        timer = setTimeout(() => reject(new Error(`No renderer response: ${expression.slice(0,180)}`)),15000);
+      })]);
+    } finally { clearTimeout(timer); }
+  };
   const wait = async expression => {
     const ok = await evaluate(`new Promise(resolve => {
       const end = Date.now() + 9000;
@@ -42,7 +50,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
   const layout = async (panel, width) => {
     await wait(`document.querySelector('[data-testid="${panel}"]') && Math.abs(innerWidth-${width})<=1`);
     const overflow = await evaluate(`new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search');
+      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt');
       resolve([...boxes].filter(el=>el.scrollWidth>el.clientWidth+1 || el.getBoundingClientRect().right>innerWidth+1).map(el=>el.className));
     })))`);
     assert.deepEqual(overflow, [], `${panel} overflows ${width}px: ${overflow.join(',')}`);
@@ -98,9 +106,118 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await load('/off',false);
     await dispatch('setAdBlock',policy);
     await load('/back',true);
+    // Exercise real IPC, React editing, keyboard navigation and native page stacking.
+    window.setMinimumSize(340,500);
+    const key = code => evaluate(`document.querySelector('.address-bar input').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(code)},bubbles:true,cancelable:true}))`);
+    const enterAddress = async text => {
+      await evaluate(`document.querySelector('.address-bar input').focus()`);
+      await typeDraft('.address-bar input', text);
+    };
+    const shortcut = async (key,shiftKey=false) => evaluate(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},ctrlKey:true,shiftKey:${shiftKey},cancelable:true}))`);
+    await waitForPage(normal);
+    await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
+    assert.ok(snapshot().history.some(row => row.title === 'Local fixture' && row.url === origin+'/back'));
+    await click('[aria-label="收藏此页面"]');
+    await wait(`document.querySelector('[aria-label="已收藏"]')`);
+    await shortcut('O',true);
+    await click('[aria-label="编辑收藏"]');
+    await typeDraft('.library-edit input[maxlength="160"]','Reading list 资料');
+    await typeDraft('.library-edit input[maxlength="40"]','课外阅读');
+    for (const width of [395,627,820,1430]) {
+      window.setContentSize(width,900);
+      await layout('library-bookmarks',width);
+    }
+    await click('.library-edit .primary');
+    await wait(`document.querySelector('.collection-item em')?.textContent.includes('课外阅读')`);
+    const saved = JSON.parse(fs.readFileSync(dataPath('browser.json'),'utf8')).bookmarks[0];
+    assert.equal(saved.folder,'课外阅读'); assert.equal(saved.title,'Reading list 资料');
+    assert.equal(saved.url,origin+'/back');
+    await typeDraft('[data-testid="library-query"]','课外 资料');
+    await wait(`document.querySelectorAll('.collection-item').length===1`);
+    // Stub only the system's picker, inside the disposable test profile. The
+    // data path, renderer preview, confirmation and native merge are real.
+    console.log('MICA_LIBRARY_EDIT_OK');
+    const {showSaveDialog,showOpenDialog} = dialog;
+    const backupFile = dataPath('library-fixture.json');
+    try {
+      const save = async () => ({canceled:false,filePath:backupFile});
+      const open = async () => ({canceled:false,filePaths:[backupFile]});
+      dialog.showSaveDialog = save; dialog.showOpenDialog = open;
+      assert.equal(dialog.showSaveDialog,save);
+      assert.equal(dialog.showOpenDialog,open);
+      await click('[data-testid="library-export"]');
+      await wait(`document.querySelector('.library-message')?.textContent.includes('已导出')`);
+      const backup = JSON.parse(fs.readFileSync(backupFile,'utf8'));
+      assert.deepEqual(backup,{format:'mica-bookmarks-v1',bookmarks:[saved]});
+      const addition = {title:'Fixture only',time:1500000000000,url:origin+'/saved',folder:'Testing'};
+      backup.bookmarks.push(addition, {...addition,url:'file:///not-a-website'});
+      fs.writeFileSync(backupFile,JSON.stringify(backup));
+      await click('[data-testid="library-pick"]');
+      await wait(`document.querySelector('.library-prompt')?.textContent.includes('新增 1 条，跳过重复 1 条、无效 1 条')`);
+      assert.deepEqual(snapshot().bookmarks,[saved]);
+      await click('[data-testid="library-confirm"]');
+      await wait(`document.querySelectorAll('.collection-item').length===2`);
+      assert.deepEqual(snapshot().bookmarks,[saved,addition]);
+      await evaluate(`(()=>{const s=document.querySelector('[aria-label="筛选文件夹"]');s.value=':Testing';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await wait(`document.querySelectorAll('.collection-item').length===1 && document.querySelector('.collection-item strong')?.textContent==='Fixture only'`);
+    } finally { dialog.showOpenDialog=showOpenDialog; dialog.showSaveDialog=showSaveDialog; }
+    console.log('MICA_LIBRARY_BACKUP_OK preview=confirmed duplicate=skipped invalid=skipped picker=stub');
+    await click('[aria-label="返回浏览"]');
+    await waitForPage(normal);
+    const beforeMatches = hits;
+    await enterAddress('资料');
+    await wait(`document.querySelector('[data-source="bookmark"]')`);
+    for (const width of [395,627,820,1430]) {
+      window.setContentSize(width,900);
+      await layout('address-menu',width);
+      assert.equal(window.contentView.children.length,0,'suggestions cover the website');
+      // A desktop -> narrow resize animates the sidebar out over 220 ms.
+      await evaluate(`Promise.allSettled(document.querySelector('.sidebar').getAnimations().map(a=>a.finished)).then(()=>true)`);
+      const hitTest = await evaluate(`(()=>{
+        const b=document.querySelector('[role="option"]'),r=b.getBoundingClientRect();
+        const target=document.elementFromPoint(r.x+15,r.y+15);
+        return {ok:b.contains(target),width:innerWidth,blocking:target?.closest('div,aside,form,header,main')?.className,x:r.x,y:r.y};
+      })()`);
+      assert.ok(hitTest.ok, `suggestion was not clickable: ${JSON.stringify(hitTest)}`);
+    }
+    await key('Escape');
+    await wait(`!document.querySelector('.address-menu') && document.querySelector('.address-bar input').value===${JSON.stringify(origin+'/back')}`);
+    await waitForPage(normal);
+    const extraNormal = await dispatch('newTab',{isPrivate:false});
+    await wait(`document.querySelector('[aria-label="搜索世界"]')`);
+    await enterAddress('课外阅读');
+    await wait(`document.querySelectorAll('[role="option"]').length===1 && document.querySelector('[data-source="tab"]')`);
+    await key('ArrowDown');
+    await wait(`document.querySelector('[role="option"][aria-selected="true"]')`);
+    await key('Enter');
+    await waitForPage(normal);
+    assert.equal(activeTab().id,regular);
+    assert.equal(hits,beforeMatches,'choosing an existing tab did not reload it');
+    await dispatch('closeTab',{id:extraNormal});
+    const staleHistory = snapshot().historyRevision;
+    await load('/remove-a',true); await load('/remove-b',true); await load('/back',true);
+    await assert.rejects(dispatch('removeHistory',{indices:[0],revision:staleHistory}),/已更新/);
+    await shortcut('h');
+    await typeDraft('[data-testid="library-query"]','/remove-');
+    await wait(`document.querySelectorAll('.collection-item').length===2 && document.querySelector('.library-day')`);
+    await click('[data-testid="history-select"]');
+    await wait(`document.querySelectorAll('.library-check input:checked').length===2`);
+    await click('[data-testid="history-remove"]');
+    await wait(`document.querySelector('.library-prompt')`);
+    for (const width of [395,627,820,1430]) {
+      window.setContentSize(width,900);
+      await layout('library-history',width);
+    }
+    const keep = snapshot().history.filter(r=>!r.url.includes('/remove-'));
+    assert.equal(snapshot().history.length,keep.length+2,'prompt is non-destructive');
+    await click('[data-testid="library-confirm"]');
+    await wait(`!document.querySelector('.collection-item') && document.querySelector('.library-message')`);
+    assert.deepEqual(snapshot().history,keep);
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath('history.json'),'utf8')),keep);
+    await click('[aria-label="返回浏览"]');
+    await waitForPage(normal);
     await click('[data-testid="open-privacy"]');
     console.log('MICA_ADBLOCK_OK blocked=server-zero allow=server-one off=server-one reset=true');
-    window.setMinimumSize(340,500);
     for (const width of [395,627,820,1430]) {
       window.setContentSize(width,900);
       await layout('privacy-panel',width);
@@ -114,6 +231,14 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     }
     console.log('MICA_PRIVACY_LAYOUT_OK panels=2 widths=395,627,820,1430');
     const originalGroup = privateSession();
+    await enterAddress('资料');
+    assert.equal(await evaluate(`!!document.querySelector('.address-menu')`),false,'no normal suggestions while private');
+    await key('Escape');
+    await shortcut('h');
+    await wait(`document.querySelector('[data-testid="library-history"]')`);
+    assert.equal(await evaluate(`!!document.querySelector('.library-check,[data-testid="history-clear"],.collection-item .icon-btn')`),false);
+    await click('[aria-label="返回浏览"]');
+    console.log('MICA_LIBRARY_OK local=only tab=switched draft=isolated folder=persisted history=filtered-delete stale=rejected widths=395,627,820,1430');
     await typeDraft('.address-bar input','private-draft-address');
     await typeDraft('.private-home input','private-draft-search');
     await click('[aria-label="刷新"]');

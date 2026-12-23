@@ -68,6 +68,7 @@ const {
 } = require("../shared/userscripts.cjs");
 const { DownloadManager } = require("./downloads.cjs");
 const { compileAdBlock, domain } = require("../shared/adblock.cjs");
+const library = require("./library.cjs");
 let adFilter = compileAdBlock();
 const { parseSession, serializeSession, MAX_SESSION_TABS } = require("../shared/session.cjs");
 const isDev = !app.isPackaged && process.argv.includes("--dev");
@@ -81,7 +82,9 @@ let mainWindow = null,
     tabs: [],
     activeId: "",
     bookmarks: [],
+    bookmarkRevision: 0,
     history: [],
+    historyRevision: 0,
     downloads: [],
     profiles: [],
     proxy: { enabled: false, status: "未连接", coreAvailable: false },
@@ -332,11 +335,21 @@ function scheduleHistory() {
     450,
   );
 }
-function saveBrowserState() {
-  atomicJson(dataPath("browser.json"), {
-    bookmarks: state.bookmarks,
-    settings: state.settings,
-  });
+function saveBrowserState(bookmarks = state.bookmarks) {
+  atomicJson(dataPath("browser.json"), { bookmarks, settings: state.settings });
+}
+function replaceBookmarks(next) {
+  saveBrowserState(next);
+  state.bookmarks = next;
+  state.bookmarkRevision++;
+  emitSnapshot();
+}
+function replaceHistory(next) {
+  atomicJson(dataPath("history.json"), next);
+  clearTimeout(historyWriteTimer);
+  state.history = next;
+  state.historyRevision++;
+  emitSnapshot();
 }
 function pickHeaderFilename(header, fallback) {
   const m =
@@ -843,6 +856,17 @@ function attachView(tab) {
   tab.view = wv;
   wv.setBackgroundColor(resolvedAppearance() === "dark" ? "#202630" : "#ffffff");
   const wc = wv.webContents;
+  let lastVisit;
+  function updateVisitTitle() {
+    // did-navigate often fires before the document has a title. Only update
+    // the original visit, not a newer visit in another tab or a deleted row.
+    if (lastVisit && lastVisit.url === tab.url && lastVisit.title !== tab.title && state.history.includes(lastVisit)) {
+      lastVisit.title = tab.title;
+      state.historyRevision++;
+      scheduleHistory();
+      publishSnapshotSoon();
+    }
+  }
   // Only ordinary pages can opt into debugging. Private views disable it at creation.
   wc.on("did-start-navigation", details => {
     if (details.isMainFrame && !details.isSameDocument) tab.blockedCount = 0;
@@ -875,27 +899,31 @@ function attachView(tab) {
   wc.on("did-stop-loading", () => {
     if(tab.url==='mica://newtab')return;
     tab.loading = false;
-    if (!tab.error) tab.title = wc.getTitle() || tab.title || hostLabel(tab.url);
+    if (!tab.error) tab.title = (wc.getTitle() || tab.title || hostLabel(tab.url)).slice(0,160);
+    if (!tab.error) updateVisitTitle();
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
   wc.on("page-title-updated", (_e, title) => {
     if(tab.url==='mica://newtab' || tab.error)return;
     tab.title = (title || tab.title || hostLabel(tab.url)).slice(0, 160);
+    updateVisitTitle();
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
   wc.on("did-navigate", (_e, url) => {
-    if(tab.url==='mica://newtab')return;
+    if(tab.url==='mica://newtab' || !state.tabs.includes(tab))return;
     tab.url = validTabUrl(url) ? url : tab.url;
-    tab.title = wc.getTitle() || hostLabel(url);
+    tab.title = (wc.getTitle() || hostLabel(url)).slice(0,160);
     tab.error = "";
-    const record = { title: tab.title, url, time: Date.now() };
+    lastVisit = undefined;
     if (!tab.isPrivate && url && validTabUrl(url)) {
-      state.history.unshift(record);
+      lastVisit = { title: tab.title, url, time: Date.now() };
+      state.history.unshift(lastVisit);
       state.history = dedupeHistory(state.history).slice(0, 5000);
+      state.historyRevision++;
       scheduleHistory();
       saveSessionState();
     }
-    if (tab.id === state.activeId) publishSnapshotSoon();
+    if (!tab.isPrivate || tab.id === state.activeId) publishSnapshotSoon();
   });
   wc.on("did-navigate-in-page", (_e, url, isMainFrame) => {
     if (isMainFrame && tab.url!=='mica://newtab' && validTabUrl(url)) {
@@ -930,6 +958,20 @@ function attachView(tab) {
   wc.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
     if (developerShortcut(event, input)) return;
+    if ((input.control || input.meta) && !input.alt && activeTab() === tab) {
+      const key = input.key.toLowerCase();
+      if ((key === 'h' && !input.shift) || (key === 'o' && input.shift)) {
+        event.preventDefault();
+        mainWindow.webContents.focus();
+        send({type:'ui', command:key === 'h' ? 'history' : 'bookmarks'});
+        return;
+      }
+      if (key === 'd' && !input.shift) {
+        event.preventDefault();
+        void addBookmark().catch(error => notify(error.message));
+        return;
+      }
+    }
     if ((input.control || input.meta) && input.key.toLowerCase() === "l") {
       event.preventDefault();
       mainWindow.webContents.focus();
@@ -976,7 +1018,7 @@ function dedupeHistory(items) {
   const seen = new Set();
   if (!Array.isArray(items)) return [];
   return items.filter((item) => {
-    if (!item || typeof item !== "object" || !validTabUrl(item.url) || seen.has(item.url)) return false;
+    if (!item || typeof item.url !== "string" || !validTabUrl(item.url) || seen.has(item.url)) return false;
     seen.add(item.url);
     return true;
   });
@@ -1377,19 +1419,12 @@ function initializeState() {
   };
   state.bookmarks = Array.isArray(saved.bookmarks)
     ? saved.bookmarks
-        .filter(
-          (x) =>
-            x &&
-            validTabUrl(x.url) &&
-            typeof x.title === "string" &&
-            Number.isFinite(x.time),
-        )
+        .filter(x => x && typeof x.url === 'string' && validTabUrl(x.url) && typeof x.title === 'string' && Number.isFinite(x.time))
         .slice(0, 2000)
+        .map(({url,title,time,folder}) => ({ url, title, time, ...(typeof folder === 'string' && folder.trim() && folder.length <= 40 ? {folder:folder.trim()} : {}) }))
     : [];
-  state.history = dedupeHistory(loadJson(dataPath("history.json"), [])).slice(
-    0,
-    5000,
-  );
+  state.history = dedupeHistory(loadJson(dataPath("history.json"), [])).slice(0,5000)
+    .map(({url,title,time}) => ({ url, title: typeof title === 'string' ? title : hostLabel(url), time: Number.isFinite(time) ? time : 0 }));
   loadUserScripts();
   loadProfiles();
   createDownloadManager();
@@ -1508,23 +1543,19 @@ async function addBookmark(payload = {}) {
   const tab = activeTab();
   if (tab?.isPrivate) throw new Error("无痕页不保存收藏");
   const url = payload.url || tab?.url;
-  if (!validTabUrl(url)) throw new Error("当前页面不支持收藏");
+  if (typeof url !== "string" || !validTabUrl(url)) throw new Error("当前页面不支持收藏");
   const index = state.bookmarks.findIndex((x) => x.url === url);
   if (index >= 0) {
-    state.bookmarks.splice(index, 1);
-    saveBrowserState();
-    emitSnapshot();
+    replaceBookmarks(state.bookmarks.filter(b => b.url !== url));
     return false;
   }
   if (state.bookmarks.length >= 2000)
     throw new Error("收藏已满，请先清理一些项目");
-  state.bookmarks.unshift({
+  replaceBookmarks([{
     title: tab?.url === url ? tab.title : hostLabel(url),
     url,
     time: Date.now(),
-  });
-  saveBrowserState();
-  emitSnapshot();
+  }, ...state.bookmarks]);
   return true;
 }
 async function downloadFromPage() {
@@ -1569,8 +1600,8 @@ async function dispatch(action, payload = {}) {
       payload.viewportRevision !== viewportRevision)) return null;
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
-  if (activeTab()?.isPrivate && ["bookmark", "download", "setAdBlock"].includes(action))
-    throw new Error("无痕页不写入收藏、下载或过滤规则，请切换到普通标签页");
+  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "editBookmark", "pickBookmarkFile", "importBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "download", "setAdBlock"].includes(action))
+    throw new Error("无痕页不能修改收藏、历史、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
       return snapshot();
@@ -1608,8 +1639,14 @@ async function dispatch(action, payload = {}) {
     case "newTab":
       if (Object.hasOwn(payload, "isPrivate") && typeof payload.isPrivate !== "boolean") throw new Error("无痕标记无效");
       return newTab(undefined, payload.isPrivate ?? !!activeTab()?.isPrivate);
-    case "switchTab":
+    case "switchTab": {
+      if (Object.hasOwn(payload,'expectedUrl')) {
+        const target = state.tabs.find(t => t.id === payload.id);
+        if (!target || target.isPrivate || activeTab()?.isPrivate || payload.expectedUrl !== target.url)
+          throw new Error("目标标签页已变化，请重试");
+      }
       return switchTab(String(payload.id || ""));
+    }
     case "closeTab":
       return closeTab(String(payload.id || ""));
     case "navigate":
@@ -1621,19 +1658,31 @@ async function dispatch(action, payload = {}) {
     case "bookmark":
       return addBookmark(payload);
     case "removeBookmark": {
-      const before = state.bookmarks.length;
-      state.bookmarks = state.bookmarks.filter(
-        (b) => b.url !== String(payload.url || activeTab()?.url),
-      );
-      saveBrowserState();
-      emitSnapshot();
-      return before !== state.bookmarks.length;
+      if (Object.hasOwn(payload, "revision")) library.checkRevision(payload.revision, state.bookmarkRevision);
+      const next = state.bookmarks.filter(b => b.url !== (payload.url || activeTab()?.url));
+      if (next.length === state.bookmarks.length) return false;
+      replaceBookmarks(next);
+      return true;
     }
+    case "editBookmark":
+    case "importBookmarks":
+      library.checkRevision(payload.revision, state.bookmarkRevision);
+      replaceBookmarks(action === "editBookmark" ? library.edit(state.bookmarks, payload) : library.merge(state.bookmarks, payload.records));
+      return null;
+    case "pickBookmarkFile":
+    case "exportBookmarks": {
+      library.checkRevision(payload.revision, state.bookmarkRevision);
+      const tab = activeTab();
+      const unchanged = () => shutdownPhase === "running" && !!tab && activeTab() === tab && state.bookmarkRevision === payload.revision;
+      if (action === "exportBookmarks") return library.save(dialog, mainWindow, state.bookmarks, unchanged);
+      const text = await library.pick(dialog, mainWindow);
+      if (!unchanged()) throw new Error("标签页或收藏已变化，请重新选择");
+      return text;
+    }
+    case "removeHistory":
     case "clearHistory":
-      clearTimeout(historyWriteTimer);
-      state.history = [];
-      await fsp.rm(dataPath("history.json"), { force: true });
-      emitSnapshot();
+      library.checkRevision(payload.revision, state.historyRevision);
+      replaceHistory(action === "clearHistory" ? [] : library.removeRows(state.history, payload.indices));
       return null;
     case "previewUserScript":
       return userScriptMetadata(parseUserScript(payload.source));
@@ -2045,7 +2094,7 @@ app.whenReady().then(async () => {
     }
     if (privacyTestEnabled) {
       await require("./privacy-test.cjs").run({
-        dispatch, activeTab, snapshot, partition, window: mainWindow, dataPath,
+        dispatch, activeTab, snapshot, partition, window: mainWindow, dataPath, dialog,
         privateSession: () => privateGroup?.session, cleanup: () => lastPrivateCleanup,
       });
       app.quit();
