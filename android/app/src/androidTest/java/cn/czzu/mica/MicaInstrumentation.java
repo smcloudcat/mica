@@ -48,8 +48,8 @@ public final class MicaInstrumentation extends Instrumentation {
     private MainActivity activity;
     private WebView chrome;
     private String liveSubscription;
-    private boolean liveRequested, featureRequested, upgradeRequested;
-    private String upgradeStage, expectedUpgradeVersion = "0.2.1", expectedUpgradeVersionCode = "3";
+    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested;
+    private String upgradeStage, expectedUpgradeVersion = "0.3.0", expectedUpgradeVersionCode = "4";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
     private String sessionStage, sessionStep = "bootstrap";
     private static final String SESSION_RECORD = "mica-session-restart-test.json";
@@ -58,13 +58,14 @@ public final class MicaInstrumentation extends Instrumentation {
     private static final String UPGRADE_SIGNER = "eef8a7ea" + "6e4d7f30" + "77bf54af" + "c5bc5607" + "2598fee3" + "40121ba0" + "f4609107" + "405182ff";
     private final StringBuilder log = new StringBuilder();
     @Override public void onCreate(Bundle arguments) {
+        privacyRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("privacyTest","false"));
         liveRequested = arguments != null && arguments.containsKey("liveSubscription");
         featureRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("featureTest","false"));
         upgradeRequested = arguments != null && arguments.containsKey("upgradeStage");
         upgradeStage = upgradeRequested ? arguments.getString("upgradeStage","") : null;
         if (upgradeRequested) {
-            expectedUpgradeVersion = arguments.getString("expectedVersion","0.2.1");
-            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","3");
+            expectedUpgradeVersion = arguments.getString("expectedVersion","0.3.0");
+            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","4");
         }
         sessionStage = arguments != null ? arguments.getString("sessionStage") : null;
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
@@ -83,10 +84,15 @@ public final class MicaInstrumentation extends Instrumentation {
             Intent intent = new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             activity = (MainActivity) startActivitySync(intent); waitForIdleSync(); note("ACTIVITY_RESUMED");
             runOnMainSync(() -> { ViewGroup content = activity.findViewById(android.R.id.content); ViewGroup root = (ViewGroup) content.getChildAt(0); for (int i=0;i<root.getChildCount();i++) if (root.getChildAt(i) instanceof WebView) { WebView candidate = (WebView)root.getChildAt(i); if (candidate.getUrl()!=null&&candidate.getUrl().startsWith("https://appassets.androidplatform.net/")) chrome=candidate; } });
-            if (android.os.Build.VERSION.SDK_INT>=33) getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
+            if (!privacyRequested && android.os.Build.VERSION.SDK_INT>=33) getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
             await("trusted UI ready", "typeof window.mica==='object'&&document.querySelector('.app')!==null", 25000);
             JsonElement initial = invoke("snapshot","{}"); require(initial.isJsonObject(),"snapshot returns complete object");
             JsonObject state = initial.getAsJsonObject(); require(state.getAsJsonArray("tabs").size() >= 1 && state.get("platform").getAsString().equals("android"),"valid Android initial state");
+            if (privacyRequested) {
+                require(!upgradeRequested && !featureRequested && !liveRequested && sessionStage == null,"privacy test is exclusive");
+                runPrivacy(state);
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             if (sessionStage != null) {
                 require(!upgradeRequested && !featureRequested && !liveRequested,"session restart check is exclusive");
                 runSessionRestart(state);
@@ -172,16 +178,69 @@ public final class MicaInstrumentation extends Instrumentation {
             note("UPDATE_NO_PUBLIC_RELEASE_OK "+update); screenshot("settings-update-no-release");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) {
-            note(sessionStage != null ? "SESSION_RESTART_FAILED stage=" + sessionStage + " step=" + sessionStep + " errorKind=" + errorKind(error) : upgradeRequested ? "UPGRADE_FAILED stage=" + (List.of("prepare","verify","cleanup").contains(upgradeStage) ? upgradeStage : "invalid") + " step=" + upgradeStep + " errorKind=" + errorKind(error) : (featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
+            note(privacyRequested ? "MICA_DEVICE_PRIVACY_FAILED errorKind=" + errorKind(error) : sessionStage != null ? "SESSION_RESTART_FAILED stage=" + sessionStage + " step=" + sessionStep + " errorKind=" + errorKind(error) : upgradeRequested ? "UPGRADE_FAILED stage=" + (List.of("prepare","verify","cleanup").contains(upgradeStage) ? upgradeStage : "invalid") + " step=" + upgradeStep + " errorKind=" + errorKind(error) : (featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
             result.putString("stream",log.toString()); finish(Activity.RESULT_CANCELED,result);
         } finally { liveSubscription = null; }
+    }
+
+    /** Opt-in, offline. Only disposable private tabs are navigated; never overwrite saved rules. */
+    private void runPrivacy(JsonObject initial) throws Exception {
+        if (!initial.get("privateAvailable").getAsBoolean()) {
+            reject("newTab","{\"isPrivate\":true}");
+            note("MICA_PRIVACY_UNAVAILABLE refusedWithoutFallback=true"); return;
+        }
+        require(initial.getAsJsonArray("tabs").size() < 39,"two open slots required");
+        for (JsonElement tab : initial.getAsJsonArray("tabs")) require(!tab.getAsJsonObject().get("isPrivate").getAsBoolean(),"start without private tabs");
+        String previous = initial.get("activeId").getAsString();
+        String marker = "mica_" + UUID.randomUUID().toString().replace("-", "");
+        String input = "{\"input\":\"https://feature.mica.example/" + marker + "\"}";
+        JsonObject rules = initial.getAsJsonObject("adBlock");
+        require(rules.get("enabled").getAsBoolean() && !rules.getAsJsonArray("allow").toString().contains("feature.mica.example"),"enable filtering on the fixture host");
+        require(!initial.getAsJsonObject("settings").get("webDebugging").getAsBoolean(),"web debugging must be off");
+        try {
+            for (int pass=0; pass<3; pass++) {
+                String id = invoke("newTab",pass == 1 ? "{}" : "{\"isPrivate\":true}").getAsString();
+                require(testId(id),"fixture private tab id");
+                JsonObject selected = upgradeFind(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("tabs"),"id",id);
+                require(selected != null && selected.get("isPrivate").getAsBoolean(),"private mode inherited");
+                installFeatureFixture(id);
+                invoke("navigate",input);
+                WebView page = awaitFeaturePage("feature.mica.example");
+                awaitPage(page,"document.readyState==='complete' && document.body?.innerText.includes('Mica in-memory')",10000);
+                String hasData = "localStorage.getItem('" + marker + "')==='yes' && document.cookie.includes('" + marker + "=yes')";
+                if (pass == 1) awaitPage(page,hasData,5000);
+                else {
+                    require("true".equals(evaluate(page,"localStorage.getItem('" + marker + "')===null && !document.cookie.includes('" + marker + "=yes')")),"fresh group without an earlier marker");
+                    evaluate(page,"localStorage.setItem('" + marker + "','yes'); document.cookie='" + marker + "=yes; Secure; Path=/'; true");
+                    awaitPage(page,hasData,5000);
+                }
+                require("false".equals(evaluate(page,"!!window.micaAdLoaded")),"ad script blocked");
+                JsonObject state = invoke("snapshot","{}").getAsJsonObject();
+                require(upgradeFind(state.getAsJsonArray("tabs"),"id",id).get("blockedCount").getAsInt() > 0,"real WebView filter counted a subresource");
+                require(!state.getAsJsonArray("history").toString().contains(marker),"private navigation excluded from history");
+                android.content.SharedPreferences prefs = activity.getSharedPreferences("mica-local-v1",android.content.Context.MODE_PRIVATE);
+                for (String key : List.of("session","history","bookmarks","adBlock")) require(!prefs.getString(key,"").contains(marker),"no private marker in " + key);
+                if (pass == 0) {
+                    reject("bookmark","{}"); reject("setAdBlock",rules.toString());
+                    invoke("pausePrivateSite","{\"host\":\"feature.mica.example\",\"paused\":true}");
+                    invoke("reload","{}"); awaitPage(page,"window.micaAdLoaded===true",10000);
+                } else invoke("closePrivateTabs","{}");
+            }
+            JsonObject after = invoke("snapshot","{}").getAsJsonObject();
+            require(after.getAsJsonObject("adBlock").equals(rules),"no persistent changes from temporary allowance");
+            require(after.get("activeId").getAsString().equals(previous),"previous normal tab preserved");
+            note("MICA_DEVICE_PRIVACY_OK groupRotation=true sharedWithinGroup=true filtered=true network=fixture");
+        } finally {
+            invoke("closePrivateTabs","{}");
+            invoke("switchTab","{\"id\":\"" + previous + "\"}");
+        }
     }
 
     /** Opt-in process-restart verification. Production storage/network code is unchanged. */
     private void runSessionRestart(JsonObject initial) throws Exception {
         require(List.of("prepare","verify","cleanup").contains(sessionStage),"explicit session restart stage");
         PackageInfo identity = upgradeIdentity();
-        require("0.2.1".equals(identity.versionName) && identity.getLongVersionCode() == 3,"current release identity");
+        require("0.3.0".equals(identity.versionName) && identity.getLongVersionCode() == 4,"current release identity");
         File file = new File(activity.getFilesDir(),SESSION_RECORD);
         sessionStep = "record";
         if ("prepare".equals(sessionStage)) {
@@ -210,7 +269,7 @@ public final class MicaInstrumentation extends Instrumentation {
             record.addProperty("expectedActiveId",state.get("activeId").getAsString());
             record.addProperty("tabsSha256",upgradeHash(sessionProjection(state)));
             record.addProperty("ready",true); writeSessionRecord(file,record);
-            note("SESSION_RESTART_PREPARED version=0.2.1 schema=2 fixtureTabs=4 network=none cleanupPending=true");
+            note("SESSION_RESTART_PREPARED version=0.3.0 schema=2 fixtureTabs=4 network=none cleanupPending=true");
             return;
         }
         require(file.isFile() && file.length() < 16384,"dedicated session fixture exists");
@@ -239,7 +298,7 @@ public final class MicaInstrumentation extends Instrumentation {
             SharedPreferences prefs = (SharedPreferences)privateField(activity,"preferences");
             JsonObject stored = SafeHttp.JSON.fromJson(prefs.getString("session","{}"),JsonObject.class);
             require(stored.get("schemaVersion").getAsInt() == 2,"native versioned session persisted");
-            note("SESSION_RESTART_VERIFIED version=0.2.1 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
+            note("SESSION_RESTART_VERIFIED version=0.3.0 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
             return;
         }
         sessionStep = "cleanup";
@@ -706,8 +765,16 @@ public final class MicaInstrumentation extends Instrumentation {
                 view.setWebViewClient(new android.webkit.WebViewClient() {
                     @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView web,android.webkit.WebResourceRequest request) {
                         android.net.Uri uri=request.getUrl(); String host=uri.getHost();
+                        if (privacyRequested) {
+                            android.webkit.WebResourceResponse decision = original.shouldInterceptRequest(web,request);
+                            if (decision != null) return decision;
+                            if ("https://ads.doubleclick.net/fixture.js".equals(uri.toString())) {
+                                return new android.webkit.WebResourceResponse("application/javascript","UTF-8",200,"OK",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream("window.micaAdLoaded=true;".getBytes(StandardCharsets.UTF_8)));
+                            }
+                        }
                         boolean fixture="https".equals(uri.getScheme()) && ("feature.mica.example".equals(host)||"feature-other.mica.example".equals(host));
                         String html=fixture ? "<!doctype html><meta charset=utf-8><title>Mica feature fixture</title><body>Mica in-memory feature fixture</body>" : "Blocked by isolated test fixture";
+                        if (privacyRequested && fixture) html += "<script src='https://ads.doubleclick.net/fixture.js'></script>";
                         return new android.webkit.WebResourceResponse("text/html","UTF-8",fixture?200:403,fixture?"OK":"Blocked",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                     }
                     @Override public boolean shouldOverrideUrlLoading(WebView web,android.webkit.WebResourceRequest request) { return original.shouldOverrideUrlLoading(web,request); }

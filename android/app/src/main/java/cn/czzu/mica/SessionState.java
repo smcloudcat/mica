@@ -30,7 +30,11 @@ final class SessionState {
 
     static final class Entry {
         final String id, url, title;
-        Entry(String id, String url, String title) { this.id = id; this.url = url; this.title = title; }
+        final boolean isPrivate;
+        Entry(String id, String url, String title) { this(id, url, title, false); }
+        Entry(String id, String url, String title, boolean isPrivate) {
+            this.id = id; this.url = url; this.title = title; this.isPrivate = isPrivate;
+        }
     }
     static final class State {
         final List<Entry> tabs;
@@ -65,6 +69,8 @@ final class SessionState {
                 if (tabs.size() >= TAB_LIMIT) break;
                 if (!item.isJsonObject()) continue;
                 JsonObject object = item.getAsJsonObject();
+                if (object.has("isPrivate") && object.get("isPrivate").isJsonPrimitive()
+                    && object.get("isPrivate").getAsBoolean()) continue;
                 String url = string(object, "url");
                 if (!(legacy ? webUrl(url) : validUrl(url))) continue;
                 String id = legacy ? UUID.randomUUID().toString() : string(object, "id");
@@ -80,7 +86,7 @@ final class SessionState {
         Set<String> ids = new HashSet<>();
         if (source != null) for (Entry tab : source) {
             if (tabs.size() >= TAB_LIMIT) break;
-            if (tab == null || !validId(tab.id) || !validUrl(tab.url) || !ids.add(tab.id)) continue;
+            if (tab == null || tab.isPrivate || !validId(tab.id) || !validUrl(tab.url) || !ids.add(tab.id)) continue;
             tabs.add(new Entry(tab.id, tab.url, cleanTitle(tab.title, tab.url)));
         }
         State saved = state(tabs, activeId);

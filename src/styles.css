@@ -2932,6 +2932,86 @@ select {
     font-size: 10px;
   }
 }
+.space-selector .avatar svg { color: #374e71; }
+.tab-list { min-height: 125px; }
+.address-bar { min-width: 0; }
+.private-tab .tab-icon, .private-new { color: #765394; }
+[data-theme="dark"] .private-tab .tab-icon, [data-theme="dark"] .new-tab.private-new { color: #d7b8f2; }
+.private-mode .address-bar { border-color: #a68cc6; }
+.private-badge, .private-heading {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-weight: 600;
+}
+.private-badge {
+  background: #654882;
+  color: #fff;
+  border-radius: 7px;
+  font-size: 10px;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+.address-bar .privacy-button { flex-shrink: 0; color: #367d68; position: relative; }
+.address-bar .privacy-button.paused { color: var(--sub); }
+[data-theme="dark"] .address-bar .privacy-button:not(.paused) { color: #96d4bf; }
+.privacy-button b {
+  position: absolute;
+  right: -5px;
+  top: -3px;
+  font-size: 9px;
+  line-height: 13px;
+  min-width: 13px;
+  background: #35735e;
+  color: white;
+  border-radius: 5px;
+  padding-inline: 2px;
+}
+.private-home, .privacy-panel { max-width: 900px; margin-inline: auto; }
+.private-home {
+  min-height: 100%; display: flex; flex-direction: column; justify-content: center;
+  padding-block: 40px; max-width: 660px; gap: 20px;
+}
+.private-heading { color: #795893; font-size: 12px; gap: 10px; }
+.private-home h1 { font-weight: 550; font-size: clamp(24px, 3vw, 36px); letter-spacing: .02em; }
+.private-home p, .privacy-panel p { line-height: 1.85; color: var(--sub); font-size: 13px; }
+.private-home .hero-search { margin: 0; width: 100%; max-width: none; }
+.private-home .hero-search button { background: #654882; color: white; }
+.private-home .hero-search input { color: var(--text); }
+.private-home .hero-search { background: var(--solid); border-color: var(--line); }
+.private-home .privacy-actions { margin-top: 3px; }
+.privacy-panel { display: grid; gap: 18px; padding-bottom: 20px; grid-template-columns: minmax(0, 1fr); }
+.privacy-panel .privacy-card { padding: 23px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
+.privacy-panel .privacy-card:first-child { background: linear-gradient(115deg, #9580b51c, transparent), var(--surface); }
+.privacy-panel h2 { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; margin-bottom: 10px; }
+.privacy-panel .setting-row { padding: 16px 0; }
+.privacy-panel .setting-row > div { min-width: 0; overflow-wrap: anywhere; }
+.privacy-panel .setting-row strong { font-size: 13px; }
+.privacy-panel .setting-row p { font-size: 12px; margin-top: 4px; }
+.privacy-panel .privacy-site { color: var(--text); font-weight: 600; }
+.privacy-panel .privacy-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; color: #377861; font-size: 12px; }
+.privacy-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; }
+.privacy-actions button, .privacy-panel .subtle { min-height: 38px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+.privacy-panel .private-action { background: #654882; border-color: #654882; }
+.privacy-editor { border-top: 1px solid var(--line); padding-top: 18px; }
+.privacy-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.privacy-inputs label { font-size: 13px; font-weight: 600; }
+.privacy-inputs small { margin: 5px 0 10px; font-weight: 400; display: block; color: var(--sub); line-height: 1.7; }
+.privacy-inputs textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; min-height: 110px; resize: vertical; padding: 12px; font: 13px/1.7 Consolas, monospace; }
+.privacy-panel .privacy-hint { font-size: 12px; margin-top: 10px; }
+[data-theme="dark"] .private-heading { color: #d8c3f0; }
+[data-theme="dark"] .privacy-count { color: #9ed6c1; }
+@media (max-width: 650px) {
+  .privacy-inputs { grid-template-columns: minmax(0, 1fr); }
+  .privacy-panel .privacy-card { padding: 18px 15px; }
+  .privacy-panel .setting-row { gap: 10px; }
+  .privacy-panel .site-options { flex-wrap: wrap; }
+  .private-home { justify-content: flex-start; padding-top: 9vh; gap: 18px; }
+  .private-mode .address-symbol { display: none; }
+  .private-badge { padding-inline: 5px; }
+  .private-home .hero-search input { font-size: 13px; }
+  .privacy-actions button { min-height: 42px; }
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

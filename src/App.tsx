@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -46,6 +47,8 @@ import {
   Settings2,
   Shield,
   ShieldCheck,
+  ShieldOff,
+  VenetianMask,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -57,13 +60,16 @@ import {
 } from "lucide-react";
 import { bridge, isPreview } from "./bridge";
 import UserScriptsPanel from "./UserScriptsPanel";
+import PrivacyPanel from "./PrivacyPanel";
 import type { Snapshot } from "./types";
 
 type Panel =
-  "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "settings" | null;
+  "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.2.1",
+  version: "0.3.0",
+  privateAvailable: false,
+  adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   tabs: [],
   activeId: "",
   bookmarks: [],
@@ -84,6 +90,8 @@ const initial: Snapshot = {
 function normalizeSnapshot(snapshot: Snapshot): Snapshot {
   return {
     ...snapshot,
+    adBlock: snapshot.adBlock ?? initial.adBlock,
+    privateAvailable: snapshot.privateAvailable === true,
     scripts: Array.isArray(snapshot.scripts) ? snapshot.scripts : [],
     settings: { ...initial.settings, ...snapshot.settings },
   };
@@ -305,7 +313,14 @@ export default function App() {
   const resolvedTheme = state.settings.theme === "system"
     ? systemDark ? "dark" : "light"
     : state.settings.theme;
-  const inspectablePage = !home && !active?.error && /^https?:\/\//i.test(active?.url ?? "");
+  const privateMode = active?.isPrivate === true;
+  const hasPrivateTabs = state.tabs.some(t => t.isPrivate);
+  const site = (() => {
+    if (!active || home) return "";
+    try { return new URL(active.url).hostname.toLowerCase().replace(/\.$/, ""); } catch { return ""; }
+  })();
+  const filterPaused = !state.adBlock.enabled || (!!site && (active?.pausedHost === site || state.adBlock.allow.includes(site)));
+  const inspectablePage = !privateMode && !home && !active?.error && /^https?:\/\//i.test(active?.url ?? "");
   const activeDownloads = state.downloads.filter(
     (d) => d.status === "downloading",
   ).length;
@@ -356,9 +371,13 @@ export default function App() {
     const t = setTimeout(() => setToast(""), 4200);
     return () => clearTimeout(t);
   }, [toast]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setAddress(home ? "" : (active?.url ?? ""));
-  }, [active?.url, home]);
+  }, [state.activeId, active?.url, home]);
+  useLayoutEffect(() => {
+    setSearch("");
+    setDownloadUrl("");
+  }, [state.activeId]);
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => setSystemDark(mq.matches);
@@ -427,11 +446,17 @@ export default function App() {
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
   }, [invoke, active, home]);
+  const openPrivate = async () => {
+    if ((await invoke("newTab", { isPrivate: true })) !== undefined) {
+      setPanel(null); setDrawer(false);
+    }
+  };
   const navigate = (value: string) => {
-    if (!value.trim()) return;
+    if (!value.trim() || !active) return;
     setPanel(null);
     setDrawer(false);
-    void invoke("navigate", { input: value });
+    setSearch("");
+    void invoke("navigate", { input: value, tabId: active.id });
   };
   const submitAddress = (event: FormEvent) => {
     event.preventDefault();
@@ -459,6 +484,7 @@ export default function App() {
     bookmarks: "我的收藏",
     history: "浏览足迹",
     scripts: "插件与用户脚本",
+    privacy: "隐私与广告拦截",
     settings: "偏好设置",
   };
   const bookmarked = state.bookmarks.some((b) => b.url === active?.url);
@@ -473,7 +499,7 @@ export default function App() {
           : "晚上好，让思绪自由漫游。";
 
   return (
-    <div className={`app platform-${state.platform}`}>
+    <div className={`app platform-${state.platform}${privateMode ? " private-mode" : ""}`}>
       {drawer && (
         <button
           className="drawer-scrim"
@@ -491,13 +517,15 @@ export default function App() {
         </div>
         <button
           className="space-selector"
-          onClick={() => notify("当前工作空间：个人空间")}
+          onClick={() => openPanel("privacy")}
+          aria-label="隐私与广告拦截"
         >
-          <span className="avatar">M</span>
+          <span className="avatar">{privateMode ? <VenetianMask size={18} /> : <Shield size={17} />}</span>
           <span>
-            个人空间<small>你的日常，自成一方</small>
+            {privateMode ? "正在无痕浏览" : "隐私与广告拦截"}
+            <small>{filterPaused ? "当前未拦截" : home ? "管理规则与无痕标签" : `本页已拦截 ${active?.blockedCount ?? 0} 次`}</small>
           </span>
-          <ChevronDown size={14} />
+          <ChevronRight size={14} />
         </button>
         <div className="section-label">
           WORKSPACE <span>{state.tabs.length.toString().padStart(2, "0")}</span>
@@ -505,7 +533,7 @@ export default function App() {
         <div className="tab-list" role="tablist" aria-label="浏览器标签页">
           {state.tabs.map((tab) => (
             <div
-              className={`tab-row ${tab.id === state.activeId && !panel ? "active" : ""}`}
+              className={`tab-row ${tab.isPrivate ? "private-tab" : ""} ${tab.id === state.activeId && !panel ? "active" : ""}`}
               key={tab.id}
             >
               <button
@@ -518,7 +546,9 @@ export default function App() {
                 }}
               >
                 <span className="tab-icon">
-                  {tab.loading ? (
+                  {tab.isPrivate ? (
+                    <VenetianMask size={17} aria-label="无痕" />
+                  ) : tab.loading ? (
                     <LoaderCircle size={16} className="spin" />
                   ) : tab.url === "mica://newtab" ? (
                     <MicaMark small />
@@ -540,14 +570,19 @@ export default function App() {
           <button
             className="new-tab"
             onClick={() => {
-              void invoke("newTab");
+              void invoke("newTab", { isPrivate: false });
               setPanel(null);
               setDrawer(false);
             }}
           >
             <Plus size={17} />
-            <span>新标签页</span>
-            <kbd>Ctrl T</kbd>
+            <span>{privateMode ? "新建普通标签页" : "新标签页"}</span>
+            {!privateMode && <kbd>Ctrl T</kbd>}
+          </button>
+          <button type="button" className="new-tab private-new" data-testid="new-private"
+            onClick={() => state.privateAvailable ? void openPrivate() : openPanel("privacy")}>
+            <VenetianMask size={17} /> 新建无痕页
+            {state.platform === "windows" && <kbd>Ctrl ⇧ N</kbd>}
           </button>
         </div>
         <div className="sidebar-divider" />
@@ -680,8 +715,11 @@ export default function App() {
                 <Globe2 size={15} />
               )}
             </span>
+            {privateMode && <span className="private-badge"><VenetianMask size={14} />无痕</span>}
             <input
+              key={state.activeId}
               ref={addressRef}
+              autoComplete="off" autoCorrect="off" spellCheck={false} autoCapitalize="off"
               aria-label="地址栏"
               placeholder="搜索，或输入网址"
               value={address}
@@ -690,16 +728,24 @@ export default function App() {
             />
             <kbd>Ctrl L</kbd>
             <IconButton
+              label={`隐私与拦截 · ${filterPaused ? "已暂停" : `本页 ${active?.blockedCount ?? 0} 次`}`}
+              testId="open-privacy" className={`privacy-button${filterPaused ? " paused" : ""}`}
+              onClick={() => openPanel("privacy")}
+            >
+              {filterPaused ? <ShieldOff size={16} /> : <ShieldCheck size={16} />}
+              {!home && !!active?.blockedCount && <b>{active.blockedCount > 99 ? "99+" : active.blockedCount}</b>}
+            </IconButton>
+            {!privateMode && <IconButton
               label={bookmarked ? "已收藏" : "收藏此页面"}
               disabled={home}
               onClick={() =>
                 void invoke(bookmarked ? "removeBookmark" : "bookmark", {
-                  url: active?.url,
+                  url: active?.url, tabId: state.activeId,
                 })
               }
             >
               <Star size={15} fill={bookmarked ? "currentColor" : "none"} />
-            </IconButton>
+            </IconButton>}
           </form>
           <div className="toolbar-actions">
             <IconButton
@@ -747,7 +793,26 @@ export default function App() {
             ref={viewport}
             className={`web-viewport ${home || panel ? "inactive" : ""}`}
           />
-          {home && !panel && (
+          {home && !panel && privateMode && (
+            <div className="home-page">
+              <section className="private-home" data-testid="private-home">
+                <span className="private-heading"><VenetianMask size={26} /> MICA · 无痕浏览</span>
+                <h1>这次浏览，不记入历史。</h1>
+                <p>无痕标签共享独立的登录状态。关掉最后一个无痕页后，Mica 会清理这组网站数据，重启也不会恢复这些页面。</p>
+                <form className="hero-search" onSubmit={event => { event.preventDefault(); navigate(search); }}>
+                  <Search size={20} />
+                  <input key={state.activeId} aria-label="无痕搜索" placeholder="搜索，或输入网址" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} value={search} onChange={e => setSearch(e.target.value)} />
+                  <button type="submit" aria-label="开始无痕搜索"><ArrowRight size={18} /></button>
+                </form>
+                <p>无痕页不运行用户脚本，不能添加收藏或新建下载。网站、网络服务商和输入法仍可能记录你的访问。{state.platform === "android" && "Android 临时数据可能落盘，清理可能延迟到下次启动。"}</p>
+                <div className="privacy-actions">
+                  <button className="subtle" onClick={() => openPanel("privacy")}><Shield size={15} />管理无痕页与拦截规则</button>
+                  <button className="subtle" onClick={() => void invoke("closeTab", { id: state.activeId })}>关闭此页</button>
+                </div>
+              </section>
+            </div>
+          )}
+          {home && !panel && !privateMode && (
             <div className="home-page">
               <div className="home-topline">
                 <span>
@@ -952,6 +1017,9 @@ export default function App() {
                   <X size={20} />
                 </IconButton>
               </div>
+              {panel === "privacy" && (
+                <PrivacyPanel key={state.activeId} state={state} host={site} openPrivate={openPrivate} invoke={invoke} back={() => setPanel(null)} />
+              )}
               {panel === "downloads" && (
                 <>
                   <div className="panel-intro">
@@ -962,7 +1030,7 @@ export default function App() {
                       {state.settings.connections} 连接／任务
                     </span>
                   </div>
-                  <form
+                  {privateMode ? <p className="panel-description">无痕页不能新建下载，请切换到普通标签页。下方是普通下载记录。</p> : <form
                     className="input-card"
                     onSubmit={(event) => {
                       event.preventDefault();
@@ -990,7 +1058,7 @@ export default function App() {
                       <Plus size={16} />
                       <span>新建下载</span>
                     </button>
-                  </form>
+                  </form>}
                   <div className="section-heading">
                     <h2>
                       所有任务{" "}
@@ -1518,6 +1586,16 @@ export default function App() {
                     </div>
                   </div>
                   <div className="settings-card">
+                    <h3><Shield size={18} />隐私与广告拦截</h3>
+                    <div className="setting-row">
+                      <div>
+                        <strong>{state.adBlock.enabled ? "已开启广告拦截" : "已关闭广告拦截"}</strong>
+                        <p>{hasPrivateTabs && state.platform === "android" ? "有无痕页打开，关闭全部无痕页后才能开启 Android 调试。" : "管理自定义规则、网站白名单和无痕标签。"}</p>
+                      </div>
+                      <button type="button" className="subtle" onClick={() => openPanel("privacy")}>管理隐私</button>
+                    </div>
+                  </div>
+                  <div className="settings-card">
                     <h3><Puzzle size={18} />插件与用户脚本</h3>
                     <div className="setting-row scripts-setting-row">
                       <div>
@@ -1581,7 +1659,8 @@ export default function App() {
                             aria-label="允许 USB WebView 调试（本次会话）"
                             data-testid="web-debugging-toggle"
                             className={`toggle ${state.settings.webDebugging ? "on" : ""}`}
-                            disabled={!!busy || !state.settings.developerMode}
+                            disabled={!!busy || !state.settings.developerMode || hasPrivateTabs}
+                            title={hasPrivateTabs ? "请先关闭全部无痕页" : undefined}
                             onClick={() => {
                               if (state.settings.webDebugging) {
                                 setDeveloperConfirmation(null);

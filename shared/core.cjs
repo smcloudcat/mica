@@ -221,7 +221,7 @@ function runtimeConfig(nodes, port, controllerPort, secret, selected) {
     "allow-lan": false,
     "bind-address": "127.0.0.1",
     mode: "rule",
-    "log-level": "warning",
+    "log-level": "silent",
     ipv6: false,
     "external-controller": `127.0.0.1:${controllerPort}`,
     secret,

@@ -25,10 +25,11 @@ if (explicitProfile) {
   app.setPath("userData", path.resolve(explicitProfile));
 }
 const liveProxyTest = process.argv.includes("--live-proxy-test");
+const privacyTestEnabled = process.argv.includes("--privacy-test");
 const featureTestEnabled = process.argv.includes("--feature-test");
 let liveSubscription = liveProxyTest ? process.env.MICA_TEST_SUBSCRIPTION : null;
 if (liveProxyTest) delete process.env.MICA_TEST_SUBSCRIPTION;
-if (process.argv.includes("--smoke-test") || liveProxyTest || featureTestEnabled)
+if (process.argv.includes("--smoke-test") || liveProxyTest || featureTestEnabled || privacyTestEnabled)
   app.setPath(
     "userData",
     path.join(app.getPath("temp"), `mica-smoke-${crypto.randomUUID()}`),
@@ -66,6 +67,8 @@ const {
   USER_SCRIPT_ID,
 } = require("../shared/userscripts.cjs");
 const { DownloadManager } = require("./downloads.cjs");
+const { compileAdBlock, domain } = require("../shared/adblock.cjs");
+let adFilter = compileAdBlock();
 const { parseSession, serializeSession, MAX_SESSION_TABS } = require("../shared/session.cjs");
 const isDev = !app.isPackaged && process.argv.includes("--dev");
 const isAndroid = process.platform === "android";
@@ -124,6 +127,8 @@ function snapshot() {
     platform: "windows",
     version: app.getVersion(),
     ...state,
+    privateAvailable: true,
+    adBlock: { ...adFilter.settings, builtIn: adFilter.builtIn },
     scripts: userScripts.map(userScriptSummary),
     profiles: state.profiles.map((p) => ({
       id: p.id,
@@ -266,6 +271,7 @@ async function installUserScript(source) {
   return userScriptSummary(script);
 }
 async function injectUserScripts(tab) {
+  if (tab.isPrivate) return;
   const wc = tab.view?.webContents;
   if (!wc || wc.isDestroyed() || tab.url === "mica://newtab" || tab.error || wc.isLoadingMainFrame()) return;
   const expectedUrl = wc.getURL();
@@ -523,7 +529,7 @@ function applyTheme() {
 function webpageDevToolsTarget() {
   const tab = activeTab();
   const wc = tab?.view?.webContents;
-  if (!tab || tab.url === "mica://newtab" || tab.error || !wc ||
+  if (!tab || tab.isPrivate || tab.url === "mica://newtab" || tab.error || !wc ||
       wc === mainWindow?.webContents || wc.isDestroyed() ||
       !validTabUrl(tab.url) || !validTabUrl(wc.getURL())) return null;
   return wc;
@@ -548,8 +554,12 @@ function developerShortcut(event, input) {
   try { openPageDevTools(); } catch (error) { notify(error.message); }
   return true;
 }
+let snapshotTimer;
 function publishSnapshotSoon() {
-  setTimeout(() => emitSnapshot(), 120);
+  if (!snapshotTimer) snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    emitSnapshot();
+  }, 120);
 }
 function createMicaMenu() {
   const template = [
@@ -573,6 +583,11 @@ function createMicaMenu() {
           label: "新建标签页",
           accelerator: "CmdOrCtrl+T",
           click: () => requestNewTab(),
+        },
+        {
+          label: "新建无痕标签页",
+          accelerator: "CmdOrCtrl+Shift+N",
+          click: () => void newTab(undefined, true).then(() => send({ type: "ui", command: "showTab" }), error => notify(error.message)),
         },
         { type: "separator" },
         {
@@ -695,16 +710,76 @@ function configurePermissions(ses) {
     }).catch((error) => notify(error.message));
   });
 }
+let privateGroup = null, lastNormalId = "";
+let proxyConfig = { mode: "system" };
+function installFilter(ses) {
+  ses.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, respond) => {
+    const id = request.webContentsId ?? request.webContents?.id;
+    const tab = id == null ? null : state.tabs.find(t => t.view?.webContents.id === id);
+    // Do not filter updates, the download service, the trusted UI, or main navigations.
+    if (!tab || request.resourceType === "mainFrame") return respond({});
+    let cancel = false;
+    try {
+      const top = new URL(tab.url).hostname;
+      cancel = adFilter.blocks(top, new URL(request.url).hostname, false, tab.pausedHost);
+    } catch { /* A request without a valid host is outside the DNS policy. */ }
+    if (cancel) {
+      tab.blockedCount = (tab.blockedCount || 0) + 1;
+      if (tab.id === state.activeId) publishSnapshotSoon();
+    }
+    respond({ cancel });
+  });
+}
+function configurePrivateProxy(group) {
+  const config = proxyConfig;
+  const apply = () => group.session.setProxy(config);
+  group.ready = group.ready.then(apply, apply);
+  // A failed configuration is surfaced on navigation. Never retry in the normal partition.
+  group.ready.catch(() => {});
+  return group.ready;
+}
+async function setBrowserProxy(config) {
+  proxyConfig = config;
+  await Promise.all([partition?.setProxy(config), privateGroup && configurePrivateProxy(privateGroup)]);
+}
+function beginPrivateGroup() {
+  if (privateGroup) return;
+  const ses = session.fromPartition(`mica-private-${crypto.randomUUID()}`, { cache: false });
+  if (ses.isPersistent() || ses === partition) throw new Error("无法建立独立内存会话");
+  ses.setPermissionCheckHandler(() => false);
+  ses.setPermissionRequestHandler((_wc, _permission, reply) => reply(false));
+  ses.on("will-download", (event) => {
+    event.preventDefault();
+    notify("无痕页不保存下载记录，请切换到普通标签页再下载");
+  });
+  installFilter(ses);
+  privateGroup = { session: ses, ready: Promise.resolve() };
+  configurePrivateProxy(privateGroup);
+}
+let lastPrivateCleanup = Promise.resolve();
+function retirePrivateGroup() {
+  if (!privateGroup || state.tabs.some(t => t.isPrivate)) return;
+  const ses = privateGroup.session;
+  privateGroup = null;
+  // Rotate before starting async cleanup. A fast reopen cannot race an old wipe.
+  ses.webRequest.onBeforeRequest((_details, reply) => reply({ cancel: true }));
+  lastPrivateCleanup = Promise.allSettled([ses.clearData(), ses.clearAuthCache(), ses.closeAllConnections()]).then(results => {
+    const ok = results.every(r => r.status === "fulfilled");
+    if (!ok) notify("无痕会话已隔离，请退出浏览器以释放剩余内存");
+    return ok;
+  });
+}
 async function initializePartition() {
   partition = session.fromPartition(WEB_PARTITION, { cache: true });
   configurePermissions(partition);
-  await partition.setProxy({ mode: "system" }).catch(() => {});
+  installFilter(partition);
+  await setBrowserProxy(proxyConfig).catch(() => {});
 }
 function attachView(tab) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const wv = new WebContentsView({
     webPreferences: {
-      partition: WEB_PARTITION,
+      ...(tab.isPrivate ? { session: privateGroup.session, devTools: false } : { partition: WEB_PARTITION }),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -713,19 +788,21 @@ function attachView(tab) {
       experimentalFeatures: false,
       webgl: true,
       backgroundThrottling: false,
-      spellcheck: true,
+      spellcheck: !tab.isPrivate,
     },
   });
   tab.view = wv;
   wv.setBackgroundColor(resolvedAppearance() === "dark" ? "#202630" : "#ffffff");
   const wc = wv.webContents;
-  // Always allow the native devtools capability here; every entry point is guarded below.
-  // This permits disabling/re-enabling developer mode without recreating a webpage.
+  // Only ordinary pages can opt into debugging. Private views disable it at creation.
+  wc.on("did-start-navigation", details => {
+    if (details.isMainFrame && !details.isSameDocument) tab.blockedCount = 0;
+  });
   wc.on("devtools-opened", () => {
     if (!state.settings.developerMode || wc !== webpageDevToolsTarget()) wc.closeDevTools();
   });
   wc.setWindowOpenHandler(({ url }) => {
-    if (validTabUrl(url)) requestNewTab(url);
+    if (state.tabs.includes(tab) && validTabUrl(url)) requestNewTab(url, !!tab.isPrivate);
     return { action: "deny" };
   });
   wc.on("will-navigate", (event, url) => {
@@ -763,7 +840,7 @@ function attachView(tab) {
     tab.title = wc.getTitle() || hostLabel(url);
     tab.error = "";
     const record = { title: tab.title, url, time: Date.now() };
-    if (url && validTabUrl(url)) {
+    if (!tab.isPrivate && url && validTabUrl(url)) {
       state.history.unshift(record);
       state.history = dedupeHistory(state.history).slice(0, 5000);
       scheduleHistory();
@@ -771,8 +848,8 @@ function attachView(tab) {
     }
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
-  wc.on("did-navigate-in-page", (_e, url) => {
-    if (tab.url!=='mica://newtab' && validTabUrl(url)) {
+  wc.on("did-navigate-in-page", (_e, url, isMainFrame) => {
+    if (isMainFrame && tab.url!=='mica://newtab' && validTabUrl(url)) {
       tab.url = url;
       if (tab.id === state.activeId) publishSnapshotSoon();
     }
@@ -892,18 +969,28 @@ async function navigateTab(tab, input) {
   if (!tab) throw new Error("没有活动标签页");
   const url = normalizeUrl(input, state.settings.searchEngine);
   tab.error = "";
+  tab.blockedCount = 0;
   if (url === "mica://newtab") {
     tab.url = url;
     tab.view?.webContents.stop();
     tab.view?.webContents.closeDevTools();
     tab.view?.webContents.loadURL('about:blank').catch(()=>{});
-    tab.title = "新标签页";
+    tab.title = tab.isPrivate ? "无痕标签页" : "新标签页";
     tab.loading = false;
     tab.visible = false;
     positionViews();
     saveSessionState();
     publishSnapshotSoon();
     return;
+  }
+  if (tab.isPrivate) {
+    const group = privateGroup;
+    if (!group) throw new Error("无痕会话已结束");
+    try {
+      let pending;
+      do { pending = group.ready; await pending; } while (pending !== group.ready);
+    } catch { throw new Error("无痕会话的网络配置失败，已停止导航"); }
+    if (group !== privateGroup || !state.tabs.includes(tab) || shutdownPhase !== "running") return;
   }
   if (!tab.view) attachView(tab);
   tab.url = url;
@@ -912,22 +999,25 @@ async function navigateTab(tab, input) {
   try {
     await tab.view.webContents.loadURL(url);
   } catch (error) {
+    if (!state.tabs.includes(tab) || tab.url !== url) return;
     tab.loading = false;
-    tab.error = String(error.message || "加载失败").slice(0, 180);
+    tab.error = tab.isPrivate ? "无痕网页加载失败，请检查连接后重试" : String(error.message || "加载失败").slice(0, 180);
     publishSnapshotSoon();
   }
 }
-function requestNewTab(url) {
-  void newTab(url).catch((error) => notify(error.message));
+function requestNewTab(url, isPrivate = !!activeTab()?.isPrivate) {
+  void newTab(url, isPrivate).catch((error) => notify(error.message));
 }
-async function newTab(url) {
+async function newTab(url, isPrivate = false) {
   if (shutdownPhase !== "running" || !mainWindow || mainWindow.isDestroyed())
     throw new Error("浏览器正在退出，无法新建标签页");
   if (state.tabs.length >= MAX_SESSION_TABS)
     throw new Error(`最多同时打开 ${MAX_SESSION_TABS} 个标签页`);
+  if (isPrivate) beginPrivateGroup();
   const tab = {
     id: crypto.randomUUID(),
-    title: "新标签页",
+    isPrivate,
+    title: isPrivate ? "无痕标签页" : "新标签页",
     url: "mica://newtab",
     loading: false,
     visible: true,
@@ -935,6 +1025,7 @@ async function newTab(url) {
   };
   state.tabs.push(tab);
   state.activeId = tab.id;
+  if (isPrivate && !url) mainWindow.webContents.focus();
   // Home is rendered by the trusted UI; create a native view only on HTTP(S) navigation.
   positionViews();
   if (url) await navigateTab(tab, url);
@@ -957,16 +1048,19 @@ function switchTab(id) {
   saveSessionState();
   emitSnapshot();
 }
-function closeTab(id) {
-  const i = state.tabs.findIndex((t) => t.id === id);
+function closeTab(id, allPrivate = false) {
+  const i = state.tabs.findIndex((t) => allPrivate ? t.isPrivate : t.id === id);
   if (i < 0) return null;
-  const tab = state.tabs[i];
-  if (windowViews.has(id)) {
-    mainWindow.contentView.removeChildView(tab.view);
-    windowViews.delete(id);
+  const removed = allPrivate ? state.tabs.filter(t => t.isPrivate) : [state.tabs[i]];
+  state.tabs = state.tabs.filter(t => !removed.includes(t));
+  for (const tab of removed) {
+    if (windowViews.has(tab.id)) {
+      mainWindow.contentView.removeChildView(tab.view);
+      windowViews.delete(tab.id);
+    }
+    tab.view?.webContents?.close({ waitForBeforeUnload: false });
   }
-  tab.view?.webContents?.close({ waitForBeforeUnload: false });
-  state.tabs.splice(i, 1);
+  retirePrivateGroup();
   if (!state.tabs.length) {
     const fallback = {
       id: crypto.randomUUID(),
@@ -978,8 +1072,10 @@ function closeTab(id) {
     };
     state.tabs.push(fallback);
     state.activeId = fallback.id;
-  } else if (state.activeId === id)
-    state.activeId = state.tabs[Math.max(0, i - 1)].id;
+  } else if (!activeTab()) {
+    const previous = allPrivate && state.tabs.find(t => t.id === lastNormalId);
+    state.activeId = (previous || state.tabs[Math.max(0, i - 1)]).id;
+  }
   state.tabs.forEach((t) => (t.visible = t.id === state.activeId));
   const selected = activeTab();
   if (selected?.restored && selected.url !== "mica://newtab") {
@@ -992,8 +1088,9 @@ function closeTab(id) {
   return null;
 }
 function saveSessionState() {
+  if (activeTab() && !activeTab().isPrivate) lastNormalId = state.activeId;
   if (state.settings.restoreSession === false || !state.tabs.length) return;
-  atomicJson(dataPath("session.json"), serializeSession(state.tabs, state.activeId));
+  atomicJson(dataPath("session.json"), serializeSession(state.tabs, lastNormalId));
 }
 function navigation(command) {
   const tab = activeTab();
@@ -1006,6 +1103,7 @@ function navigation(command) {
   )
     tab.view.webContents.navigationHistory.goForward();
   else if (command === "reload") tab.view?.webContents.reload();
+  return null;
 }
 function coreExecutable() {
   return app.isPackaged
@@ -1084,11 +1182,8 @@ async function startCore(profile, selected) {
       ["-d", dir, "-f", coreCfgFile, "-ext-ctl", `127.0.0.1:${coreController}`],
       {
         windowsHide: true,
-        stdio: liveProxyTest ? "ignore" : [
-          "ignore",
-          fs.openSync(path.join(dir, "mihomo.log"), "a"),
-          fs.openSync(path.join(dir, "mihomo.log"), "a"),
-        ],
+        // Do not persist destination or error output from a shared browser proxy.
+        stdio: "ignore",
       },
     );
     coreProcess.once("error", () => {
@@ -1098,13 +1193,13 @@ async function startCore(profile, selected) {
       coreProcess = null;
       if (state.proxy.enabled) {
         state.proxy = { ...state.proxy, enabled: false, status: "内核已停止" };
-        partition?.setProxy({ mode: "system" }).catch(() => {});
+        setBrowserProxy({ mode: "system" }).catch(() => {});
         notify("mihomo 进程已退出，已恢复系统网络设置。");
         emitSnapshot();
       }
     });
     await waitCore();
-    await partition.setProxy({
+    await setBrowserProxy({
       proxyRules:
         "http=127.0.0.1:17890;https=127.0.0.1:17890;socks5=127.0.0.1:17890",
       proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
@@ -1152,7 +1247,7 @@ async function stopCore() {
     return;
   }
   coreProcess = null;
-  await partition?.setProxy({ mode: "system" }).catch(() => {});
+  await setBrowserProxy({ mode: "system" }).catch(() => {});
   const tab = activeTab();
   try {
     proc.kill();
@@ -1217,6 +1312,7 @@ async function addDownload(url, metadata = {}) {
 }
 function initializeState() {
   const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  adFilter = loadJson(dataPath("adblock.json"), compileAdBlock(), compileAdBlock);
   const saved = record(loadJson(dataPath("browser.json"), {}));
   const settings = record(saved.settings);
   state.settings = {
@@ -1318,7 +1414,8 @@ function createWindow() {
     }
     if ((input.control || input.meta) && input.key === "d") {
       event.preventDefault();
-      void addBookmark();
+      if (activeTab()?.isPrivate) notify("无痕页不保存收藏");
+      else void addBookmark().catch(error => notify(error.message));
     }
   });
   const owner = mainWindow;
@@ -1349,6 +1446,7 @@ function createWindow() {
       } catch {}
     }
     state.tabs = [];
+    retirePrivateGroup();
     windowViews.clear();
     if (mainWindow === owner) mainWindow = null;
   });
@@ -1363,6 +1461,7 @@ function createWindow() {
 }
 async function addBookmark(payload = {}) {
   const tab = activeTab();
+  if (tab?.isPrivate) throw new Error("无痕页不保存收藏");
   const url = payload.url || tab?.url;
   if (!validTabUrl(url)) throw new Error("当前页面不支持收藏");
   const index = state.bookmarks.findIndex((x) => x.url === url);
@@ -1421,9 +1520,30 @@ async function getUpdate() {
 async function dispatch(action, payload = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload))
     payload = {};
+  if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
+    throw new Error("标签页已切换，请重新操作");
+  if (activeTab()?.isPrivate && ["bookmark", "download", "setAdBlock"].includes(action))
+    throw new Error("无痕页不写入收藏、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
       return snapshot();
+    case "setAdBlock": {
+      const next = compileAdBlock(payload);
+      atomicJson(dataPath("adblock.json"), next.settings);
+      adFilter = next;
+      emitSnapshot();
+      return { ...next.settings, builtIn: next.builtIn };
+    }
+    case "pausePrivateSite": {
+      const tab = activeTab();
+      const site = tab?.isPrivate && validTabUrl(tab.url) ? domain(new URL(tab.url).hostname) : "";
+      if (!site || payload.host !== site || typeof payload.paused !== "boolean") throw new Error("当前网站已变化，请重新操作");
+      tab.pausedHost = payload.paused ? site : "";
+      emitSnapshot();
+      return null;
+    }
+    case "closePrivateTabs":
+      return closeTab(null, true);
     case "viewport": {
       const tab = activeTab();
       if (!tab || !tab.view) return null;
@@ -1439,7 +1559,8 @@ async function dispatch(action, payload = {}) {
       return null;
     }
     case "newTab":
-      return newTab();
+      if (Object.hasOwn(payload, "isPrivate") && typeof payload.isPrivate !== "boolean") throw new Error("无痕标记无效");
+      return newTab(undefined, payload.isPrivate ?? !!activeTab()?.isPrivate);
     case "switchTab":
       return switchTab(String(payload.id || ""));
     case "closeTab":
@@ -1875,7 +1996,13 @@ app.whenReady().then(async () => {
         app.once("will-quit", () => powerSaveBlocker.stop(id));
       } catch {}
     }
-    if (featureTestEnabled) await featureTest();
+    if (privacyTestEnabled) {
+      await require("./privacy-test.cjs").run({
+        dispatch, activeTab, snapshot, partition, window: mainWindow, dataPath,
+        privateSession: () => privateGroup?.session, cleanup: () => lastPrivateCleanup,
+      });
+      app.quit();
+    } else if (featureTestEnabled) await featureTest();
     else if (liveProxyTest) {
       const subscription = liveSubscription;
       liveSubscription = null;
@@ -1887,6 +2014,11 @@ app.whenReady().then(async () => {
       app.quit();
     } else if (process.argv.includes("--smoke-test")) await smokeTest();
   } catch (error) {
+    if (privacyTestEnabled) {
+      console.error("MICA_PRIVACY_FAILED", String(error?.stack || error?.message || "Unknown").slice(0, 750));
+      app.exit(1);
+      return;
+    }
     if (featureTestEnabled) {
       console.error("MICA_FEATURES_FAILED", String(error?.message || "FEATURE_TEST_FAILURE").slice(0, 300));
       app.exit(1);

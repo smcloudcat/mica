@@ -3,6 +3,9 @@ export type Tab = {
   title: string;
   url: string;
   loading?: boolean;
+  isPrivate?: boolean;
+  blockedCount?: number;
+  pausedHost?: string;
   canGoBack?: boolean;
   canGoForward?: boolean;
   error?: string;
@@ -42,6 +45,8 @@ export type UserScriptSummary = UserScriptMetadata & {
 export type Snapshot = {
   platform: "windows" | "android" | "preview";
   version: string;
+  privateAvailable: boolean;
+  adBlock: { enabled: boolean; custom: string[]; allow: string[]; builtIn: number };
   tabs: Tab[];
   activeId: string;
   bookmarks: Bookmark[];
@@ -68,7 +73,7 @@ export type Snapshot = {
 export type NativeEvent =
   | { type: "snapshot"; data: Snapshot }
   | { type: "toast"; message: string }
-  | { type: "ui"; command: "focusAddress" | "downloads" | "scripts" | "escape" };
+  | { type: "ui"; command: "focusAddress" | "downloads" | "scripts" | "escape" | "showTab" };
 export interface NativeBridge {
   invoke(action: string, payload?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (event: NativeEvent) => void): () => void;

@@ -18,16 +18,20 @@ gradle.taskGraph.whenReady { graph ->
     }
 }
 
+// AGP 9.3 registers unit tests only for the selected test build type. The
+// signing script, npm and CI all request testReleaseUnitTest without a device.
+def releaseTests = System.getenv('MICA_ANDROID_TEST_BUILD_TYPE') == 'release' ||
+    gradle.startParameter.taskNames.any { it == 'testReleaseUnitTest' || it.endsWith(':testReleaseUnitTest') }
 android {
     namespace 'cn.czzu.mica'
-    testBuildType (System.getenv('MICA_ANDROID_TEST_BUILD_TYPE') == 'release' ? 'release' : 'debug')
+    testBuildType (releaseTests ? 'release' : 'debug')
     compileSdk 36
     defaultConfig {
         applicationId 'cn.czzu.mica'
         minSdk 28
         targetSdk 34
-        versionCode 3
-        versionName '0.2.1'
+        versionCode 4
+        versionName '0.3.0'
         testInstrumentationRunner 'cn.czzu.mica.MicaInstrumentation'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -60,6 +64,9 @@ android {
     buildFeatures { buildConfig true }
     packaging { jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libmihomo.so'] } }
     sourceSets.main.assets.srcDir 'src/main/assets'
+    // Package the same small offline ruleset used by Electron, outside trusted UI assets.
+    sourceSets.main.assets.srcDir '../../shared/rules'
+    sourceSets.test.resources.srcDir '../../shared/rules'
     lint { abortOnError false }
 }
 

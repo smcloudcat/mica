@@ -85,6 +85,9 @@ public final class MainActivity extends Activity {
     private MicaDownloads downloads;
     private MicaProxy proxy;
     private UserScripts userScripts;
+    private volatile AdBlock adFilter;
+    private String lastNormalId = "";
+    private final PrivateSession privateSession = new PrivateSession();
     private AlertDialog pendingInstall, pendingDebugging;
     private String activeId;
     private boolean ready, destroyed, foreground, changeQueued, viewportVisible, webDebuggingEnabled;
@@ -95,14 +98,23 @@ public final class MainActivity extends Activity {
     private int connectionCount = 8;
     private static final class Tab {
         String id = UUID.randomUUID().toString(), title = "新标签页", url = HOME, error = "";
-        boolean loading, loaded, scriptBlocked, titleReady;
-        WebView view;
+        boolean loading, loaded, scriptBlocked, titleReady, isPrivate;
+        // Request callbacks run off the main thread. Do not access WebView there.
+        volatile String topHost = "", pausedHost = "";
+        final java.util.concurrent.atomic.AtomicInteger blockedCount = new java.util.concurrent.atomic.AtomicInteger();
+        WebView view, popup;
     }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         WebView.setWebContentsDebuggingEnabled(false);
         preferences = getSharedPreferences("mica-local-v1", MODE_PRIVATE);
+        privateSession.initialize();
+        try (java.io.Reader rules = new java.io.InputStreamReader(getAssets().open("ad-domains.json"), StandardCharsets.UTF_8)) {
+            adFilter = AdBlock.defaults(rules);
+        } catch (IOException missing) { throw new IllegalStateException("缺少内置过滤规则", missing); }
+        try { adFilter = adFilter.updated(SafeHttp.JSON.fromJson(preferences.getString("adBlock","{}"),JsonObject.class)); }
+        catch (RuntimeException ignored) { /* Use the built-in policy for old or invalid preferences. */ }
         loadState(); userScripts = new UserScripts(getFilesDir()); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
         applyNativeTheme();
         root = new FrameLayout(this); setContentView(root);
@@ -144,9 +156,20 @@ public final class MainActivity extends Activity {
     }
     private Tab active() { for (Tab tab : tabs) if (tab.id.equals(activeId)) return tab; return null; }
     private Tab tabById(String id) { for (Tab tab : tabs) if (tab.id.equals(id)) return tab; throw new IllegalArgumentException("标签页不存在"); }
+    private WebView createPage(boolean isPrivate) {
+        WebView view = new WebView(this);
+        try {
+            if (isPrivate) privateSession.bind(view);
+            configure(view, false);
+            return view;
+        } catch (RuntimeException unavailable) {
+            view.destroy();
+            throw new IllegalStateException(isPrivate ? "无法隔离网站数据，未打开无痕页。请更新系统 WebView" : "无法创建网页");
+        }
+    }
     private void attach(Tab tab) {
         if (tab.view != null) return;
-        WebView view = new WebView(this); configure(view, false); view.setVisibility(View.GONE); tab.view = view;
+        WebView view = createPage(tab.isPrivate); view.setVisibility(View.GONE); tab.view = view;
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
                 if (!SafeHttp.webUrl(request.getUrl().toString())) { toast("已阻止脚本、本地文件或外部应用跳转"); return true; }
@@ -156,16 +179,22 @@ public final class MainActivity extends Activity {
                 String scheme = request.getUrl().getScheme(), host = request.getUrl().getHost();
                 if (host != null && (host.equals("appassets.androidplatform.net") || host.equals("localhost") || host.equals("127.0.0.1") || host.equals("::1") || host.equals("0.0.0.0"))) return blocked();
                 if (scheme == null || !(scheme.equals("https") || scheme.equals("http"))) return blocked();
+                if (adFilter.blocks(tab.topHost,host,request.isForMainFrame(),tab.pausedHost)) {
+                    tab.blockedCount.incrementAndGet(); changed(); return blocked();
+                }
                 return null;
             }
             @Override public void onPageStarted(WebView web, String url, Bitmap icon) {
-                if (HOME.equals(tab.url)) return;
+                if (HOME.equals(tab.url) || web != tab.view) return;
+                tab.blockedCount.set(0);
+                tab.topHost = AdBlock.domain(Uri.parse(url).getHost());
                 tab.titleReady = false;
                 if (!SafeHttp.webUrl(url)) { web.stopLoading(); tab.loading = false; tab.error = "已阻止不安全网页地址"; changed(); return; }
                 tab.url = url; tab.loading = true; tab.error = ""; tab.scriptBlocked = false; changed(); positionPages();
             }
             @Override public void onPageFinished(WebView web, String url) {
-                if (HOME.equals(tab.url) || !url.equals(web.getUrl())) return;
+                if (web != tab.view || HOME.equals(tab.url) || !url.equals(web.getUrl())) return;
+                tab.topHost = AdBlock.domain(Uri.parse(url).getHost());
                 tab.loading = false;
                 if (tab.error.isEmpty() && !tab.scriptBlocked && SafeHttp.webUrl(url)) {
                     tab.url = url; tab.title = cleanTitle(web.getTitle(), tab.url); tab.titleReady = true; recordHistory(tab);
@@ -188,48 +217,113 @@ public final class MainActivity extends Activity {
             @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) { callback.invoke(origin, false, false); }
             @Override public boolean onShowFileChooser(WebView web, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) { callback.onReceiveValue(null); toast("此预览版暂未开放网页文件上传"); return true; }
             @Override public boolean onCreateWindow(WebView parent, boolean dialog, boolean userGesture, Message resultMsg) {
-                if (!userGesture) return false;
-                WebView popup = new WebView(MainActivity.this); configure(popup, false);
+                if (!userGesture || tab.view != parent || !tabs.contains(tab) || tab.popup != null || tabs.size() >= 40) return false;
+                WebView popup;
+                try { popup = createPage(tab.isPrivate); }
+                catch (RuntimeException unavailable) { toast(unavailable.getMessage()); return false; }
+                tab.popup = popup;
                 popup.setWebViewClient(new WebViewClient() {
-                    @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) { String target = request.getUrl().toString(); if (SafeHttp.webUrl(target)) { Tab opened = newTab(); navigate(opened, target); } web.destroy(); return true; }
-                    @Override public void onPageStarted(WebView web, String url, Bitmap icon) { web.stopLoading(); if (SafeHttp.webUrl(url)) { Tab opened = newTab(); navigate(opened, url); } web.destroy(); }
+                    private void open(String url) {
+                        if (tab.popup != popup) return;
+                        disposePopup(tab);
+                        if (!destroyed && tabs.contains(tab) && SafeHttp.webUrl(url)) {
+                            try { navigate(newTab(tab.isPrivate), url); }
+                            catch (RuntimeException failure) { toast(SafeHttp.error(failure)); }
+                        }
+                    }
+                    @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) { return blocked(); }
+                    @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) { open(request.getUrl().toString()); return true; }
+                    @Override public void onPageStarted(WebView web, String url, Bitmap icon) { open(url); }
                 });
+                main.postDelayed(() -> { if (tab.popup == popup) disposePopup(tab); }, 10000);
                 ((WebView.WebViewTransport) resultMsg.obj).setWebView(popup); resultMsg.sendToTarget(); return true;
             }
         });
         view.setDownloadListener((url, userAgent, disposition, mimeType, length) -> {
+            if (tab.isPrivate) { toast("无痕页不保存下载记录，请切换到普通标签页再下载"); return; }
             if (!SafeHttp.webUrl(url)) { toast("仅支持 HTTP／HTTPS 文件下载"); return; }
             requestNotifications(); operations.execute(() -> { try { downloads.add(url); toast("下载已添加；离开应用会暂停"); } catch (Exception e) { toast(SafeHttp.error(e)); } });
         });
         root.addView(view, new FrameLayout.LayoutParams(1,1));
     }
     private void injectUserScripts(Tab tab, WebView web, String url) {
-        if (destroyed || userScripts == null || tab.view != web || HOME.equals(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked
+        if (tab.isPrivate || destroyed || userScripts == null || tab.view != web || HOME.equals(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked
             || !url.equals(tab.url) || !url.equals(web.getUrl()) || UserScripts.safeTarget(url) == null) return;
         String program = userScripts.injection(url);
         if (!program.isEmpty()) web.evaluateJavascript(program,null);
     }
-    private Tab newTab() {
-        if (tabs.size() >= 40) throw new IllegalStateException("最多同时打开 40 个标签页");
-        Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; viewportVisible = false; positionPages(); saveSession(); changed(); return tab;
+    private static void disposePopup(Tab tab) {
+        WebView popup = tab.popup; tab.popup = null;
+        if (popup != null) { popup.stopLoading(); popup.destroy(); }
+    }
+    private void disposePage(Tab tab) {
+        disposePopup(tab);
+        WebView page = tab.view; tab.view = null;
+        if (page != null) { root.removeView(page); page.stopLoading(); page.destroy(); }
+    }
+    private boolean hasPrivateTabs() {
+        for (Tab tab : tabs) if (tab.isPrivate) return true;
+        return false;
+    }
+    private Tab newTab(boolean isPrivate) {
+        if (tabs.size() >= SessionState.TAB_LIMIT) throw new IllegalStateException("最多同时打开 40 个标签页");
+        Tab tab = new Tab(); tab.isPrivate = isPrivate;
+        if (isPrivate) {
+            if (webDebuggingEnabled || pendingDebugging != null) throw new IllegalStateException("请先关闭 WebView 调试再使用无痕浏览");
+            privateSession.begin();
+            // Confirm isolation before accepting this tab, never navigate a default WebView on failure.
+            try { attach(tab); }
+            catch (RuntimeException failure) { if (!hasPrivateTabs()) privateSession.end(); throw failure; }
+            tab.title = "无痕标签页";
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            ui.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        }
+        tabs.add(tab); activeId = tab.id; viewportVisible = false; positionPages(); saveSession(); changed(); return tab;
     }
     private void navigate(Tab tab, String input) {
         String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine"))); tab.url = url; tab.error = ""; tab.titleReady = false; tab.scriptBlocked = false;
-        if (HOME.equals(url)) { if (tab.view != null) { tab.view.stopLoading(); tab.view.loadUrl("about:blank"); } tab.loading = false; tab.loaded = false; tab.title = "新标签页"; viewportVisible = false; }
+        tab.topHost = HOME.equals(url) ? "" : AdBlock.domain(Uri.parse(url).getHost()); tab.blockedCount.set(0);
+        if (HOME.equals(url)) { if (tab.view != null) { tab.view.stopLoading(); tab.view.loadUrl("about:blank"); } tab.loading = false; tab.loaded = false; tab.title = tab.isPrivate ? "无痕标签页" : "新标签页"; viewportVisible = false; }
         else { tab.title = cleanTitle(null, url); tab.loaded = false; loadExisting(tab); }
         positionPages(); saveSession(); changed();
     }
     /** Restore/switch lazy pages without replacing their persisted title or rewriting the session mid-restore. */
     private void loadExisting(Tab tab) {
         if (HOME.equals(tab.url) || tab.loaded) return;
+        tab.topHost = AdBlock.domain(Uri.parse(tab.url).getHost());
         attach(tab); tab.loaded = true; tab.loading = true; tab.titleReady = false; tab.scriptBlocked = false; tab.error = ""; tab.view.loadUrl(tab.url);
     }
     private void switchTab(String id) { Tab tab = tabById(id); activeId = id; viewportVisible = false; loadExisting(tab); positionPages(); changed(); saveSession(); }
+    private void retirePrivateSession() {
+        if (!privateSession.end()) toast("部分无痕数据将在下次启动时重试清理");
+        // Do not allow task snapshots until the private title/address has left the UI.
+        main.postDelayed(() -> {
+            if (!destroyed && !hasPrivateTabs() && ui != null) ui.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                @Override public void onComplete(long requestId) {
+                    if (destroyed || hasPrivateTabs()) return;
+                    ui.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_AUTO);
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
+            });
+        }, 250);
+    }
     private void closeTab(String id) {
         Tab tab = tabById(id); int index = tabs.indexOf(tab); tabs.remove(tab);
-        if (tab.view != null) { root.removeView(tab.view); tab.view.stopLoading(); tab.view.destroy(); }
-        if (tabs.isEmpty()) newTab(); else if (id.equals(activeId)) switchTab(tabs.get(Math.max(0,index - 1)).id);
+        disposePage(tab);
+        if (tab.isPrivate && !hasPrivateTabs()) retirePrivateSession();
+        if (tabs.isEmpty()) newTab(false); else if (id.equals(activeId)) switchTab(tabs.get(Math.max(0,index - 1)).id);
         positionPages(); saveSession(); changed();
+    }
+    private void closePrivateTabs() {
+        if (!hasPrivateTabs()) return;
+        for (Tab tab : new ArrayList<>(tabs)) if (tab.isPrivate) { tabs.remove(tab); disposePage(tab); }
+        retirePrivateSession();
+        if (tabs.isEmpty()) newTab(false);
+        else {
+            Tab selected = tabs.get(0);
+            for (Tab t : tabs) if (t.id.equals(lastNormalId)) selected = t;
+            switchTab(selected.id);
+        }
     }
     private void viewport(JsonObject payload) {
         double ratio = number(payload, "dpr", getResources().getDisplayMetrics().density); if (!Double.isFinite(ratio) || ratio < 0.5 || ratio > 6) ratio = getResources().getDisplayMetrics().density;
@@ -276,8 +370,16 @@ public final class MainActivity extends Activity {
     void toast(String message) { send(Map.of("type","toast","message",message == null ? "操作未完成" : message)); }
     private Map<String,Object> snapshot() {
         Map<String,Object> result = new LinkedHashMap<>(); result.put("platform","android"); result.put("version",BuildConfig.VERSION_NAME);
+        result.put("privateAvailable", privateSession.available()); result.put("adBlock",adFilter.snapshot());
         List<Map<String,Object>> values = new ArrayList<>();
-        for (Tab tab : tabs) { Map<String,Object> value = new LinkedHashMap<>(); value.put("id",tab.id); value.put("title",tab.title); value.put("url",tab.url); value.put("loading",tab.loading); value.put("canGoBack",tab.view != null && tab.view.canGoBack()); value.put("canGoForward",tab.view != null && tab.view.canGoForward()); if (!tab.error.isEmpty()) value.put("error",tab.error); values.add(value); }
+        for (Tab tab : tabs) {
+            Map<String,Object> value = new LinkedHashMap<>();
+            value.put("isPrivate",tab.isPrivate); value.put("pausedHost",tab.pausedHost); value.put("blockedCount",tab.blockedCount.get());
+            value.put("id",tab.id); value.put("title",tab.title); value.put("url",tab.url); value.put("loading",tab.loading);
+            value.put("canGoBack",tab.view != null && tab.view.canGoBack()); value.put("canGoForward",tab.view != null && tab.view.canGoForward());
+            if (!tab.error.isEmpty()) value.put("error",tab.error);
+            values.add(value);
+        }
         result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
         List<Map<String,Object>> summaries = new ArrayList<>(); for (MicaProxy.Profile profile : profiles) summaries.add(profile.summary()); result.put("profiles",summaries); result.put("proxy",proxy == null ? Map.of("enabled",false,"status","未连接","coreAvailable",false) : proxy.snapshot()); result.put("settings",new LinkedHashMap<>(settings)); return result;
     }
@@ -292,6 +394,11 @@ public final class MainActivity extends Activity {
                     JsonObject message = SafeHttp.JSON.fromJson(raw, JsonObject.class); requestId = string(message,"requestId",""); String action = string(message,"action","");
                     if (!requestId.matches("r[0-9]{1,12}") || action.length() > 40) throw new IllegalArgumentException("请求格式无效");
                     JsonObject payload = message.has("payload") && message.get("payload").isJsonObject() ? message.getAsJsonObject("payload") : new JsonObject(); final String id = requestId;
+                    if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new IllegalStateException("标签页已切换，请重新操作");
+                    if (active().isPrivate && List.of("bookmark","download","setAdBlock").contains(action))
+                        throw new IllegalStateException("无痕页不写入收藏、下载或过滤规则，请切换到普通标签页");
+                    if (action.equals("settings") && hasPrivateTabs() && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
+                        throw new IllegalStateException("请先关闭所有无痕页再启用 WebView 调试");
                     if (action.equals("installUserScript")) {
                         confirmUserScriptInstall(string(payload,"source",""),id);
                     } else if (action.equals("settings") && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean()) {
@@ -309,7 +416,21 @@ public final class MainActivity extends Activity {
         switch (action) {
             case "snapshot": return snapshot();
             case "viewport": viewport(payload); return null;
-            case "newTab": return newTab().id;
+            case "newTab":
+                if (payload.has("isPrivate") && !hasBoolean(payload,"isPrivate")) throw new IllegalArgumentException("无痕标记无效");
+                return newTab(payload.has("isPrivate") ? payload.get("isPrivate").getAsBoolean() : active().isPrivate).id;
+            case "closePrivateTabs": closePrivateTabs(); return null;
+            case "setAdBlock": {
+                AdBlock next = adFilter.updated(payload);
+                preferences.edit().putString("adBlock",SafeHttp.JSON.toJson(next.snapshot())).apply();
+                adFilter = next; changed(); return next.snapshot();
+            }
+            case "pausePrivateSite": {
+                Tab tab = active();
+                if (!tab.isPrivate || tab.topHost.isEmpty() || !tab.topHost.equals(string(payload,"host","")) || !hasBoolean(payload,"paused"))
+                    throw new IllegalStateException("当前网站已变化，请重新操作");
+                tab.pausedHost = payload.get("paused").getAsBoolean() ? tab.topHost : ""; changed(); return null;
+            }
             case "switchTab": switchTab(string(payload,"id","")); return null;
             case "closeTab": closeTab(string(payload,"id","")); return null;
             case "navigate": navigate(active(),string(payload,"input","")); return null;
@@ -391,13 +512,14 @@ public final class MainActivity extends Activity {
         applyNativeTheme(); saveLocal(); saveSession(); changed();
     }
     private void setWebDebugging(boolean enabled) {
-        boolean allowed = enabled && foreground && Boolean.TRUE.equals(settings.get("developerMode"));
+        boolean allowed = enabled && !hasPrivateTabs() && foreground && Boolean.TRUE.equals(settings.get("developerMode"));
         settings.put("webDebugging",allowed); webDebuggingEnabled = allowed;
         WebView.setWebContentsDebuggingEnabled(allowed);
     }
     private void confirmWebDebugging(String requestId) {
         if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) throw new IllegalStateException("请在浏览器前台确认调试");
         if (!Boolean.TRUE.equals(settings.get("developerMode"))) throw new IllegalStateException("请先开启开发者模式");
+        if (hasPrivateTabs()) throw new IllegalStateException("请先关闭所有无痕页再启用 WebView 调试");
         if (webDebuggingEnabled) { reply(requestId,null,null); return; }
         if (pendingDebugging != null || pendingInstall != null) throw new IllegalStateException("请先处理当前原生确认框");
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("临时开启全部 WebView 调试？")
@@ -494,18 +616,20 @@ public final class MainActivity extends Activity {
             activeId = saved.activeId;
             if (tabs.isEmpty()) { Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; }
             else if (active() == null) activeId = tabs.get(0).id;
+            lastNormalId = activeId;
             // The full ordered session and active identity exist before a WebView can emit callbacks.
             loadExisting(active());
         } finally { restoringSession = false; }
     }
     private void saveLocal() { preferences.edit().putString("settings",SafeHttp.JSON.toJson(settings)).putString("bookmarks",SafeHttp.JSON.toJson(bookmarks)).putString("history",SafeHttp.JSON.toJson(history)).apply(); }
     private void saveSession() {
+        if (active() != null && !active().isPrivate) lastNormalId = activeId;
         if (restoringSession || !Boolean.TRUE.equals(settings.get("restoreSession"))) return;
         List<SessionState.Entry> saved = new ArrayList<>();
-        for (Tab tab : tabs) saved.add(new SessionState.Entry(tab.id,tab.url,tab.title));
-        preferences.edit().putString("session",SessionState.encode(saved,activeId)).apply();
+        for (Tab tab : tabs) if (!tab.isPrivate) saved.add(new SessionState.Entry(tab.id,tab.url,tab.title,tab.isPrivate));
+        preferences.edit().putString("session",SessionState.encode(saved,lastNormalId)).apply();
     }
-    private void recordHistory(Tab tab) { if (!SafeHttp.webUrl(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked || !tab.titleReady) return; history.removeIf(item -> tab.url.equals(item.get("url"))); history.add(0,Map.of("url",tab.url,"title",tab.title,"time",System.currentTimeMillis())); while (history.size() > 2000) history.remove(history.size() - 1); saveLocal(); }
+    private void recordHistory(Tab tab) { if (tab.isPrivate || !tabs.contains(tab) || !SafeHttp.webUrl(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked || !tab.titleReady) return; history.removeIf(item -> tab.url.equals(item.get("url"))); history.add(0,Map.of("url",tab.url,"title",tab.title,"time",System.currentTimeMillis())); while (history.size() > 2000) history.remove(history.size() - 1); saveLocal(); }
     private static String cleanTitle(String title, String url) { String value = title; if (value == null || value.isBlank()) { try { value = SafeHttp.url(url,false).host(); } catch (Exception e) { value = "新标签页"; } } value = value.replaceAll("[\\p{Cntrl}]", " "); return value.substring(0,Math.min(160,value.length())); }
     private static String string(JsonObject object,String key,String fallback) { try { if (object != null && object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isString()) return object.get(key).getAsString(); } catch (Exception ignored) {} return fallback; }
     private static double number(JsonObject object,String key,double fallback) { try { if (object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isNumber()) { double value = object.get(key).getAsDouble(); return Double.isFinite(value) ? value : fallback; } } catch (Exception ignored) {} return fallback; }
@@ -587,7 +711,8 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> { try { proxy.disconnect(); } catch (Exception ignored) {} }); operations.shutdown();
-        for (Tab tab : tabs) if (tab.view != null) { tab.view.stopLoading(); root.removeView(tab.view); tab.view.destroy(); } tabs.clear();
+        for (Tab tab : tabs) disposePage(tab);
+        tabs.clear(); privateSession.end();
         if (ui != null) { ui.removeJavascriptInterface("MicaAndroid"); ui.stopLoading(); root.removeView(ui); ui.destroy(); ui = null; } main.removeCallbacksAndMessages(null); super.onDestroy();
     }
 }

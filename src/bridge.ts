@@ -9,7 +9,8 @@ if (window.MicaAndroid) {
       const request = pending.get(msg.requestId);
       if (!request) return;
       clearTimeout(request.timer); pending.delete(msg.requestId);
-      if (msg.error) request.reject(new Error(msg.error)); else request.resolve(msg.result);
+      // Gson omits null map values. Reserve undefined for a failed UI invocation.
+      if (msg.error) request.reject(new Error(msg.error)); else request.resolve(msg.result ?? null);
     } else for (const listener of listeners) listener(msg as NativeEvent);
   };
   window.mica = {
@@ -25,7 +26,9 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.2.1', tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  platform: 'preview', version: '0.3.0', tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  privateAvailable: false,
+  adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   bookmarks: [], history: [], downloads: [], profiles: [], scripts: [],
   proxy: { enabled: false, status: '未连接', coreAvailable: false },
   settings: { theme: 'system', connections: 8, searchEngine: 'bing', restoreSession: true, developerMode: false, webDebugging: false },
@@ -62,6 +65,7 @@ const preview: NativeBridge = {
   async invoke(action, payload = {}) {
     if (action === 'snapshot') return structuredClone(previewState);
     if (action === 'viewport') return null;
+    if (action === 'newTab' && payload.isPrivate) throw new Error('界面预览不支持无痕隔离，请使用 Mica 原生应用。');
     if (action === 'previewUserScript') return previewUserScript(payload.source);
     if (['installUserScript', 'setUserScriptEnabled', 'removeUserScript'].includes(action))
       throw new Error('界面预览不会安装或运行脚本。请在 Mica Windows／Android 原生应用中确认权限并使用。');

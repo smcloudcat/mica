@@ -56,6 +56,18 @@ jobs:
           $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru -RedirectStandardOutput release/windows-smoke.log -RedirectStandardError release/windows-smoke-error.log
           if ($process.ExitCode -ne 0) { throw "Packaged application failed: $($process.ExitCode)" }
           if (-not (Select-String -Path release/windows-smoke.log -Pattern 'MICA_SMOKE_OK')) { throw 'Packaged smoke verification missing' }
+      - name: Verify packaged ad filtering and private session isolation offline
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          MICA_WINDOWS_DIRECTORY: ${{ steps.windows.outputs.directory }}
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue
+          $exe = Join-Path $env:MICA_WINDOWS_DIRECTORY 'win-unpacked/Mica.exe'
+          $process = Start-Process -FilePath $exe -ArgumentList '--privacy-test' -Wait -PassThru -RedirectStandardOutput release/windows-privacy.log -RedirectStandardError release/windows-privacy-error.log
+          if ($process.ExitCode -ne 0) { throw "Privacy test failed: $($process.ExitCode)" }
+          if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_PRIVACY_OK')) { throw 'Privacy verification marker missing' }
       - name: Verify developer mode, themes and user scripts offline
         timeout-minutes: 3
         shell: pwsh
@@ -89,6 +101,7 @@ jobs:
           path: |
             release/windows-smoke*.log
             release/windows-features*.log
+            release/windows-privacy*.log
           if-no-files-found: ignore
 
   android:
@@ -119,7 +132,7 @@ jobs:
         run: npm run build && npm run cores -- --platform android && npm run android:sync
       - name: Build and test installable development APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug --no-daemon
+        run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug compileDebugAndroidTestJavaWithJavac --no-daemon
       - name: Stage APK and checksum
         env:
           MICA_ANDROID_ARTIFACT: ${{ steps.versions.outputs.android_artifact }}

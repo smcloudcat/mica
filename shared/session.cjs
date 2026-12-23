@@ -54,6 +54,8 @@ function parseSession(value, { maxTabs = MAX_SESSION_TABS } = {}) {
   for (let index = 0; index < records.length && result.tabs.length < limit; index++) {
     const record = ownValue(records, index);
     if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+    // Never turn a private runtime tab into a normal one on disk or during migration.
+    if (ownValue(record, "isPrivate") === true) continue;
     const url = tabUrl(ownValue(record, "url"), !legacy);
     const title = ownValue(record, "title");
     if (!url || typeof title !== "string") continue;
