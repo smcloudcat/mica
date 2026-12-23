@@ -5,6 +5,7 @@ import { bridge } from './bridge';
 import { webAddress } from './library';
 import type { Snapshot, Tab } from './types';
 import './page-tools.css';
+import { article, Reader, ReadingTools, SiteControls, type Article } from './Reading';
 
 type Invoke = (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
 export function pageBinding(state: Snapshot, tab: Tab) {
@@ -89,9 +90,12 @@ export function FindBar({ page, inputRef, close }: {
   </div>;
 }
 
-export function PageTools({ state, tab, invoke, openFind, back }: {
-  state: Snapshot; tab: Tab; invoke: Invoke; openFind: () => void; back: () => void;
+export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
+  state: Snapshot; tab: Tab; invoke: Invoke; openFind: () => void; back: () => void; clearIcon: (origin:string)=>void;
 }) {
+  const [reading,setReading] = useState<Article | null>(null);
+  const [readMessage,setReadMessage] = useState('');
+  const [siteMessage, setSiteMessage] = useState('');
   const [showQR, setShowQR] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -107,21 +111,34 @@ export function PageTools({ state, tab, invoke, openFind, back }: {
   const android = state.platform === 'android';
   const host = webAddress(tab.url)?.hostname;
   if (!host || tab.error || tab.loading) return <p className="panel-description">{tab.loading ? '网页加载中，完成后即可使用页面工具。' : '打开网页后即可使用页面工具。'}</p>;
+  if (reading && !tab.isPrivate) return <Reader data={reading} host={host} back={back}/>;
   const qrAllowed = !tab.isPrivate && new TextEncoder().encode(tab.url).length <= 1200;
   async function change(action: string, payload = {}) {
     if (busy) return;
     setBusy(true);
+    if (action === 'clearSiteData') setSiteMessage('');
+    if (action === 'readArticle') setReadMessage('正在从本页提取正文…');
     try {
       const value = await invoke(action, { ...page, ...payload });
-      if (!mounted.current || value === undefined) return;
+      if (!mounted.current) return;
+      if (action === 'readArticle') {
+        if (article(value)) setReading(value);
+        else setReadMessage(value === undefined ? '读取失败，请稍后再试。' : '未找到足够的正文，请在文章页试试。');
+      }
+      if (value === undefined) return;
       if (action === 'copyLink') setCopied(true);
-      if (action === 'setDesktopMode') back();
+      if (action === 'clearSiteData' && value === true) {
+        clearIcon(new URL(tab.url).origin);
+        setSiteMessage('已清理。仍在打开的网页可能重新写入数据。');
+      }
+      if (action === 'setDesktopMode' || action === 'immersive' || action === 'translatePage') back();
     } finally { if (mounted.current) setBusy(false); }
   }
   return <section className="page-tools" data-testid="page-tools">
     <div className="tool-card">
       <span className="tool-site" dir="ltr">{host}</span>
       <button className="tool-action" data-testid="open-find" onClick={openFind}><Search size={18} />在页内查找{!android && <kbd>Ctrl F</kbd>}</button>
+      {!tab.isPrivate && <ReadingTools state={state} tab={tab} busy={busy} change={change} message={readMessage} />}
       <div className="tool-zoom">
         <span>{android ? '文字缩放' : '网页缩放'}</span>
         <div>
@@ -157,5 +174,6 @@ export function PageTools({ state, tab, invoke, openFind, back }: {
         </figure>}
       </>}
     </div>
+    {!tab.isPrivate && <SiteControls state={state} tab={tab} busy={busy} change={change} message={siteMessage}/>}
   </section>;
 }

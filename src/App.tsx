@@ -64,13 +64,16 @@ import AddressBar from "./AddressBar";
 import LibraryPanel from "./LibraryPanel";
 import { TabSidebar, TabOverview } from "./TabWorkspace";
 import { FindBar, PageTools, pageBinding, pageKey } from "./PageTools";
+import { StartPage } from './StartPage';
+import { useSiteIcons } from './icons';
+import { SidebarToggle, SidebarWidth, useSidebar, usePageBars, MobileSettings } from './Appearance';
 import type { Snapshot } from "./types";
 
 type Panel =
   "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.5.0",
+  version: "0.6.0",
   bookmarkRevision: 0,
   historyRevision: 0,
   privateAvailable: false,
@@ -101,36 +104,6 @@ function normalizeSnapshot(snapshot: Snapshot): Snapshot {
     settings: { ...initial.settings, ...snapshot.settings },
   };
 }
-const quickLinks = [
-  {
-    name: "GitHub",
-    url: "https://github.com",
-    letter: "G",
-    color: "#282c35",
-    sub: "灵感与代码",
-  },
-  {
-    name: "哔哩哔哩",
-    url: "https://www.bilibili.com",
-    letter: "哔",
-    color: "#eb86a5",
-    sub: "发现好内容",
-  },
-  {
-    name: "知乎",
-    url: "https://www.zhihu.com",
-    letter: "知",
-    color: "#6c9be8",
-    sub: "每一个好问题",
-  },
-  {
-    name: "少数派",
-    url: "https://sspai.com",
-    letter: "π",
-    color: "#cb7774",
-    sub: "让效率有温度",
-  },
-];
 const bytes = (n: number) =>
   n < 1024
     ? `${n} B`
@@ -296,7 +269,9 @@ export default function App() {
   const [matchesOpen, setMatchesOpen] = useState(false);
   const [findPage, setFindPage] = useState("");
   const findRef = useRef<HTMLInputElement>(null);
-  const overlay = drawer ? 'drawer' : matchesOpen ? 'address' : panel ? 'panel' : '';
+  const sidebar = useSidebar();
+  const [startEditing, setStartEditing] = useState(false);
+  const overlay = sidebar.resizing ? 'resize' : drawer ? 'drawer' : matchesOpen ? 'address' : panel ? 'panel' : startEditing ? 'start' : '';
   const overlayRef = useRef(overlay);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
@@ -326,6 +301,8 @@ export default function App() {
   const privateMode = active?.isPrivate === true;
   const documentKey = active && !home && !active.error ? pageKey(state, active) : "";
   const finding = !!findPage && findPage === documentKey;
+  const {icons, clearIcon} = useSiteIcons(state);
+  const barClass = usePageBars(state, active, documentKey, overlay, finding);
   const notify = useCallback((message: string, tabId: string | null = currentTabId.current) => {
     if (tabId === null || tabId === currentTabId.current) setToast({ message, tabId });
   }, []);
@@ -486,7 +463,7 @@ export default function App() {
   }, [state.platform, state.privateExitPending, state.activeId, state.viewportRevision, hasPrivateTabs, active?.id]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (event.isComposing || event.defaultPrevented) return;
+      if (event.isComposing || event.defaultPrevented || overlayRef.current === 'start') return;
       if (event.key === 'Escape' && overlayRef.current && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) {
         event.preventDefault();
         if (overlayRef.current === 'drawer') setDrawer(false);
@@ -601,7 +578,7 @@ export default function App() {
           : "晚上好，让思绪自由漫游。";
 
   return (
-    <div className={`app platform-${state.platform}${privateMode ? " private-mode" : ""}`}>
+    <div className={`app platform-${state.platform}${privateMode ? " private-mode" : ""}${sidebar.collapsed?' sidebar-off':''}${sidebar.resizing?' resizing':''}${barClass}`} style={sidebar.style}>
       {drawer && (
         <button
           className="drawer-scrim"
@@ -629,7 +606,7 @@ export default function App() {
           </span>
           <ChevronRight size={14} />
         </button>
-        <TabSidebar state={state} panelOpen={!!panel} invoke={invoke} onShowTab={showTab}
+        <TabSidebar state={state} icons={icons} panelOpen={!!panel} invoke={invoke} onShowTab={showTab}
           onPrivate={requestPrivate} onOverview={() => openPanel("tabs")} />
         <div className="sidebar-divider" />
         <div className="section-label">YOUR COLLECTIONS</div>
@@ -715,9 +692,10 @@ export default function App() {
           为好奇心，留一扇窗。<span>v{state.version}</span>
         </div>
       </aside>
-
+      {state.platform !== 'android' && <SidebarWidth sidebar={sidebar} />}
       <main className="main-shell">
         <header className="toolbar">
+          {state.platform !== 'android' && <SidebarToggle sidebar={sidebar} />}
           <IconButton
             label="标签页与菜单"
             className="mobile-menu"
@@ -855,176 +833,10 @@ export default function App() {
               </section>
             </div>
           )}
-          {home && !panel && !privateMode && (
-            <div className="home-page">
-              <div className="home-topline">
-                <span>
-                  <i /> YOUR QUIET CORNER OF THE INTERNET
-                </span>
-                <span>
-                  {new Date().toLocaleDateString("zh-CN", {
-                    month: "long",
-                    day: "numeric",
-                    weekday: "long",
-                  })}
-                </span>
-              </div>
-              <section className="hero">
-                <Landscape />
-                <div className="hero-content">
-                  <div className="greeting">
-                    <span className="tiny-spark">✦</span> {greeting}
-                  </div>
-                  <h1>
-                    世界很大。
-                    <br />从<span>好奇</span>开始。
-                  </h1>
-                  <p>
-                    少一点打扰，多一点发现。
-                    <br className="mobile-break" /> 欢迎来到你的 Mica。
-                  </p>
-                  <form
-                    className="hero-search"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      navigate(search);
-                    }}
-                  >
-                    <Search size={21} />
-                    <input
-                      aria-label="搜索世界"
-                      placeholder="你今天想探索什么？"
-                      value={search}
-                      onChange={(event) => setSearch(event.target.value)}
-                    />
-                    <button type="submit" aria-label="开始搜索">
-                      <ArrowRight size={19} />
-                    </button>
-                  </form>
-                  <div className="search-caption">
-                    <LockKeyhole size={11} />
-                    <span>浏览记录只保存在本机</span>
-                    <span className="caption-dot">·</span>
-                    <span>
-                      {state.settings.searchEngine === "bing"
-                        ? "Bing"
-                        : "DuckDuckGo"}{" "}
-                      搜索
-                    </span>
-                  </div>
-                </div>
-                <div className="landscape-caption">
-                  <span>PAUSE. BREATHE. EXPLORE.</span>
-                  <span>山野之间，灵感自来</span>
-                </div>
-              </section>
-              <section className="favorites-section">
-                <div className="section-heading">
-                  <h2>
-                    常去的地方 <span>FAVORITES</span>
-                  </h2>
-                  <button onClick={() => openPanel("bookmarks")}>
-                    全部收藏 <ArrowUpRight size={14} />
-                  </button>
-                </div>
-                <div className="quick-links">
-                  {quickLinks.map((link) => (
-                    <button
-                      className="quick-link"
-                      key={link.name}
-                      onClick={() => navigate(link.url)}
-                    >
-                      <span
-                        className="site-mark"
-                        style={{
-                          backgroundColor: `${link.color}13`,
-                          color: link.color,
-                        }}
-                      >
-                        {link.letter}
-                      </span>
-                      <span>
-                        <strong>{link.name}</strong>
-                        <small>{link.sub}</small>
-                      </span>
-                      <ArrowUpRight size={15} />
-                    </button>
-                  ))}
-                </div>
-              </section>
-              <section className="home-cards">
-                <button
-                  className="feature-card proxy-feature"
-                  onClick={() => openPanel("proxy")}
-                >
-                  <div className="feature-top">
-                    <span className="feature-icon">
-                      <ShieldCheck size={21} />
-                    </span>
-                    <span
-                      className={`pill ${state.proxy.enabled ? "success" : ""}`}
-                    >
-                      <i />
-                      {state.proxy.enabled ? "已连接" : "随心连接"}
-                    </span>
-                  </div>
-                  <h3>连接世界，不必繁琐。</h3>
-                  <p>
-                    内置 Clash 订阅管理，
-                    <br />
-                    只为浏览器建立专属连接。
-                  </p>
-                  <span className="feature-link">
-                    {state.proxy.enabled ? "管理我的连接" : "添加第一个订阅"}{" "}
-                    <ArrowRight size={15} />
-                  </span>
-                  <div className="orbit o1" />
-                  <div className="orbit o2" />
-                  <div className="orbit o3" />
-                </button>
-                <button
-                  className="feature-card download-feature"
-                  onClick={() => openPanel("downloads")}
-                >
-                  <div className="feature-top">
-                    <span className="feature-icon">
-                      <Zap size={21} />
-                    </span>
-                    <span className="tag-label">BUILT FOR SPEED</span>
-                  </div>
-                  <h3>好东西，不用久等。</h3>
-                  <p>
-                    最多 16 连接并行下载，
-                    <br />
-                    暂停、续传，每一步都从容。
-                  </p>
-                  <span className="feature-link">
-                    打开下载中心 <ArrowRight size={15} />
-                  </span>
-                  <div className="speed-lines">
-                    <i />
-                    <i />
-                    <i />
-                    <i />
-                  </div>
-                </button>
-              </section>
-              <footer className="home-footer">
-                <span>
-                  <MicaMark small /> 让浏览，轻一点。
-                </span>
-                <span>
-                  MADE FOR YOUR CURIOSITY <i />
-                </span>
-              </footer>
-              {isPreview && (
-                <div className="preview-note">
-                  <CircleHelp size={14} />
-                  界面预览模式 · 真实浏览、代理与下载请运行 Windows／Android
-                  应用
-                </div>
-              )}
-            </div>
+          {home && !panel && !privateMode && active && (
+            <StartPage key={active.id} state={state} search={search} setSearch={setSearch} navigate={navigate}
+              openPanel={openPanel} invoke={invoke} greeting={greeting} landscape={<Landscape />}
+              icons={icons} onEditing={setStartEditing} />
           )}
           {!home && !panel && active?.error && (
             <div className="page-error">
@@ -1060,9 +872,9 @@ export default function App() {
                   <X size={20} />
                 </IconButton>
               </div>
-              {panel === "tabs" && <TabOverview state={state} invoke={invoke} onShowTab={showTab} onPrivate={requestPrivate} />}
+              {panel === "tabs" && <TabOverview state={state} icons={icons} invoke={invoke} onShowTab={showTab} onPrivate={requestPrivate} />}
               {panel === "tools" && active && <PageTools key={documentKey} state={state} tab={active} invoke={invoke}
-                openFind={openFind} back={showTab} />}
+                openFind={openFind} back={showTab} clearIcon={clearIcon} />}
               {panel === "privacy" && (
                 <PrivacyPanel key={state.activeId} state={state} host={site} openPrivate={openPrivate} invoke={invoke} back={() => setPanel(null)} />
               )}
@@ -1538,6 +1350,7 @@ export default function App() {
                         ))}
                       </select>
                     </div>
+                    <MobileSettings state={state} invoke={invoke} />
                     <div className="setting-row">
                       <div>
                         <strong>恢复上次的标签页</strong>

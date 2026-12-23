@@ -3,8 +3,16 @@ package cn.czzu.mica;
 import cn.czzu.mica.MainActivity.Tab;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import java.io.IOException;
+import java.io.StringReader;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -25,6 +33,88 @@ final class PageTools {
     static String shareableLink(Tab tab) {
         if (tab.isPrivate) throw new IllegalStateException("请在普通网页复制或分享链接");
         return tab.url;
+    }
+    static boolean wallpaperHome(Tab tab, String id, long document) {
+        return tab != null && !tab.isPrivate && SessionState.HOME.equals(tab.url)
+            && tab.id.equals(id) && tab.documentRevision == document;
+    }
+    private static okhttp3.HttpUrl regularUrl(Tab tab) {
+        if (tab == null || tab.isPrivate || !SessionState.webUrl(tab.url))
+            throw new IllegalStateException("请在普通网页中操作");
+        return SafeHttp.url(tab.url,false);
+    }
+    // WebStorage's unit of deletion is a registrable domain, NOT the origin in the address bar.
+    static String clearDomain(Tab tab) {
+        okhttp3.HttpUrl url = regularUrl(tab);
+        String domain;
+        try { domain = url.topPrivateDomain(); }
+        catch (IllegalStateException unavailable) { throw new IllegalStateException("无法读取域名后缀表，未清除网站数据"); }
+        return verifiedDomain(url.host(),domain);
+    }
+    static String verifiedDomain(String host, String domain) {
+        if (domain == null || !domain.contains(".") || host.endsWith(".") || !(host.equals(domain) || host.endsWith("." + domain))
+                || "appassets.androidplatform.net".equals(domain) || "appassets.androidplatform.net".endsWith("." + domain))
+            throw new IllegalStateException("无法安全确定本站数据清理范围");
+        return domain;
+    }
+
+    private static final Set<String> LOCAL_SUFFIXES = Set.of("localhost","local","internal","lan","home","test","example",
+        "invalid","localdomain","onion","arpa","corp","private","intranet","alt");
+    static String translation(Tab tab, String target, String source) {
+        okhttp3.HttpUrl url = regularUrl(tab);
+        String host = url.host(), suffix = host.substring(host.lastIndexOf('.') + 1);
+        if (!url.isHttps() || !host.contains(".") || host.contains(":") || suffix.isEmpty() || LOCAL_SUFFIXES.contains(suffix)
+                || suffix.matches("[0-9]+|0x[0-9a-f]*")) throw new IllegalArgumentException("只能翻译公开的 HTTPS 网页");
+        if (!List.of("zh-CN","zh-TW","en","ja").contains(target)) throw new IllegalArgumentException("不支持该翻译语言");
+        // Compare the exact address the user previewed, not a decoded or re-encoded equivalent.
+        if (source.length() > 1600 || !tab.url.split("[?#]",2)[0].equals(source))
+            throw new IllegalArgumentException("翻译地址已变化或过长，请重新确认");
+        return SafeHttp.url("https://translate.google.com/translate",true).newBuilder()
+            .addQueryParameter("sl","auto").addQueryParameter("tl",target).addQueryParameter("u",source).build().toString();
+    }
+
+    // The expression executes in an untrusted page. Read only the allow-listed fields, enforcing
+    // types and size during parsing instead of materialising arbitrary JSON trees or forwarding JS.
+    static Map<String,Object> article(String raw) {
+        if (raw == null || raw.length() > 620000 || raw.equals("null")) return null;
+        try (JsonReader input = new JsonReader(new StringReader(raw))) {
+            input.setStrictness(Strictness.STRICT);
+            String title = null;
+            Boolean truncated = null;
+            List<String> paragraphs = null;
+            input.beginObject();
+            while (input.hasNext()) {
+                switch (input.nextName()) {
+                    case "title":
+                        if (title != null || input.peek() != JsonToken.STRING) return null;
+                        title = input.nextString();
+                        if (title.length() > 240) return null;
+                        break;
+                    case "truncated":
+                        if (truncated != null || input.peek() != JsonToken.BOOLEAN) return null;
+                        truncated = input.nextBoolean();
+                        break;
+                    case "paragraphs":
+                        if (paragraphs != null) return null;
+                        paragraphs = new ArrayList<>();
+                        int length = 0;
+                        input.beginArray();
+                        while (input.hasNext()) {
+                            if (paragraphs.size() >= 800 || input.peek() != JsonToken.STRING) return null;
+                            String value = input.nextString();
+                            length += value.length();
+                            if (value.isBlank() || length > 100000) return null;
+                            paragraphs.add(value);
+                        }
+                        input.endArray();
+                        break;
+                    default: return null;
+                }
+            }
+            input.endObject();
+            if (input.peek() != JsonToken.END_DOCUMENT || title == null || truncated == null || paragraphs == null || paragraphs.isEmpty()) return null;
+            return Map.of("title",title,"paragraphs",paragraphs,"truncated",truncated);
+        } catch (IOException | RuntimeException malformed) { return null; }
     }
     static String desktopAgent(String mobile) {
         Matcher version = CHROME.matcher(mobile);

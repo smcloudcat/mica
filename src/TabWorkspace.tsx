@@ -9,6 +9,7 @@ import './tab-workspace.css';
 
 type Props = {
   state: Snapshot;
+  icons: Record<string, string>;
   invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
   onShowTab: () => void;
   onPrivate: () => void;
@@ -17,7 +18,7 @@ type SidebarProps = Props & { panelOpen: boolean; onOverview: () => void };
 const MAX_TABS = 40;
 
 // Both surfaces use the same redacted labels, including tooltips and accessible names.
-function visibleTabs(tabs: Tab[], privateMode: boolean) {
+function visibleTabs(tabs: Tab[], privateMode: boolean, icons: Record<string,string>) {
   let privateCount = 0;
   return tabs.map((tab, index) => {
     const isPrivate = !!tab.isPrivate;
@@ -27,16 +28,18 @@ function visibleTabs(tabs: Tab[], privateMode: boolean) {
     const title = hidden ? `无痕标签页 ${privateCount}` : label(tab.title || '', 160) ||
       (home ? '新标签页' : tab.loading ? '正在加载…' : '未命名页面');
     const site = hidden ? '切换后查看网站' : home ? 'Mica 起始页' : webAddress(tab.url)?.hostname || '网页';
-    return { id: tab.id, index, isPrivate, pinned: !!tab.pinned, home, loading: !hidden && tab.loading, title, site };
+    const url = isPrivate || home ? null : webAddress(tab.url);
+    const icon = url ? icons[url.origin] : undefined;
+    return { id: tab.id, index, isPrivate, pinned: !!tab.pinned, home, loading: !hidden && tab.loading, title, site, icon };
   });
 }
 type Item = ReturnType<typeof visibleTabs>[number];
 const canMove = (tab: Item, target?: Item) => !!target && tab.id !== target.id && tab.pinned === target.pinned;
 
-function useWorkspace({ state, invoke, onShowTab, onPrivate }: Props) {
+function useWorkspace({ state, invoke, onShowTab, onPrivate, icons }: Props) {
   const active = state.tabs.find(t => t.id === state.activeId);
   const privateMode = !!active?.isPrivate;
-  const tabs = useMemo(() => visibleTabs(state.tabs, privateMode), [state.tabs, privateMode]);
+  const tabs = useMemo(() => visibleTabs(state.tabs, privateMode, icons), [state.tabs, privateMode, icons]);
   const full = tabs.length >= MAX_TABS;
   const canReopen = !!active && !privateMode && !!state.canReopen && !full;
   const focusAfterSort = useRef<HTMLButtonElement | null>(null);
@@ -86,6 +89,7 @@ function TabIcon({ tab }: { tab: Item }) {
   if (tab.isPrivate) return <VenetianMask size={18} aria-label="无痕" />;
   if (tab.loading) return <LoaderCircle size={16} className="spin" />;
   if (tab.home) return <span className="mica-mark small" aria-hidden="true"><i /><i /><i /></span>;
+  if (tab.icon) return <img alt="" src={tab.icon} draggable={false} width="18" height="18" />;
   return <Globe2 size={17} />;
 }
 function PinButton({ ui, tab, sidebar }: Controls & { tab: Item }) {

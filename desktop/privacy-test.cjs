@@ -50,7 +50,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
   const layout = async (panel, width) => {
     await wait(`document.querySelector('[data-testid="${panel}"]') && Math.abs(innerWidth-${width})<=1`);
     const overflow = await evaluate(`new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt,.tab-overview,.tab-card,.tw-card-tools,.page-find,.page-tools,.tool-card,.tool-qr,.tw-header');
+      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt,.tab-overview,.tab-card,.tw-card-tools,.page-find,.page-tools,.tool-card,.tool-qr,.tw-header,.reader,.reader-actions,.site-controls,[data-testid="start-page"],[data-testid="start-editor"],.quick-links,.quick-link');
       resolve([...boxes].filter(el=>el.scrollWidth>el.clientWidth+1 || el.getBoundingClientRect().right>innerWidth+1).map(el=>el.className));
     })))`);
     assert.deepEqual(overflow, [], `${panel} overflows ${width}px: ${overflow.join(',')}`);
@@ -67,8 +67,12 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       res.setHeader('Content-Type','text/javascript');
       return res.end('window.unitLoaded = true;');
     }
-    res.setHeader('Content-Type','text/html');
-    res.end(`<!doctype html><title>Local fixture</title><script src="http://cdn.${ad}:${server.address().port}/unit.js"></script><body>Local only<p>Orbit one. Orbit two. Orbit three.</p></body>`);
+    if (req.url === '/favicon.ico') {
+      res.setHeader('Content-Type','image/png');
+      return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    }
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<!doctype html><title>Local fixture</title><link rel="icon" href="/favicon.ico"><script src="http://cdn.${ad}:${server.address().port}/unit.js"></script><body>Local only<article><h1>离线阅读样文</h1><p>Orbit one. Orbit two. Orbit three.</p><p>Silent reading in Mica. This passage spans more than sixty characters for the local reader.</p><p>&lt;button&gt;Not markup&lt;/button&gt;</p><aside>sidebar-text</aside><p hidden>hidden-text</p><form>excluded-input</form><p contenteditable>draft-text</p></article></body>`);
   });
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
@@ -86,6 +90,48 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       assert.equal(tab.blockedCount,blocked ? 1 : 0,'counter resets on main navigation');
       return wc;
     };
+    window.setMinimumSize(340,500);
+    const picture = dataPath('start-test.png');
+    fs.writeFileSync(picture, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+    const nativeOpen = dialog.showOpenDialog;
+    try {
+      dialog.showOpenDialog = async () => ({canceled:false,filePaths:[picture]});
+      await click('[data-testid="start-customize"]');
+      await click('[data-testid="start-layout-compact"]');
+      await click('[data-testid="start-wallpaper-dusk"]');
+      await click('[data-testid="start-add"]');
+      await typeDraft('[data-testid="start-name"]','本机站点');
+      await typeDraft('[data-testid="start-url"]',origin+'/article');
+      await click('[data-testid="start-apply"]');
+      await click('[data-testid="start-up-4"]');
+      for (const width of [395,627,820,940,1430]) {
+        window.setContentSize(width,900);
+        await layout('start-editor',width);
+      }
+      await click('[data-testid="start-save"]');
+      await wait(`document.querySelector('[data-testid="start-page"][data-layout="compact"][data-wallpaper="dusk"]') && document.querySelector('[data-testid="start-link-3"]')?.textContent.includes('本机站点')`);
+      await click('[data-testid="start-customize"]');
+      await click('[data-testid="start-remove-3"]');
+      await click('[data-testid="start-cancel"]');
+      await wait(`!document.querySelector('[data-testid="start-editor"]') && document.querySelector('[data-testid="start-link-3"]')?.textContent.includes('本机站点')`);
+      await click('[data-testid="start-customize"]');
+      await click('[data-testid="start-pick-wallpaper"]');
+      await wait(`document.querySelector('[data-testid="start-editor"] img[src^="data:image/jpeg"]')`);
+      await click('[data-testid="start-save"]');
+      await wait(`document.querySelector('[data-testid="start-page"][data-wallpaper="custom"]')`);
+      const savedHome = await evaluate(`localStorage.getItem('mica.start.'+'v1')`);
+      assert.match(savedHome,/data:image\/jpeg;base64,/);
+      assert.doesNotMatch(savedHome,/start-test\.png/);
+      for (const width of [395,627,820,940,1430]) {
+        window.setContentSize(width,900);
+        await layout('start-page',width);
+      }
+      await click('[data-testid="start-customize"]');
+      await click('[data-testid="start-reset"]');
+      await click('[data-testid="start-reset-confirm"]');
+      await click('[data-testid="start-save"]');
+      await wait(`document.querySelector('[data-testid="start-page"][data-layout="standard"][data-wallpaper="mountain"]')`);
+    } finally { dialog.showOpenDialog = nativeOpen; }
     const policy = { enabled:true, custom:[ad], allow:[] };
     await dispatch('setAdBlock',policy);
     await assert.rejects(dispatch('setAdBlock',{...policy,custom:['*.localhost']}));
@@ -116,6 +162,34 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     const shortcut = async (key,shiftKey=false) => evaluate(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},ctrlKey:true,shiftKey:${shiftKey},cancelable:true}))`);
     await waitForPage(normal);
     await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
+    await wait(`document.querySelector('.tab-row.active .tab-icon img')?.src.startsWith('data:image/png;base64,')`);
+    await click('[data-testid="sidebar-toggle"]');
+    await wait(`document.querySelector('.app').classList.contains('sidebar-off') && document.querySelector('.sidebar').offsetWidth===0`);
+    await click('[data-testid="sidebar-toggle"]');
+    await evaluate(`document.querySelector('[data-testid="sidebar-width"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))`);
+    await wait(`document.querySelector('.sidebar').offsetWidth===252`);
+    await evaluate(`document.querySelector('[data-testid="sidebar-width"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
+    await wait(`document.querySelector('.sidebar').offsetWidth===244`);
+    await click('[data-testid="open-page-tools"]');
+    await wait(`document.querySelector('[data-testid="open-translate"]')?.disabled`);
+    await click('[data-testid="open-reader"]');
+    await wait(`document.querySelector('.reader h1')?.textContent==='离线阅读样文'`);
+    const text = await evaluate(`document.querySelector('.reader article').innerText`);
+    assert.match(text,/Silent reading/);
+    assert.match(text,/<button>Not markup<\/button>/);
+    assert.doesNotMatch(text,/sidebar-text|hidden-text|draft-text|excluded-input/);
+    assert.equal(await evaluate(`document.querySelectorAll('.reader article p button').length`),0);
+    await click('[data-testid="reader-plus"]');
+    await wait(`document.querySelector('[data-testid="reader-size"]')?.textContent==='20px'`);
+    for (const width of [395,627,820,940,1430]) {
+      window.setContentSize(width,900);
+      await layout('reader',width);
+      assert.equal(window.contentView.children.length,0);
+    }
+    await click('[data-testid="reader-exit"]');
+    await waitForPage(normal);
+    assert.equal(normal.getURL(),origin+'/back');
+    assert.doesNotMatch(await evaluate('JSON.stringify(localStorage)'),/Silent reading|离线阅读样文/);
     assert.ok(snapshot().history.some(row => row.title === 'Local fixture' && row.url === origin+'/back'));
     await click('[aria-label="收藏此页面"]');
     await wait(`document.querySelector('[aria-label="已收藏"]')`);
@@ -349,7 +423,9 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await waitForPage(first);
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('.tool-private')`);
-    assert.equal(await evaluate(`!!document.querySelector('.tool-link,.tool-share,.tool-qr')`),false);
+    assert.equal(await evaluate(`!!document.querySelector('.tool-link,.tool-share,.tool-qr,.site-controls,[data-testid="open-reader"],[data-testid="open-translate"]')`),false);
+    const privateBinding = {tabId:firstId, expectedUrl:first.getURL(),documentRevision:activeTab().documentRevision,viewportRevision:snapshot().viewportRevision};
+    for (const action of ['readArticle','clearSiteData','setSiteMedia','translatePage']) await assert.rejects(dispatch(action,privateBinding),/无痕/);
     assert.equal(await evaluate(`document.querySelector('[data-testid="zoom-reset"]').textContent`),'100%');
     await click('[data-testid="zoom-out"]');
     await wait(`document.querySelector('[data-testid="zoom-reset"]').textContent==='90%'`);
@@ -409,6 +485,66 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await dispatch('closeTab',{id:activeTab().id});
     assert.equal(await normal.executeJavaScript(`document.cookie+':'+localStorage.test`),'fixture=normal:normal');
     assert.equal(JSON.stringify(snapshot().history),prior);
+    // Use only throwaway loopback origins and substitute confirmation dialogs.
+    const otherId = await dispatch('newTab');
+    await dispatch('navigate',{input:`http://other.localhost:${server.address().port}/other`});
+    const other = activeTab().view.webContents;
+    await other.executeJavaScript(`localStorage.setItem('test','different origin')`);
+    await dispatch('switchTab',{id:regular});
+    await waitForPage(normal);
+    await click('[data-testid="open-page-tools"]');
+    await wait(`document.querySelector('[data-testid="site-controls"]')`);
+    const originalConfirm = dialog.showMessageBox;
+    const binding = { tabId:regular, expectedUrl:normal.getURL(), documentRevision:activeTab().documentRevision,viewportRevision:snapshot().viewportRevision };
+    try {
+      dialog.showMessageBox = async () => ({response:0});
+      assert.equal(await dispatch('clearSiteData',binding),false);
+      assert.equal(await normal.executeJavaScript('localStorage.test'),'normal');
+      dialog.showMessageBox = async (_owner, options) => {
+        assert.ok(options.message.includes(origin)); assert.equal(options.defaultId,0); return {response:1};
+      };
+      await click('[data-testid="clear-site"]');
+      await wait(`document.querySelector('[data-testid="site-message"]')`);
+      assert.equal(await other.executeJavaScript('localStorage.test'),'different origin');
+      assert.equal(await normal.executeJavaScript('document.cookie'),'fixture=normal');
+      assert.equal(await normal.executeJavaScript(`localStorage.getItem('test')`),null);
+    } finally { dialog.showMessageBox = originalConfirm; }
+    await click('[aria-label="返回浏览"]');
+    await dispatch('closeTab',{id:otherId});
+    // Intercept HTTPS for this isolated test partition: no source URL is ever
+    // shared with a provider. Assert the preview before allowing the new tab.
+    const requests = [];
+    const publicPage = 'https://reader.example.org/news/a%20b';
+    partition.protocol.handle('https', request => {
+      const url = new URL(request.url);
+      if (url.hostname === 'translate.google.com' && url.pathname === '/translate') requests.push(url);
+      return new Response('<!doctype html><title>Local translation fixture</title><p>Test only</p>',
+        {headers:{'content-type':'text/html; charset=utf-8'}});
+    });
+    try {
+      const publicId = await dispatch('newTab');
+      await dispatch('navigate',{input:publicPage+'?discard=not-shared#discard'});
+      await waitForPage(activeTab().view.webContents);
+      await wait(`document.querySelector('.address-bar input')?.value.includes('not-shared')`);
+      await click('[data-testid="open-page-tools"]');
+      await click('[data-testid="change-media"]');
+      await wait(`document.querySelector('[data-testid="change-media"]')?.textContent==='恢复询问'`);
+      await click('[data-testid="change-media"]');
+      await wait(`document.querySelector('[data-testid="change-media"]')?.textContent==='本次会话阻止'`);
+      await click('[data-testid="open-translate"]');
+      await wait(`document.querySelector('[data-testid="translation-source"]')?.textContent===${JSON.stringify(publicPage)}`);
+      assert.equal(requests.length,0);
+      assert.equal(activeTab().id,publicId);
+      await click('[data-testid="confirm-translate"]');
+      await wait(`!document.querySelector('.panel-page') && document.querySelector('.address-bar input')?.value.startsWith('https://translate.google.com/translate?') && !document.querySelector('.nav-buttons .spin')`);
+      assert.equal(requests.length,1);
+      assert.deepEqual(Object.fromEntries(requests[0].searchParams),{sl:'auto',tl:'zh-CN',u:publicPage});
+      assert.notEqual(activeTab().id,publicId);
+      await dispatch('closeTab',{id:activeTab().id});
+      await dispatch('closeTab',{id:publicId});
+      assert.equal(activeTab().id,regular);
+    } finally { partition.protocol.unhandle('https'); }
+    console.log('MICA_TRANSLATE_OK service=intercepted preview=exact before-confirm=zero tab=new query=omitted media=block-reset');
     await dispatch('newTab',{isPrivate:true});
     const beforeEnd = activeTab().id;
     await dispatch('closeTab',{id:regular});
@@ -435,6 +571,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     for (const file of ['session.json','history.json','browser.json','downloads.json','adblock.json','site-zoom.json']) {
       if (fs.existsSync(dataPath(file))) assert.doesNotMatch(fs.readFileSync(dataPath(file),'utf8'),/private-(one|two|paused|fresh|file|draft|popup|search-phrase)/);
     }
+    console.log('MICA_COMFORT_OK homepage=edited wallpaper=fixture sidebar=resized article=text-only icons=png site=isolated cancel=preserved cookie=preserved');
     console.log('MICA_TAB_TOOLS_OK cards=sorted drag=synthetic pin=persisted reopen=fresh find=native zoom=isolated qr=rendered widths=395,627,820,1430');
     console.log('MICA_PRIVACY_OK isolated=memory storage=rotated normal=preserved history=clean session=clean');
   } finally {

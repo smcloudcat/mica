@@ -16,6 +16,7 @@ android/.kotlin/
 android/build/
 android/app/build/
 android/app/src/main/assets/web/
+android/app/src/main/assets/reader.js
 android/app/src/main/jniLibs/*/*.so
 android/local.properties
 android/ignored-metadata-test.cjs

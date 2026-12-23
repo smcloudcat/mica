@@ -18,7 +18,7 @@ if (window.MicaAndroid) {
       return new Promise((resolve, reject) => {
         const requestId = `r${++seq}`;
         // Give the system file picker more time than an ordinary bridge call.
-        const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('操作超时，请重试')); }, ['pickBookmarkFile','exportBookmarks'].includes(action) ? 300000 : 90000);
+        const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('操作超时，请重试')); }, ['pickBookmarkFile','exportBookmarks','pickWallpaper'].includes(action) ? 300000 : 90000);
         pending.set(requestId, { resolve, reject, timer });
         try {
           window.MicaAndroid!.postMessage(JSON.stringify({ requestId, action, payload }));
@@ -33,7 +33,7 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.5.0', bookmarkRevision: 0, historyRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  platform: 'preview', version: '0.6.0', bookmarkRevision: 0, historyRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   bookmarks: [], history: [], downloads: [], profiles: [], scripts: [],

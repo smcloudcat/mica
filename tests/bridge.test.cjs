@@ -48,8 +48,30 @@ function loadBridgeWithFailingAndroidPostMessage() {
     crypto: require('node:crypto').webcrypto,
   });
   vm.runInContext(compiled, context, { filename: 'src/bridge.ts' });
-  return { bridge: module.exports.bridge, timers, cleared, maps };
+  return { bridge: module.exports.bridge, timers, cleared, maps, host: context.window };
 }
+
+test('Android picker cancellation, empty article and denied clear remain distinguishable from bridge errors', async () => {
+  const { bridge, host, timers, cleared, maps } = loadBridgeWithFailingAndroidPostMessage();
+  const sent = [];
+  host.MicaAndroid.postMessage = raw => sent.push(JSON.parse(raw));
+  const pick = bridge.invoke('pickWallpaper', {tabId:'home'});
+  const read = bridge.invoke('readArticle');
+  const clear = bridge.invoke('clearSiteData');
+  const failed = bridge.invoke('readArticle');
+  assert.deepEqual(timers.map(t => t.delay), [300000, 90000, 90000, 90000]);
+  assert.equal(new Set(sent.map(m => m.requestId)).size, 4);
+  const respond = (i, fields) => host.micaReceive(JSON.stringify({requestId:sent[i].requestId, ...fields}));
+  respond(2, {result:false});
+  respond(0, {}); // Default Gson omits a null result from the map.
+  respond(0, {result:'late'});
+  respond(1, {result:null});
+  respond(3, {error:'已切换网页'});
+  await assert.rejects(failed, /已切换网页/);
+  assert.deepEqual(await Promise.all([pick, read, clear]), [null, null, false]);
+  assert.deepEqual(cleared, [timers[2], timers[0], timers[1], timers[3]]);
+  assert.deepEqual(maps.map(map => map.size), [0]);
+});
 
 test('Android postMessage synchronous failure clears its timer and rejects invoke', async () => {
   const { bridge, timers, cleared, maps } = loadBridgeWithFailingAndroidPostMessage();

@@ -7,6 +7,7 @@ const {
   shell,
   clipboard,
   dialog,
+  nativeImage,
   nativeTheme,
   Menu,
   net,
@@ -116,7 +117,9 @@ const DEFAULT_SETTINGS = {
 // Code is kept separately from the public state/snapshot and from browser settings.
 let userScripts = [];
 let userScriptStorageBlocked = false;
-const lockedHosts = new Set();
+const { SiteControls } = require('./sites.cjs');
+const { readArticle, requestIcon, pickWallpaper, translationUrl } = require('./comfort.cjs');
+const sites = new SiteControls({ activeTab, getWindow: () => mainWindow, dialog, changed: emitSnapshot, getRevision: () => viewportRevision });
 let coreProcess = null,
   coreController = null,
   coreSecret = null;
@@ -154,8 +157,10 @@ function snapshot() {
       excludedUnsafeTls: p.excludedUnsafeTls || 0,
     })),
     downloads: downloadManager ? downloadManager.snapshot() : [],
-    tabs: state.tabs.map(({ view, ...tab }) => ({
+    siteClearAvailable: true,
+    tabs: state.tabs.map(({ view, ...tab }, index) => ({
       ...tab,
+      mediaPermission: tab.id === state.activeId ? sites.status(state.tabs[index]) : 'denied',
       pinned: !!tab.pinned,
       documentRevision: tab.documentRevision ?? 0,
       zoom: zoomFor(tab)?.get(tab.url) ?? 100,
@@ -729,45 +734,7 @@ function createMicaMenu() {
   return Menu.buildFromTemplate(template);
 }
 function configurePermissions(ses) {
-  ses.setPermissionCheckHandler((_wc, permission, origin) => {
-    if (permission === "media" && typeof origin === "string") {
-      try {
-        return (
-          new URL(origin).protocol === "https:" &&
-          lockedHosts.has(new URL(origin).origin)
-        );
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  });
-  ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    if (permission === "media" && details.requestingUrl) {
-      try {
-        const u = new URL(details.requestingUrl);
-        if (u.protocol === "https:") {
-          dialog
-            .showMessageBox(mainWindow, {
-              type: "question",
-              buttons: ["允许此会话", "阻止"],
-              defaultId: 1,
-              cancelId: 1,
-              title: "网页摄像头与麦克风",
-              message: `允许 ${u.origin} 使用摄像头或麦克风？`,
-              detail: "仅当前应用会话有效；不会授予其他来源。",
-            })
-            .then((r) => {
-              if (r.response === 0) lockedHosts.add(u.origin);
-              callback(r.response === 0);
-            })
-            .catch(() => callback(false));
-          return;
-        }
-      } catch {}
-    }
-    callback(false);
-  });
+  sites.configure(ses);
   ses.on("will-download", (_event, item, webContents) => {
     if (!state.tabs.some((t) => t.view?.webContents === webContents)) {
       item.cancel();
@@ -913,7 +880,7 @@ function attachView(tab) {
   tab.view = wv;
   wv.setBackgroundColor(resolvedAppearance() === "dark" ? "#202630" : "#ffffff");
   const wc = wv.webContents;
-  let lastVisit;
+  let lastVisit, iconRevision;
   function updateVisitTitle() {
     // did-navigate often fires before the document has a title. Only update
     // the original visit, not a newer visit in another tab or a deleted row.
@@ -967,6 +934,10 @@ function attachView(tab) {
     tab.loading = false;
     if (!tab.error) tab.title = (wc.getTitle() || tab.title || hostLabel(tab.url)).slice(0,160);
     if (!tab.error) updateVisitTitle();
+    if (!tab.isPrivate && !tab.error && tab.documentRevision && iconRevision !== tab.documentRevision) {
+      iconRevision = tab.documentRevision;
+      void requestIcon(tab, wc, send);
+    }
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
   wc.on("page-title-updated", (_e, title) => {
@@ -1777,6 +1748,37 @@ async function dispatch(action, payload = {}) {
     case "reopenTab":
       if (payload.tabId !== state.activeId) throw new Error('标签页已变化');
       return reopenTab();
+    case 'pickWallpaper': {
+      const tab = activeTab(), revision = viewportRevision;
+      const valid = () => tab && tab.id === payload.tabId && activeTab() === tab && revision === viewportRevision &&
+        !tab.isPrivate && tab.url === 'mica://newtab' && shutdownPhase === 'running';
+      if (!valid()) throw new Error('请在普通起始页选择壁纸');
+      return pickWallpaper(dialog, mainWindow, nativeImage, valid);
+    }
+    case 'readArticle':
+    case 'setSiteMedia':
+    case 'clearSiteData':
+    case 'translatePage': {
+      const tab = activeTab();
+      const wc = currentPage(tab, viewportRevision, payload);
+      if (tab.isPrivate) throw new Error('无痕浏览不提供此项操作');
+      const isCurrent = () => {
+        try {
+          return shutdownPhase === 'running' && activeTab() === tab && currentPage(tab, viewportRevision, payload) === wc;
+        } catch { return false; }
+      };
+      if (action === 'readArticle') return readArticle(wc, isCurrent);
+      if (action === 'setSiteMedia') return sites.set(tab, payload.mode);
+      if (action === 'clearSiteData') return sites.clear(tab, partition, isCurrent);
+      const destination = translationUrl(tab.url, payload);
+      // newTab() awaits the network for a passed URL. Show a fresh tab and its
+      // loading state immediately, even when the provider is unreachable.
+      const id = await newTab(undefined, false);
+      const next = state.tabs.find(item => item.id === id);
+      if (next && next.url === 'mica://newtab') void navigateTab(next, destination).catch(() => notify('无法打开翻译服务'));
+      send({type:'ui', command:'showTab'});
+      return id;
+    }
     case "findInPage":
     case "setSiteZoom":
     case "copyLink": {

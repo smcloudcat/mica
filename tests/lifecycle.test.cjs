@@ -472,6 +472,32 @@ test('find filters late results; stale, reloaded and private documents cannot co
   assert.equal(clipboard.text,'https://find.example/');
 });
 
+test('page tools reject stale documents, private pages and arbitrary wallpaper targets', async t => {
+  const {api} = desktopHarness(t);
+  const source = 'https://public.example.org/story';
+  await api.newTab(source + '?key=not-forwarded#top');
+  const original = pageFor(api);
+  const payload = {...original, source, target:'en'};
+  const wc = api.tabs()[0].view.webContents;
+  wc.executeJavaScriptInIsolatedWorld = async () => ({title:'demo',paragraphs:['article'],truncated:false});
+  assert.equal((await api.dispatch('readArticle',payload)).title,'demo');
+  await assert.rejects(api.dispatch('pickWallpaper',payload),/普通起始页/);
+  await assert.rejects(api.dispatch('translatePage',{...payload,source:'https://elsewhere.example.org/'}),/确认/);
+  const translated = await api.dispatch('translatePage',payload);
+  assert.equal(translated,api.activeId());
+  assert.equal(api.tabs().length,2);
+  const url = new URL(api.tabs()[1].url);
+  assert.equal(url.hostname,'translate.google.com');
+  assert.equal(url.searchParams.get('u'),source);
+  assert.doesNotMatch(url.href,/not-forwarded|#top/);
+  api.switchTab(original.tabId);
+  for (const action of ['readArticle','translatePage','setSiteMedia','clearSiteData']) await assert.rejects(api.dispatch(action,payload),/变化/);
+  await api.newTab(source, true);
+  for (const action of ['readArticle','translatePage','setSiteMedia','clearSiteData'])
+    await assert.rejects(api.dispatch(action,{...payload,...pageFor(api)}),/无痕/);
+  assert.equal(api.tabs().length,3);
+});
+
 test('native page shortcuts are scoped to the active view and never zoom the chrome', async t => {
   const {api,window} = desktopHarness(t);
   const a = await api.newTab('https://first.example/');

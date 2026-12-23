@@ -1,0 +1,28 @@
+.panel-page:has(> .reader) { padding:0; }
+.panel-page:has(> .reader) > .panel-header { display:none; }
+.reader { --paper:var(--solid); --ink:var(--text); min-height:100%; background:var(--paper); color:var(--ink); }
+.reader[data-paper=sand] { --paper:#f7eedc; --ink:#483828; }
+.reader[data-paper=slate] { --paper:#222832; --ink:#d0d9e2; }
+.reader-actions, .reader-prefs, .reader button, .reader-source, .reader footer, .site-controls strong, .translate-review label { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.reader-actions { position:sticky; top:0; background:var(--paper); border-bottom:1px solid var(--line); padding:9px clamp(10px,3vw,32px); justify-content:space-between; font-size:13px; }
+.reader .read-progress { position:absolute; inset:auto auto 0 0; height:2px; background:#819aba; }
+.reader button { min-height:36px; min-width:32px; padding:6px 9px; border-radius:8px; justify-content:center; }
+.reader button:hover:not(:disabled), .reader-prefs button, .reader footer button { background:var(--line); }
+.reader article { max-width:40em; margin:0 auto; padding:clamp(22px,5vw,60px) clamp(19px,4vw,46px); overflow-wrap:anywhere; user-select:text; }
+.reader .reader-source { font:13px/1.5 system-ui; opacity:.8; }
+.reader-source span { margin-inline-start:auto; }
+.reader article h1 { font-size:1.65em; line-height:1.45; margin:.65em 0 1em; text-wrap:balance; }
+.reader .reader-serif { font-family:Georgia, 'Noto Serif CJK SC', 'Songti SC', SimSun, serif; }
+.reader article p { font:inherit; color:inherit; margin:0 0 1.1em; }
+.reader footer { justify-content:space-between; border-top:1px solid var(--line); padding-top:20px; margin-top:30px; font:14px/1.6 system-ui; }
+.site-controls { overflow-wrap:anywhere; }
+.site-controls hr { width:100%; border:0; border-top:1px solid var(--line); margin:0; }
+.site-controls > span { font-size:13px; user-select:text; }
+.translate-review { display:grid; gap:10px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.translate-review label { justify-content:space-between; }
+.translate-review select { background:var(--solid); color:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; }
+@media (max-width:520px) {
+  .reader-actions { gap:3px; padding:5px 12px; }
+  .reader-prefs { gap:3px; }
+  .reader-prefs button { padding:6px; }
+}

@@ -70,6 +70,8 @@ jobs:
           if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_PRIVACY_OK')) { throw 'Privacy verification marker missing' }
           if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_LIBRARY_OK')) { throw 'Library verification marker missing' }
           if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_TAB_TOOLS_OK')) { throw 'Tab and page tools verification marker missing' }
+          if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_COMFORT_OK')) { throw 'Home, reader and site controls verification marker missing' }
+          if (-not (Select-String -Path release/windows-privacy.log -Pattern 'MICA_TRANSLATE_OK')) { throw 'Offline translation confirmation marker missing' }
       - name: Verify developer mode, themes and user scripts offline
         timeout-minutes: 3
         shell: pwsh

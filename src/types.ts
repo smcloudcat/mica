@@ -7,6 +7,7 @@ export type Tab = {
   pinned?: boolean;
   zoom?: number;
   desktopMode?: boolean;
+  mediaPermission?: 'ask' | 'allow' | 'block' | 'denied';
   documentRevision?: number;
   blockedCount?: number;
   pausedHost?: string;
@@ -54,6 +55,7 @@ export type Snapshot = {
   tabs: Tab[];
   activeId: string;
   canReopen?: boolean;
+  siteClearAvailable?: boolean;
   viewportRevision?: number;
   privateExitPending?: boolean;
   bookmarkRevision: number;
@@ -77,10 +79,15 @@ export type Snapshot = {
     restoreSession: boolean;
     developerMode: boolean;
     webDebugging: boolean;
+    edgeSwipe?: boolean;
+    autoHide?: boolean;
   };
 };
 export type NativeEvent =
   | { type: "snapshot"; data: Snapshot }
+  | { type: 'siteIcon'; tabId: string; documentRevision: number; url: string; icon: string }
+  | ({ tabId: string; viewportRevision: number; documentRevision: number } &
+      ({ type: 'bars'; hidden: boolean } | { type: 'immersive'; enabled: boolean }))
   | { type: "toast"; message: string; global?: boolean }
   | { type: "findResult"; tabId: string; token: string; active: number; total: number }
   | { type: "ui"; command: "find" | "focusAddress" | "downloads" | "scripts" | "history" | "bookmarks" | "backOverlay" | "escape" | "showTab" };
