@@ -18,6 +18,7 @@ import {
   ChevronRight,
   CircleHelp,
   Clock3,
+  Code2,
   Cloud,
   Copy,
   Download as DownloadIcon,
@@ -39,6 +40,7 @@ import {
   Pause,
   Play,
   Plus,
+  Puzzle,
   RefreshCw,
   Search,
   Settings2,
@@ -54,27 +56,38 @@ import {
   Zap,
 } from "lucide-react";
 import { bridge, isPreview } from "./bridge";
+import UserScriptsPanel from "./UserScriptsPanel";
 import type { Snapshot } from "./types";
 
 type Panel =
-  "downloads" | "proxy" | "bookmarks" | "history" | "settings" | null;
+  "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.1.0",
+  version: "0.2.0",
   tabs: [],
   activeId: "",
   bookmarks: [],
   history: [],
   downloads: [],
   profiles: [],
+  scripts: [],
   proxy: { enabled: false, status: "未连接", coreAvailable: false },
   settings: {
-    theme: "light",
+    theme: "system",
     connections: 8,
     searchEngine: "bing",
     restoreSession: true,
+    developerMode: false,
+    webDebugging: false,
   },
 };
+function normalizeSnapshot(snapshot: Snapshot): Snapshot {
+  return {
+    ...snapshot,
+    scripts: Array.isArray(snapshot.scripts) ? snapshot.scripts : [],
+    settings: { ...initial.settings, ...snapshot.settings },
+  };
+}
 const quickLinks = [
   {
     name: "GitHub",
@@ -135,18 +148,21 @@ function IconButton({
   onClick,
   className = "",
   disabled = false,
+  testId,
 }: {
   children: ReactNode;
   label: string;
   onClick?: () => void;
   className?: string;
   disabled?: boolean;
+  testId?: string;
 }) {
   return (
     <button
       type="button"
       title={label}
       aria-label={label}
+      data-testid={testId}
       className={`icon-btn ${className}`}
       onClick={onClick}
       disabled={disabled}
@@ -266,6 +282,10 @@ export default function App() {
   const [address, setAddress] = useState("");
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
+  const [developerConfirmation, setDeveloperConfirmation] = useState<"developer" | "usb" | null>(null);
+  const [systemDark, setSystemDark] = useState(() =>
+    window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
   const [profileName, setProfileName] = useState("我的订阅");
   const [profileUrl, setProfileUrl] = useState("");
   const [profileYaml, setProfileYaml] = useState("");
@@ -279,8 +299,13 @@ export default function App() {
   } | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const busyLock = useRef(false);
   const active = state.tabs.find((t) => t.id === state.activeId);
   const home = !active || active.url === "mica://newtab";
+  const resolvedTheme = state.settings.theme === "system"
+    ? systemDark ? "dark" : "light"
+    : state.settings.theme;
+  const inspectablePage = !home && !active?.error && /^https?:\/\//i.test(active?.url ?? "");
   const activeDownloads = state.downloads.filter(
     (d) => d.status === "downloading",
   ).length;
@@ -302,18 +327,18 @@ export default function App() {
       .invoke("snapshot")
       .then((data) => {
         if (alive && data && typeof data === "object" && "tabs" in data)
-          setState(data as Snapshot);
+          setState(normalizeSnapshot(data as Snapshot));
       })
       .catch((error) => notify(String(error)));
     const unsubscribe = bridge.onEvent((event) => {
       if (!alive) return;
-      if (event.type === "snapshot") setState(event.data);
+      if (event.type === "snapshot") setState(normalizeSnapshot(event.data));
       else if (event.type === "ui") {
         if (event.command === "focusAddress") {
           addressRef.current?.focus();
           addressRef.current?.select();
-        } else if (event.command === "downloads") {
-          setPanel("downloads");
+        } else if (event.command === "downloads" || event.command === "scripts") {
+          setPanel(event.command);
           setDrawer(false);
         } else {
           setPanel(null);
@@ -335,19 +360,19 @@ export default function App() {
     setAddress(home ? "" : (active?.url ?? ""));
   }, [active?.url, home]);
   useEffect(() => {
-    const mq = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      document.documentElement.dataset.theme =
-        state.settings.theme === "system"
-          ? mq.matches
-            ? "dark"
-            : "light"
-          : state.settings.theme;
-    };
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => setSystemDark(mq.matches);
     apply();
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [state.settings.theme]);
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+    document.documentElement.style.colorScheme = resolvedTheme;
+  }, [resolvedTheme]);
+  useEffect(() => {
+    setDeveloperConfirmation(null);
+  }, [panel, state.settings.developerMode, state.settings.webDebugging]);
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
@@ -418,11 +443,13 @@ export default function App() {
     setDrawer(false);
   };
   const run = async (key: string, fn: () => Promise<void>) => {
-    if (busy) return;
+    if (busyLock.current) return;
+    busyLock.current = true;
     setBusy(key);
     try {
       await fn();
     } finally {
+      busyLock.current = false;
       setBusy("");
     }
   };
@@ -431,6 +458,7 @@ export default function App() {
     proxy: "连接与订阅",
     bookmarks: "我的收藏",
     history: "浏览足迹",
+    scripts: "插件与用户脚本",
     settings: "偏好设置",
   };
   const bookmarked = state.bookmarks.some((b) => b.url === active?.url);
@@ -539,6 +567,16 @@ export default function App() {
           <History size={17} />
           <span>浏览足迹</span>
         </button>
+        <button
+          className={`side-item ${panel === "scripts" ? "selected" : ""}`}
+          data-testid="open-scripts"
+          aria-label="插件与用户脚本"
+          onClick={() => openPanel("scripts")}
+        >
+          <Puzzle size={17} />
+          <span>插件与用户脚本</span>
+          <span className="count">{state.scripts.length || ""}</span>
+        </button>
         <div className="sidebar-spacer" />
         <button
           className={`connection-card ${state.proxy.enabled ? "connected" : ""}`}
@@ -577,14 +615,15 @@ export default function App() {
             <span>设置</span>
           </button>
           <IconButton
-            label="切换明暗主题"
+            label={resolvedTheme === "dark" ? "切换到日间主题" : "切换到夜间主题"}
+            testId="theme-quick-toggle"
             onClick={() =>
               void invoke("settings", {
-                theme: state.settings.theme === "dark" ? "light" : "dark",
+                theme: resolvedTheme === "dark" ? "light" : "dark",
               })
             }
           >
-            {state.settings.theme === "dark" ? (
+            {resolvedTheme === "dark" ? (
               <Sun size={17} />
             ) : (
               <Moon size={17} />
@@ -1371,6 +1410,13 @@ export default function App() {
                   )}
                 </>
               )}
+              {panel === "scripts" && (
+                <UserScriptsPanel
+                  scripts={state.scripts}
+                  platform={state.platform}
+                  notify={notify}
+                />
+              )}
               {panel === "settings" && (
                 <>
                   <p className="panel-description">
@@ -1381,12 +1427,12 @@ export default function App() {
                       <SlidersHorizontal size={18} />
                       外观与日常
                     </h3>
-                    <div className="setting-row">
+                    <div className="setting-row theme-setting-row">
                       <div>
                         <strong>界面主题</strong>
-                        <p>同一份克制，白天与夜晚。</p>
+                        <p>影响浏览器界面与支持配色偏好的网站，不强制所有网页变暗。</p>
                       </div>
-                      <div className="segmented">
+                      <div className="segmented" role="group" aria-label="界面主题" data-testid="theme-options">
                         {(["light", "dark", "system"] as const).map(
                           (theme, i) => (
                             <button
@@ -1394,6 +1440,9 @@ export default function App() {
                                 state.settings.theme === theme ? "active" : ""
                               }
                               key={theme}
+                              aria-pressed={state.settings.theme === theme}
+                              aria-label={["日间", "夜间", "跟随系统"][i]}
+                              data-testid={`theme-${theme}`}
                               onClick={() => void invoke("settings", { theme })}
                             >
                               {
@@ -1403,7 +1452,7 @@ export default function App() {
                                   <Settings2 size={14} />,
                                 ][i]
                               }
-                              {["浅色", "深色", "系统"][i]}
+                              {["日间", "夜间", "跟随系统"][i]}
                             </button>
                           ),
                         )}
@@ -1467,6 +1516,114 @@ export default function App() {
                         <i />
                       </button>
                     </div>
+                  </div>
+                  <div className="settings-card">
+                    <h3><Puzzle size={18} />插件与用户脚本</h3>
+                    <div className="setting-row scripts-setting-row">
+                      <div>
+                        <strong>{state.scripts.length} 个脚本 · {state.scripts.filter((script) => script.enabled).length} 个已启用</strong>
+                        <p>轻量页面脚本，非 Chrome 扩展。安装前请审阅源码与匹配范围。</p>
+                      </div>
+                      <button type="button" className="subtle" data-testid="settings-open-scripts" onClick={() => openPanel("scripts")}>
+                        管理用户脚本<ChevronRight size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="settings-card developer-card">
+                    <h3><Code2 size={18} />开发者工具</h3>
+                    <div className="setting-row">
+                      <div>
+                        <strong>开发者模式</strong>
+                        <p>默认关闭。允许本机诊断当前网页，不授予脚本原生权限。</p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={state.settings.developerMode}
+                        aria-label="开发者模式"
+                        data-testid="developer-mode-toggle"
+                        className={`toggle ${state.settings.developerMode ? "on" : ""}`}
+                        disabled={!!busy}
+                        onClick={() => {
+                          if (state.settings.developerMode) {
+                            setDeveloperConfirmation(null);
+                            void run("developer", async () => {
+                              await invoke("settings", { developerMode: false, webDebugging: false });
+                            });
+                          } else setDeveloperConfirmation("developer");
+                        }}
+                      ><i /></button>
+                    </div>
+                    {developerConfirmation === "developer" && (
+                      <div className="developer-confirmation" role="group" aria-labelledby="developer-warning-title" data-testid="developer-confirmation">
+                        <strong id="developer-warning-title">仅向你信任的本机诊断工具开放</strong>
+                        <p>开发者工具可以读取、修改网页内容、执行 JavaScript，并可能查看登录会话和敏感数据。不要按陌生人的指示粘贴或执行代码。Android 的 USB WebView 调试需要在下方单独授权。</p>
+                        <div>
+                          <button type="button" className="subtle" disabled={!!busy} onClick={() => setDeveloperConfirmation(null)}>取消</button>
+                          <button type="button" className="primary" data-testid="developer-confirm-enable" disabled={!!busy} onClick={() => void run("developer", async () => {
+                            await invoke("settings", { developerMode: true });
+                            setDeveloperConfirmation(null);
+                          })}>了解并开启开发者模式</button>
+                        </div>
+                      </div>
+                    )}
+                    {state.platform === "android" ? (
+                      <>
+                        <div className="setting-row usb-debug-row">
+                          <div>
+                            <strong>允许 USB WebView 调试（本次会话）</strong>
+                            <p>仅开发者模式可用。应用进入后台或重启时自动关闭。</p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={state.settings.webDebugging}
+                            aria-label="允许 USB WebView 调试（本次会话）"
+                            data-testid="web-debugging-toggle"
+                            className={`toggle ${state.settings.webDebugging ? "on" : ""}`}
+                            disabled={!!busy || !state.settings.developerMode}
+                            onClick={() => {
+                              if (state.settings.webDebugging) {
+                                setDeveloperConfirmation(null);
+                                void run("usb", async () => { await invoke("settings", { webDebugging: false }); });
+                              } else setDeveloperConfirmation("usb");
+                            }}
+                          ><i /></button>
+                        </div>
+                        {developerConfirmation === "usb" && state.settings.developerMode && (
+                          <div className="developer-confirmation" role="group" aria-labelledby="usb-warning-title" data-testid="web-debugging-confirmation">
+                            <strong id="usb-warning-title">所有 WebView 都可能被检查</strong>
+                            <p>Android 调试开关作用于整个应用：包括浏览器界面、全部网页和登录会话，可能暴露页面内容、存储及敏感数据。请仅连接你信任并授权 USB 调试的电脑，使用后立即关闭。</p>
+                            <div>
+                              <button type="button" className="subtle" disabled={!!busy} onClick={() => setDeveloperConfirmation(null)}>取消</button>
+                              <button type="button" className="primary" data-testid="web-debugging-confirm-enable" disabled={!!busy} onClick={() => void run("usb", async () => {
+                                await invoke("settings", { webDebugging: true });
+                                setDeveloperConfirmation(null);
+                              })}>仅本次会话允许调试</button>
+                            </div>
+                          </div>
+                        )}
+                        <div className="setting-row developer-inspect-row">
+                          <div>
+                            <strong>通过可信电脑检查网页</strong>
+                            <p>连接 USB 后，在电脑 Chromium 浏览器中打开 chrome://inspect/#devices；需要手机的开发者选项与 USB 调试授权。</p>
+                          </div>
+                          <button type="button" className="subtle" data-testid="open-devtools" disabled={!!busy || !state.settings.developerMode} onClick={() => void run("inspect", async () => { await invoke("openDevTools"); })}>
+                            <Code2 size={15} />查看检查说明
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="setting-row developer-inspect-row">
+                        <div>
+                          <strong>检查当前网页</strong>
+                          <p>只打开当前 HTTP(S) 网页的 DevTools，不检查浏览器界面。{!inspectablePage ? "请先打开一个普通网页。" : "仅限本机诊断使用。"}</p>
+                        </div>
+                        <button type="button" className="subtle" data-testid="open-devtools" disabled={!!busy || !state.settings.developerMode || !inspectablePage} onClick={() => void run("inspect", async () => { await invoke("openDevTools"); })}>
+                          <Code2 size={15} />检查当前网页
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div className="settings-card about-card">
                     <div className="about-brand">

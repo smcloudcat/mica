@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      signed_android:
+        description: Build a persistent-key Android APK (requires approved android-release environment and secrets)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +47,18 @@ jobs:
           $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru -RedirectStandardOutput release/windows-smoke.log -RedirectStandardError release/windows-smoke-error.log
           if ($process.ExitCode -ne 0) { throw "Packaged application failed: $($process.ExitCode)" }
           if (-not (Select-String -Path release/windows-smoke.log -Pattern 'MICA_SMOKE_OK')) { throw 'Packaged smoke verification missing' }
+      - name: Verify developer mode, themes and user scripts offline
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          MICA_WINDOWS_DIRECTORY: ${{ steps.windows.outputs.directory }}
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue
+          $exe = Join-Path $env:MICA_WINDOWS_DIRECTORY 'win-unpacked/Mica.exe'
+          $process = Start-Process -FilePath $exe -ArgumentList '--feature-test' -Wait -PassThru -RedirectStandardOutput release/windows-features.log -RedirectStandardError release/windows-features-error.log
+          if ($process.ExitCode -ne 0) { throw "Feature test failed: $($process.ExitCode)" }
+          if (-not (Select-String -Path release/windows-features.log -Pattern 'MICA_FEATURES_OK')) { throw 'Feature verification marker missing' }
       - uses: actions/upload-artifact@v4
         with:
           name: Mica-windows-x64
@@ -60,7 +77,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Mica-windows-smoke-logs
-          path: release/windows-smoke*.log
+          path: |
+            release/windows-smoke*.log
+            release/windows-features*.log
           if-no-files-found: ignore
 
   android:
@@ -108,6 +127,76 @@ jobs:
             release/*-SOURCE.tar.gz
             release/*.sha256
             release/LICENSE-*.txt
+          if-no-files-found: error
+
+  android-signed:
+    name: Android arm64 signed release preview
+    if: github.event_name == 'workflow_dispatch' && inputs.signed_android
+    runs-on: ubuntu-latest
+    environment: android-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: npm ci
+      - name: Validate paired versions
+        id: versions
+        run: npm run check:release
+      - name: Build shared UI and fetch verified core
+        run: npm run build && npm run cores -- --platform android && npm run android:sync
+      - name: Restore signing identity and build without printing credentials
+        working-directory: android
+        env:
+          MICA_KEYSTORE_BASE64: ${{ secrets.MICA_KEYSTORE_BASE64 }}
+          MICA_KEYSTORE_PASSWORD: ${{ secrets.MICA_KEYSTORE_PASSWORD }}
+          MICA_KEY_PASSWORD: ${{ secrets.MICA_KEY_PASSWORD }}
+          MICA_KEY_ALIAS: ${{ secrets.MICA_KEY_ALIAS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${MICA_KEYSTORE_BASE64:?Persistent signing keystore secret is required}"
+          : "${MICA_KEYSTORE_PASSWORD:?Keystore password is required}"
+          : "${MICA_KEY_PASSWORD:?Key password is required}"
+          : "${MICA_KEY_ALIAS:?Key alias is required}"
+          export MICA_KEYSTORE_PATH="$RUNNER_TEMP/mica-release.p12"
+          trap 'rm -f "$MICA_KEYSTORE_PATH"' EXIT
+          umask 077
+          printf '%s' "$MICA_KEYSTORE_BASE64" | base64 --decode > "$MICA_KEYSTORE_PATH"
+          unset MICA_KEYSTORE_BASE64
+          chmod +x gradlew
+          ./gradlew testReleaseUnitTest assembleRelease --no-daemon
+      - name: Verify persistent signer and non-debuggable package
+        run: node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
+      - name: Stage signed APK with corresponding source and notices
+        env:
+          MICA_ANDROID_ARTIFACT: ${{ steps.versions.outputs.android_release_artifact }}
+        run: |
+          mkdir -p release/android-signed
+          cp android/app/build/outputs/apk/release/app-release.apk "release/android-signed/$MICA_ANDROID_ARTIFACT"
+          cp resources/android-release-certificate.sha256 release/android-signed/
+          cp LICENSE release/android-signed/LICENSE-Mica.txt
+          cp resources/licenses/mihomo-LICENSE.txt release/android-signed/LICENSE-mihomo.txt
+          cp resources/licenses/mihomo-NOTICE.txt release/android-signed/NOTICE-mihomo.txt
+          cp THIRD_PARTY_NOTICES.md release/android-signed/
+          cp release/mihomo-*-SOURCE.tar.gz release/android-signed/
+          cp release/mihomo-*-SOURCE.tar.gz.sha256 release/android-signed/
+          cd release/android-signed
+          sha256sum "$MICA_ANDROID_ARTIFACT" > SHA256SUMS-android-signed.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mica-android-arm64-signed
+          path: release/android-signed/*
           if-no-files-found: error
 
   publish:

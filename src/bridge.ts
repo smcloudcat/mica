@@ -1,4 +1,4 @@
-import type { NativeBridge, NativeEvent, Snapshot } from './types';
+import type { NativeBridge, NativeEvent, Snapshot, UserScriptMetadata } from './types';
 const listeners = new Set<(event: NativeEvent) => void>();
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
 let seq = 0;
@@ -25,16 +25,51 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.1.0', tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
-  bookmarks: [], history: [], downloads: [], profiles: [],
+  platform: 'preview', version: '0.2.0', tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  bookmarks: [], history: [], downloads: [], profiles: [], scripts: [],
   proxy: { enabled: false, status: '未连接', coreAvailable: false },
-  settings: { theme: 'light', connections: 8, searchEngine: 'bing', restoreSession: true },
+  settings: { theme: 'system', connections: 8, searchEngine: 'bing', restoreSession: true, developerMode: false, webDebugging: false },
 };
+// UI-only demonstration: do not execute imported text or claim native validation.
+function previewUserScript(source: unknown): UserScriptMetadata {
+  if (typeof source !== 'string' || !source.trim()) throw new Error('请先填写脚本源码。');
+  if (new TextEncoder().encode(source).byteLength > 256 * 1024) throw new Error('脚本源码不能超过 256 KiB。');
+  const header = source.replace(/^\uFEFF/, '').match(/^\/\/\s*==UserScript==\s*\r?\n([\s\S]*?)\r?\n\/\/\s*==\/UserScript==/);
+  if (!header) throw new Error('基础预览需要源码开头的标准 // ==UserScript== 元数据头。完整校验请使用原生应用。');
+  const fields = new Map<string, string[]>();
+  const allowed = new Set(['name', 'version', 'description', 'namespace', 'match', 'exclude-match', 'grant', 'run-at', 'noframes']);
+  for (const line of header[1].split(/\r?\n/)) {
+    if (!/^\/\//.test(line)) throw new Error('元数据头中的每行都应使用 // 注释。');
+    const field = line.match(/^\/\/\s*@([\w-]+)(?:\s+(.*?))?\s*$/);
+    if (!field) continue;
+    const [, key, value = ''] = field;
+    if (!allowed.has(key)) throw new Error(`基础预览不支持 @${key}；请使用轻量脚本格式。`);
+    fields.set(key, [...(fields.get(key) ?? []), value.trim()]);
+  }
+  const name = fields.get('name')?.[0] ?? '';
+  const matches = fields.get('match') ?? [];
+  const excludeMatches = fields.get('exclude-match') ?? [];
+  if (!name || !matches.length) throw new Error('请至少声明 @name 和一个 HTTP(S) @match。');
+  if ([...matches, ...excludeMatches].some(pattern => !/^(?:https?|\*):\/\/[^\s/]+\/[^\s]*$/.test(pattern)))
+    throw new Error('基础预览仅接受 HTTP(S) 匹配规则（如 https://example.com/*）。');
+  if ((fields.get('grant') ?? []).some(value => value !== 'none') || /\bGM(?:_|\.)/.test(source))
+    throw new Error('轻量用户脚本不提供 GM_*、GM.* 或原生权限，仅支持 @grant none。');
+  if ((fields.get('run-at') ?? []).some(value => value !== 'document-end' && value !== 'document-idle'))
+    throw new Error('仅支持 document-end 或 document-idle。');
+  return { name, version: fields.get('version')?.[0] ?? '', description: fields.get('description')?.[0] ?? '', matches, excludeMatches };
+}
 const preview: NativeBridge = {
   async invoke(action, payload = {}) {
     if (action === 'snapshot') return structuredClone(previewState);
     if (action === 'viewport') return null;
-    if (action === 'settings') previewState.settings = { ...previewState.settings, ...payload } as Snapshot['settings'];
+    if (action === 'previewUserScript') return previewUserScript(payload.source);
+    if (['installUserScript', 'setUserScriptEnabled', 'removeUserScript'].includes(action))
+      throw new Error('界面预览不会安装或运行脚本。请在 Mica Windows／Android 原生应用中确认权限并使用。');
+    if (action === 'openDevTools') throw new Error('检查网页需要 Mica 原生应用；界面预览不提供原生诊断访问。');
+    if (action === 'settings') {
+      previewState.settings = { ...previewState.settings, ...payload } as Snapshot['settings'];
+      if (!previewState.settings.developerMode) previewState.settings.webDebugging = false;
+    }
     else if (action === 'newTab') { const id = crypto.randomUUID(); previewState.tabs.push({ id, title: '新标签页', url: 'mica://newtab' }); previewState.activeId = id; }
     else if (action === 'switchTab') previewState.activeId = String(payload.id);
     else if (action === 'closeTab') { previewState.tabs = previewState.tabs.filter(t => t.id !== payload.id); if (!previewState.tabs.length) previewState.tabs.push({ id: 'home', title: '新标签页', url: 'mica://newtab' }); if (!previewState.tabs.some(t => t.id === previewState.activeId)) previewState.activeId = previewState.tabs[0].id; }

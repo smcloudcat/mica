@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.google.gson.JsonArray;
@@ -38,13 +39,14 @@ public final class MicaInstrumentation extends Instrumentation {
     private MainActivity activity;
     private WebView chrome;
     private String liveSubscription;
-    private boolean liveRequested;
-    private String liveStep = "bootstrap";
+    private boolean liveRequested, featureRequested;
+    private String liveStep = "bootstrap", featureStep = "bootstrap";
     private final StringBuilder log = new StringBuilder();
     @Override public void onCreate(Bundle arguments) {
         liveRequested = arguments != null && arguments.containsKey("liveSubscription");
+        featureRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("featureTest","false"));
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) arguments.remove("liveSubscription");
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
@@ -60,6 +62,11 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonElement initial = invoke("snapshot","{}"); require(initial.isJsonObject(),"snapshot returns complete object");
             JsonObject state = initial.getAsJsonObject(); require(state.getAsJsonArray("tabs").size() >= 1 && state.get("platform").getAsString().equals("android"),"valid Android initial state");
             note("SNAPSHOT_OK tabs=" + state.getAsJsonArray("tabs").size() + " coreAvailable=" + state.getAsJsonObject("proxy").get("coreAvailable"));
+            if (featureRequested) {
+                require(!liveRequested,"feature and private proxy tests must run separately");
+                runFeatures(state);
+                note("MICA_DEVICE_FEATURES_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             if (liveRequested) {
                 runLiveProxy(state);
                 note("MICA_DEVICE_LIVE_PROXY_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
@@ -130,9 +137,221 @@ public final class MicaInstrumentation extends Instrumentation {
             note("UPDATE_NO_PUBLIC_RELEASE_OK "+update); screenshot("settings-update-no-release");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) {
-            note((liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
+            note((featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
             result.putString("stream",log.toString()); finish(Activity.RESULT_CANCELED,result);
         } finally { liveSubscription = null; }
+    }
+
+    /** Optional release-compatible feature checks; no private subscription or release endpoint is used. */
+    private void runFeatures(JsonObject initial) throws Exception {
+        JsonObject savedSettings = initial.getAsJsonObject("settings").deepCopy();
+        String originalTab = initial.get("activeId").getAsString(), testTab = null, scriptId = null;
+        String attribute = "data-mica-feature-" + UUID.randomUUID().toString().replace("-","");
+        String source = "// ==UserScript==\n// @name Mica on-device feature test\n// @version 1.0\n// @description Benign exact-host attribute counter\n// @match https://feature.mica.example/*\n// @grant none\n// @run-at document-end\n// @noframes\n// ==/UserScript==\n" +
+            "document.documentElement.setAttribute(" + SafeHttp.JSON.toJson(attribute) + ",String(Number(document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")||0)+1));";
+        boolean scriptRemoved = false, tabRemoved = false, settingsRestored = false;
+        try {
+            require(initial.has("scripts") && initial.get("scripts").isJsonArray(),"script summaries exist");
+            require(!savedSettings.get("webDebugging").getAsBoolean(),"remote inspection is off on startup");
+            require(!nativeDebugging(),"native remote inspection flag is off on startup");
+            for (JsonElement item : initial.getAsJsonArray("scripts")) require(!item.getAsJsonObject().has("source"),"existing snapshot has no script source");
+            invoke("settings","{\"developerMode\":false}");
+            reject("openDevTools","{}"); reject("settings","{\"webDebugging\":true}"); reject("settings","{\"developerMode\":\"true\"}");
+            invoke("settings","{\"developerMode\":true}");
+            require(featureSettings().get("developerMode").getAsBoolean(),"developer mode is explicitly enabled");
+            invokeDialog("settings","{\"webDebugging\":true}",false);
+            require(!featureSettings().get("webDebugging").getAsBoolean() && !nativeDebugging(),"cancel does not enable debugging");
+            invokeDialog("settings","{\"webDebugging\":true}",true);
+            require(featureSettings().get("webDebugging").getAsBoolean() && nativeDebugging(),"native confirmed inspection is enabled only in developer mode");
+            runOnMainSync(() -> callActivityOnPause(activity));
+            require(!nativeDebugging(),"onPause immediately disables native debugging");
+            runOnMainSync(() -> callActivityOnResume(activity));
+            require(!featureSettings().get("webDebugging").getAsBoolean(),"debugging stays off on resume");
+            invokeDialog("settings","{\"webDebugging\":true}",true);
+            invoke("settings","{\"developerMode\":false}");
+            require(!nativeDebugging() && !featureSettings().get("webDebugging").getAsBoolean(),"developer off immediately disables inspection");
+            note("FEATURE_DEVELOPER_GUARDS_OK");
+
+            assertFeatureTheme("dark",true); assertFeatureTheme("light",false);
+            boolean systemDark = (android.content.res.Resources.getSystem().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            assertFeatureTheme("system",systemDark); note("FEATURE_NATIVE_THEMES_OK");
+
+            JsonObject payload = new JsonObject(); payload.addProperty("source",source);
+            JsonObject preview = invoke("previewUserScript",payload.toString()).getAsJsonObject();
+            require(preview.size() == 5 && !preview.has("source") && !preview.has("id") && !preview.has("enabled"),"preview returns only supported metadata");
+            require(preview.getAsJsonArray("matches").size() == 1 && "https://feature.mica.example/*".equals(preview.getAsJsonArray("matches").get(0).getAsString()),"preview preserves exact host match pattern");
+            JsonObject unsafe = new JsonObject(); unsafe.addProperty("source",source.replace("@grant none","@grant GM_xmlhttpRequest")); reject("previewUserScript",unsafe.toString());
+            int before = invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("scripts").size();
+            require(invokeDialog("installUserScript",payload.toString(),false).isJsonNull(),"native cancel returns null");
+            require(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("scripts").size() == before,"native cancel does not install");
+            JsonObject installed = invokeDialog("installUserScript",payload.toString(),true).getAsJsonObject(); scriptId = installed.get("id").getAsString();
+            require(UserScripts.validId(scriptId) && !installed.get("enabled").getAsBoolean() && !installed.has("source"),"confirmed install is disabled with random private id");
+            require(new UserScripts(activity.getFilesDir()).snapshot().size() == before + 1,"private store persists confirmed install");
+            note("FEATURE_NATIVE_SCRIPT_CONFIRM_OK");
+
+            testTab = invoke("newTab","{}").getAsString(); require(testId(testTab),"feature tab id is valid");
+            installFeatureFixture(testTab);
+            JsonObject navigation = new JsonObject(); navigation.addProperty("input","https://feature.mica.example/?mica_feature=" + UUID.randomUUID()); invoke("navigate",navigation.toString());
+            featureStep = "first-page-load";
+            WebView page = awaitFeaturePage("feature.mica.example");
+            awaitPage(page,"location.hostname==='feature.mica.example'&&document.readyState==='complete'&&document.body&&document.body.innerText.includes('Mica in-memory feature fixture')",10000);
+            note("FEATURE_NATIVE_FIXTURE_LOADED network=none");
+            require("null".equals(evaluate(page,"document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")")),"new install never runs until explicitly enabled");
+            require("\"undefined\"".equals(evaluate(page,"typeof window.MicaAndroid")),"script page has no native bridge");
+            JsonObject toggle = new JsonObject(); toggle.addProperty("id",scriptId); toggle.addProperty("enabled",true); invoke("setUserScriptEnabled",toggle.toString());
+            require(ownStoredScript(scriptId).get("enabled").getAsBoolean(),"enable persists privately");
+            featureStep = "enabled-script-reload";
+            invoke("reload","{}"); awaitPage(page,"document.documentElement&&document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")==='1'",25000);
+            note("FEATURE_SCRIPT_INJECTED_ON_RELOAD");
+            String expected = pageUrl(page); AtomicReference<String> repeat = new AtomicReference<>();
+            runOnMainSync(() -> { try { repeat.set(((UserScripts)privateField(activity,"userScripts")).injection(expected)); } catch (Exception error) { throw new IllegalStateException(error); } });
+            evaluate(page,repeat.get());
+            require("\"1\"".equals(evaluate(page,"document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")")),"script runs only once per document");
+            require("\"undefined\"".equals(evaluate(page,"typeof window.GM_xmlhttpRequest")),"no privileged GM networking API is supplied");
+            toggle.addProperty("enabled",false); invoke("setUserScriptEnabled",toggle.toString());
+            require(!ownStoredScript(scriptId).get("enabled").getAsBoolean(),"disable persists privately");
+            // Existing DOM effects are intentionally retained until an ordinary reload.
+            require("\"1\"".equals(evaluate(page,"document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")")),"disable does not mutate the current page");
+            featureStep = "disabled-script-reload";
+            invoke("reload","{}");
+            awaitPage(page,"document.readyState==='complete'&&document.documentElement&&!document.documentElement.hasAttribute(" + SafeHttp.JSON.toJson(attribute) + ")",25000);
+            toggle.addProperty("enabled",true); invoke("setUserScriptEnabled",toggle.toString());
+            featureStep = "wrong-host-navigation";
+            navigation.addProperty("input","https://feature-other.mica.example/?mica_feature=" + UUID.randomUUID()); invoke("navigate",navigation.toString());
+            page = awaitFeaturePage("feature-other.mica.example"); awaitPage(page,"location.hostname==='feature-other.mica.example'&&document.readyState==='complete'&&document.body&&document.body.innerText.includes('Mica in-memory feature fixture')",10000);
+            require("null".equals(evaluate(page,"document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")")),"wrong host does not receive the script");
+            require("\"undefined\"".equals(evaluate(page,"typeof window.MicaAndroid")),"wrong host also has no native bridge");
+            require("".equals(new UserScripts(activity.getFilesDir()).injection("https://appassets.androidplatform.net/assets/web/index.html")),"trusted UI is never an injection target");
+            for (JsonElement item : invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("scripts")) require(!item.getAsJsonObject().has("source"),"snapshot never exposes source after toggles");
+            note("FEATURE_USER_SCRIPT_EXECUTION_OK"); featureStep = "complete";
+        } finally {
+            if (!featureStep.equals("complete")) {
+                try {
+                    JsonObject diagnostic = invoke("snapshot","{}").getAsJsonObject();
+                    for (JsonElement value : diagnostic.getAsJsonArray("tabs")) {
+                        JsonObject tab = value.getAsJsonObject();
+                        if (diagnostic.get("activeId").getAsString().equals(tab.get("id").getAsString()))
+                            note("FEATURE_PAGE_DIAGNOSTIC loading=" + tab.get("loading") + " errorPresent=" + (tab.has("error") && !tab.get("error").getAsString().isEmpty()));
+                    }
+                    runOnMainSync(() -> {
+                        ViewGroup content = activity.findViewById(android.R.id.content), root = (ViewGroup)content.getChildAt(0);
+                        for (int i=0;i<root.getChildCount();i++) if (root.getChildAt(i) instanceof WebView && root.getChildAt(i)!=chrome) {
+                            WebView page = (WebView) root.getChildAt(i);
+                            note("FEATURE_WEBVIEW_DIAGNOSTIC visible=" + (page.getVisibility()==View.VISIBLE) + " size=" + page.getWidth() + "x" + page.getHeight() + " testHost=" + (page.getUrl()!=null && page.getUrl().startsWith("https://feature.mica.example/")));
+                        }
+                    });
+                    screenshot("feature-failure");
+                } catch (Exception | AssertionError ignored) { }
+            }
+            try {
+                runOnMainSync(() -> {
+                    try { Object install = privateField(activity,"pendingInstall"), debug = privateField(activity,"pendingDebugging"); if (install instanceof android.app.AlertDialog) ((android.app.AlertDialog)install).cancel(); if (debug instanceof android.app.AlertDialog) ((android.app.AlertDialog)debug).cancel(); }
+                    catch (Exception error) { throw new IllegalStateException(error); }
+                });
+                invoke("settings","{\"developerMode\":false,\"webDebugging\":false}");
+            } catch (Exception | AssertionError ignored) { }
+            if (scriptId == null) scriptRemoved = true;
+            else if (UserScripts.validId(scriptId)) {
+                try { JsonObject remove = new JsonObject(); remove.addProperty("id",scriptId); invoke("removeUserScript",remove.toString()); scriptRemoved = true; }
+                catch (Exception | AssertionError ignored) { }
+            }
+            if (testTab == null) tabRemoved = true;
+            else if (testId(testTab)) {
+                try { JsonObject close = new JsonObject(); close.addProperty("id",testTab); invoke("closeTab",close.toString()); JsonObject restore = new JsonObject(); restore.addProperty("id",originalTab); invoke("switchTab",restore.toString()); tabRemoved = true; }
+                catch (Exception | AssertionError ignored) { }
+            }
+            try { savedSettings.addProperty("webDebugging",false); invoke("settings",savedSettings.toString()); settingsRestored = !nativeDebugging(); }
+            catch (Exception | AssertionError ignored) { }
+            try { evaluate(chrome,"(()=>{delete window.__micaFeatureReply;delete window.__nativeTest;delete window.__lastNativeSnapshot;return true})()"); }
+            catch (Exception | AssertionError ignored) { }
+            note("FEATURE_CLEANUP ownScriptRemoved=" + scriptRemoved + " ownTabClosed=" + tabRemoved + " settingsRestored=" + settingsRestored);
+            require(scriptRemoved && tabRemoved && settingsRestored,"feature cleanup completed");
+        }
+    }
+    /** Test APK only: intercept exact reserved fixture hosts, preserving production lifecycle callbacks. */
+    private void installFeatureFixture(String tabId) {
+        runOnMainSync(() -> {
+            try {
+                Object selected = null;
+                for (Object tab : (List<?>)privateField(activity,"tabs")) if (tabId.equals(privateField(tab,"id"))) selected = tab;
+                if (selected == null) throw new AssertionError("fixture tab missing");
+                java.lang.reflect.Method attach = MainActivity.class.getDeclaredMethod("attach",selected.getClass());
+                attach.setAccessible(true); attach.invoke(activity,selected);
+                WebView view = (WebView)privateField(selected,"view");
+                android.webkit.WebViewClient original = view.getWebViewClient();
+                view.setWebViewClient(new android.webkit.WebViewClient() {
+                    @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView web,android.webkit.WebResourceRequest request) {
+                        android.net.Uri uri=request.getUrl(); String host=uri.getHost();
+                        boolean fixture="https".equals(uri.getScheme()) && ("feature.mica.example".equals(host)||"feature-other.mica.example".equals(host));
+                        String html=fixture ? "<!doctype html><meta charset=utf-8><title>Mica feature fixture</title><body>Mica in-memory feature fixture</body>" : "Blocked by isolated test fixture";
+                        return new android.webkit.WebResourceResponse("text/html","UTF-8",fixture?200:403,fixture?"OK":"Blocked",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                    }
+                    @Override public boolean shouldOverrideUrlLoading(WebView web,android.webkit.WebResourceRequest request) { return original.shouldOverrideUrlLoading(web,request); }
+                    @Override public void onPageStarted(WebView web,String url,android.graphics.Bitmap icon) { original.onPageStarted(web,url,icon); }
+                    @Override public void onPageFinished(WebView web,String url) { original.onPageFinished(web,url); }
+                    @Override public void doUpdateVisitedHistory(WebView web,String url,boolean reload) { original.doUpdateVisitedHistory(web,url,reload); }
+                    @Override public void onReceivedError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error) { original.onReceivedError(web,request,error); }
+                    @Override public void onReceivedHttpError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceResponse response) { original.onReceivedHttpError(web,request,response); }
+                    @Override public void onReceivedSslError(WebView web,android.webkit.SslErrorHandler handler,android.net.http.SslError error) { original.onReceivedSslError(web,handler,error); }
+                    @Override public boolean onRenderProcessGone(WebView web,android.webkit.RenderProcessGoneDetail detail) { return original.onRenderProcessGone(web,detail); }
+                });
+            } catch (Exception error) { throw new IllegalStateException("fixture setup failed",error); }
+        });
+    }
+    private JsonObject featureSettings() throws Exception { return invoke("snapshot","{}").getAsJsonObject().getAsJsonObject("settings"); }
+    private boolean nativeDebugging() throws Exception { AtomicBoolean value = new AtomicBoolean(); runOnMainSync(() -> { try { value.set((Boolean) privateField(activity,"webDebuggingEnabled")); } catch (Exception error) { throw new IllegalStateException(error); } }); return value.get(); }
+    private JsonObject ownStoredScript(String id) {
+        for (Map<String,Object> value : new UserScripts(activity.getFilesDir()).snapshot()) if (id.equals(value.get("id"))) return SafeHttp.JSON.toJsonTree(value).getAsJsonObject();
+        throw new AssertionError("feature script is absent from private storage");
+    }
+    private void assertFeatureTheme(String selected, boolean dark) throws Exception {
+        JsonObject payload = new JsonObject(); payload.addProperty("theme",selected); invoke("settings",payload.toString());
+        await("native theme media query","matchMedia('(prefers-color-scheme: dark)').matches===" + dark,6000);
+        AtomicBoolean nativeMatch = new AtomicBoolean();
+        runOnMainSync(() -> {
+            int expected = dark ? android.graphics.Color.rgb(24,28,35) : android.graphics.Color.rgb(243,244,247);
+            int flags = activity.getWindow().getDecorView().getSystemUiVisibility();
+            boolean light = (flags & View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) != 0 && (flags & View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR) != 0;
+            nativeMatch.set(activity.getWindow().getStatusBarColor() == expected && activity.getWindow().getNavigationBarColor() == expected && light != dark);
+        });
+        require(nativeMatch.get(),"native bars and icon contrast match selected theme");
+        require(selected.equals(featureSettings().get("theme").getAsString()),"selected theme remains persisted");
+    }
+    private JsonElement invokeDialog(String action, String payload, boolean accept) throws Exception {
+        evaluate(chrome,"(()=>{window.__micaFeatureReply=null;mica.invoke(" + SafeHttp.JSON.toJson(action) + "," + payload + ").then(value=>window.__micaFeatureReply={ok:true,value},()=>window.__micaFeatureReply={ok:false});return true})()");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10); boolean clicked = false;
+        while (System.nanoTime() < deadline && !clicked) {
+            AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+            if (root != null) {
+                List<AccessibilityNodeInfo> buttons = root.findAccessibilityNodeInfosByViewId(accept ? "android:id/button1" : "android:id/button2");
+                for (AccessibilityNodeInfo button : buttons) {
+                    if (!button.isEnabled()) continue;
+                    require("null".equals(evaluate(chrome,"window.__micaFeatureReply")),"bridge reply waits for the native confirmation decision");
+                    clicked = button.performAction(AccessibilityNodeInfo.ACTION_CLICK); if (clicked) break;
+                }
+            }
+            if (!clicked) liveTick();
+        }
+        require(clicked,"native dialog exposes an accessible decision button");
+        await("native dialog result","window.__micaFeatureReply!==null",10000);
+        JsonObject reply = SafeHttp.JSON.fromJson(evaluate(chrome,"window.__micaFeatureReply"),JsonObject.class);
+        require(reply.get("ok").getAsBoolean(),"confirmed native operation completes");
+        JsonElement value = reply.get("value"); return value == null ? com.google.gson.JsonNull.INSTANCE : value;
+    }
+    private WebView awaitFeaturePage(String host) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        while (System.nanoTime() < deadline) {
+            WebView page = currentPage();
+            if (page != null) { String url = pageUrl(page); if (url != null && url.startsWith("https://" + host + "/")) return page; }
+            liveTick();
+        }
+        throw new AssertionError("feature native page did not attach");
+    }
+    private String pageUrl(WebView page) { AtomicReference<String> value = new AtomicReference<>(); runOnMainSync(() -> value.set(page.getUrl())); return value.get(); }
+    private void awaitPage(WebView page, String expression, long timeout) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        while (System.nanoTime() < deadline) { if ("true".equals(evaluate(page,expression))) return; liveTick(); }
+        throw new AssertionError("feature webpage assertion timed out");
     }
 
     /** Opt-in only. No subscription, node, controller response or trace body is ever sent to instrumentation output. */

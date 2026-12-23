@@ -28,6 +28,17 @@ export type Profile = {
   nodes: string[];
   excludedUnsafeTls?: number;
 };
+export type UserScriptMetadata = {
+  name: string;
+  version: string;
+  description: string;
+  matches: string[];
+  excludeMatches: string[];
+};
+export type UserScriptSummary = UserScriptMetadata & {
+  id: string;
+  enabled: boolean;
+};
 export type Snapshot = {
   platform: "windows" | "android" | "preview";
   version: string;
@@ -37,6 +48,7 @@ export type Snapshot = {
   history: Bookmark[];
   downloads: Download[];
   profiles: Profile[];
+  scripts: UserScriptSummary[];
   proxy: {
     enabled: boolean;
     status: string;
@@ -49,12 +61,14 @@ export type Snapshot = {
     connections: number;
     searchEngine: string;
     restoreSession: boolean;
+    developerMode: boolean;
+    webDebugging: boolean;
   };
 };
 export type NativeEvent =
   | { type: "snapshot"; data: Snapshot }
   | { type: "toast"; message: string }
-  | { type: "ui"; command: "focusAddress" | "downloads" | "escape" };
+  | { type: "ui"; command: "focusAddress" | "downloads" | "scripts" | "escape" };
 export interface NativeBridge {
   invoke(action: string, payload?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (event: NativeEvent) => void): () => void;

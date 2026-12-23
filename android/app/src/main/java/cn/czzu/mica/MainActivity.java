@@ -3,10 +3,13 @@ package cn.czzu.mica;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.UiModeManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -36,6 +39,8 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewFeature;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -79,24 +84,30 @@ public final class MainActivity extends Activity {
     private SharedPreferences preferences;
     private MicaDownloads downloads;
     private MicaProxy proxy;
+    private UserScripts userScripts;
+    private AlertDialog pendingInstall, pendingDebugging;
     private String activeId;
-    private boolean ready, destroyed, foreground, changeQueued, viewportVisible;
+    private boolean ready, destroyed, foreground, changeQueued, viewportVisible, webDebuggingEnabled;
+    private Boolean appliedNightMode;
+    private int requestedNightMode = Integer.MIN_VALUE;
     private int viewportX, viewportY, viewportWidth, viewportHeight;
     private int connectionCount = 8;
     private static final class Tab {
         String id = UUID.randomUUID().toString(), title = "新标签页", url = HOME, error = "";
-        boolean loading, loaded;
+        boolean loading, loaded, scriptBlocked;
         WebView view;
     }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        WebView.setWebContentsDebuggingEnabled(false);
         preferences = getSharedPreferences("mica-local-v1", MODE_PRIVATE);
-        loadState(); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
-        root = new FrameLayout(this); root.setBackgroundColor(Color.rgb(243, 244, 247)); setContentView(root);
+        loadState(); userScripts = new UserScripts(getFilesDir()); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
+        applyNativeTheme();
+        root = new FrameLayout(this); setContentView(root);
         assets = new WebViewAssetLoader.Builder().addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
-        ui = new WebView(this); configure(ui, true); ui.setBackgroundColor(Color.rgb(243, 244, 247));
+        ui = new WebView(this); configure(ui, true);
+        applyNativeTheme();
         ui.addJavascriptInterface(new AndroidBridge(), "MicaAndroid");
         ui.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -127,13 +138,14 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation") private void configure(WebView view, boolean chrome) {
         WebSettings options = view.getSettings(); options.setJavaScriptEnabled(true); options.setDomStorageEnabled(true); options.setAllowFileAccess(false); options.setAllowContentAccess(false); options.setAllowFileAccessFromFileURLs(false); options.setAllowUniversalAccessFromFileURLs(false); options.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW); options.setGeolocationEnabled(false); options.setMediaPlaybackRequiresUserGesture(true); options.setSafeBrowsingEnabled(true); options.setSupportMultipleWindows(!chrome); options.setJavaScriptCanOpenWindowsAutomatically(false); options.setUseWideViewPort(true); options.setLoadWithOverviewMode(!chrome); options.setBuiltInZoomControls(!chrome); options.setDisplayZoomControls(false); options.setDefaultTextEncodingName("UTF-8");
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
+        applyWebViewTheme(view, effectiveDarkTheme());
         if (!chrome) { view.removeJavascriptInterface("searchBoxJavaBridge_"); view.removeJavascriptInterface("accessibility"); view.removeJavascriptInterface("accessibilityTraversal"); }
     }
     private Tab active() { for (Tab tab : tabs) if (tab.id.equals(activeId)) return tab; return null; }
     private Tab tabById(String id) { for (Tab tab : tabs) if (tab.id.equals(id)) return tab; throw new IllegalArgumentException("标签页不存在"); }
     private void attach(Tab tab) {
         if (tab.view != null) return;
-        WebView view = new WebView(this); configure(view, false); view.setBackgroundColor(Color.WHITE); view.setVisibility(View.GONE); tab.view = view;
+        WebView view = new WebView(this); configure(view, false); view.setVisibility(View.GONE); tab.view = view;
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
                 if (!SafeHttp.webUrl(request.getUrl().toString())) { toast("已阻止脚本、本地文件或外部应用跳转"); return true; }
@@ -148,12 +160,12 @@ public final class MainActivity extends Activity {
             @Override public void onPageStarted(WebView web, String url, Bitmap icon) {
                 if (HOME.equals(tab.url)) return;
                 if (!SafeHttp.webUrl(url)) { web.stopLoading(); tab.loading = false; tab.error = "已阻止不安全网页地址"; changed(); return; }
-                tab.url = url; tab.loading = true; tab.error = ""; changed(); positionPages();
+                tab.url = url; tab.loading = true; tab.error = ""; tab.scriptBlocked = false; changed(); positionPages();
             }
-            @Override public void onPageFinished(WebView web, String url) { if (HOME.equals(tab.url) || !url.equals(web.getUrl())) return; tab.loading = false; if (SafeHttp.webUrl(url)) tab.url = url; tab.title = cleanTitle(web.getTitle(), tab.url); recordHistory(tab); saveSession(); changed(); positionPages(); }
+            @Override public void onPageFinished(WebView web, String url) { if (HOME.equals(tab.url) || !url.equals(web.getUrl())) return; tab.loading = false; if (SafeHttp.webUrl(url)) tab.url = url; tab.title = cleanTitle(web.getTitle(), tab.url); recordHistory(tab); saveSession(); changed(); positionPages(); injectUserScripts(tab,web,url); }
             @Override public void doUpdateVisitedHistory(WebView web, String url, boolean reload) { if (!HOME.equals(tab.url) && SafeHttp.webUrl(url)) { tab.url = url; changed(); saveSession(); } }
             @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) { if (request.isForMainFrame() && !HOME.equals(tab.url)) { tab.loading = false; tab.error = error.getErrorCode() == ERROR_HOST_LOOKUP ? "无法解析此网站，请检查地址或代理设置" : error.getErrorCode() == ERROR_CONNECT ? "无法连接网站，请检查网络或代理" : "网页加载失败（" + error.getErrorCode() + "）"; changed(); positionPages(); } }
-            @Override public void onReceivedHttpError(WebView web, WebResourceRequest request, WebResourceResponse response) { if (request.isForMainFrame() && response.getStatusCode() >= 400) { tab.loading = false; changed(); } }
+            @Override public void onReceivedHttpError(WebView web, WebResourceRequest request, WebResourceResponse response) { if (request.isForMainFrame() && response.getStatusCode() >= 400) { tab.loading = false; tab.scriptBlocked = true; changed(); } }
             @Override public void onReceivedSslError(WebView web, SslErrorHandler handler, SslError error) { handler.cancel(); tab.loading = false; tab.error = "网站 TLS 证书无效，为保护安全已停止加载"; changed(); positionPages(); }
             @Override public boolean onRenderProcessGone(WebView web, android.webkit.RenderProcessGoneDetail detail) { root.removeView(web); tab.view = null; tab.loaded = false; tab.loading = false; tab.error = "网页进程已退出，请刷新"; web.destroy(); changed(); return true; }
         });
@@ -178,6 +190,12 @@ public final class MainActivity extends Activity {
             requestNotifications(); operations.execute(() -> { try { downloads.add(url); toast("下载已添加；离开应用会暂停"); } catch (Exception e) { toast(SafeHttp.error(e)); } });
         });
         root.addView(view, new FrameLayout.LayoutParams(1,1));
+    }
+    private void injectUserScripts(Tab tab, WebView web, String url) {
+        if (destroyed || userScripts == null || tab.view != web || HOME.equals(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked
+            || !url.equals(tab.url) || !url.equals(web.getUrl()) || UserScripts.safeTarget(url) == null) return;
+        String program = userScripts.injection(url);
+        if (!program.isEmpty()) web.evaluateJavascript(program,null);
     }
     private Tab newTab() {
         if (tabs.size() >= 40) throw new IllegalStateException("最多同时打开 40 个标签页");
@@ -243,7 +261,7 @@ public final class MainActivity extends Activity {
         Map<String,Object> result = new LinkedHashMap<>(); result.put("platform","android"); result.put("version",BuildConfig.VERSION_NAME);
         List<Map<String,Object>> values = new ArrayList<>();
         for (Tab tab : tabs) { Map<String,Object> value = new LinkedHashMap<>(); value.put("id",tab.id); value.put("title",tab.title); value.put("url",tab.url); value.put("loading",tab.loading); value.put("canGoBack",tab.view != null && tab.view.canGoBack()); value.put("canGoForward",tab.view != null && tab.view.canGoForward()); if (!tab.error.isEmpty()) value.put("error",tab.error); values.add(value); }
-        result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot());
+        result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
         List<Map<String,Object>> summaries = new ArrayList<>(); for (MicaProxy.Profile profile : profiles) summaries.add(profile.summary()); result.put("profiles",summaries); result.put("proxy",proxy == null ? Map.of("enabled",false,"status","未连接","coreAvailable",false) : proxy.snapshot()); result.put("settings",new LinkedHashMap<>(settings)); return result;
     }
     private final class AndroidBridge {
@@ -257,7 +275,11 @@ public final class MainActivity extends Activity {
                     JsonObject message = SafeHttp.JSON.fromJson(raw, JsonObject.class); requestId = string(message,"requestId",""); String action = string(message,"action","");
                     if (!requestId.matches("r[0-9]{1,12}") || action.length() > 40) throw new IllegalArgumentException("请求格式无效");
                     JsonObject payload = message.has("payload") && message.get("payload").isJsonObject() ? message.getAsJsonObject("payload") : new JsonObject(); final String id = requestId;
-                    if (List.of("download","importProfile","removeProfile","connectProxy","disconnectProxy","selectNode","checkUpdate").contains(action)) {
+                    if (action.equals("installUserScript")) {
+                        confirmUserScriptInstall(string(payload,"source",""),id);
+                    } else if (action.equals("settings") && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean()) {
+                        updateSettings(payload); confirmWebDebugging(id);
+                    } else if (List.of("download","importProfile","removeProfile","connectProxy","disconnectProxy","selectNode","checkUpdate").contains(action)) {
                         if (action.equals("download")) requestNotifications();
                         operations.execute(() -> { try { Object value = asyncDispatch(action,payload); reply(id,value,null); } catch (Exception error) { reply(id,null,SafeHttp.error(error)); } });
                     } else reply(requestId, dispatch(action,payload), null);
@@ -283,13 +305,16 @@ public final class MainActivity extends Activity {
             }
             case "removeBookmark": { String url = string(payload,"url",active().url); boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url"))); saveLocal(); changed(); return removed; }
             case "clearHistory": history.clear(); saveLocal(); changed(); return null;
-            case "settings": {
-                String theme = string(payload,"theme",""); if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme);
-                int connections = (int) number(payload,"connections",connectionCount); if (List.of(2,4,8,16).contains(connections)) { connectionCount = connections; settings.put("connections",connections); }
-                String engine = string(payload,"searchEngine",""); if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine);
-                if (payload.has("restoreSession") && payload.get("restoreSession").isJsonPrimitive() && payload.get("restoreSession").getAsJsonPrimitive().isBoolean()) settings.put("restoreSession",payload.get("restoreSession").getAsBoolean());
-                saveLocal(); saveSession(); changed(); return null;
+            case "settings": updateSettings(payload); return null;
+            case "previewUserScript": return UserScripts.parse(string(payload,"source","")).metadata();
+            case "setUserScriptEnabled": {
+                if (!hasBoolean(payload,"enabled")) throw new IllegalArgumentException("用户脚本启用状态必须为布尔值");
+                userScripts.setEnabled(string(payload,"id",""),payload.get("enabled").getAsBoolean()); scriptsChanged(); return null;
             }
+            case "removeUserScript": userScripts.remove(string(payload,"id","")); scriptsChanged(); return null;
+            case "openDevTools":
+                if (!Boolean.TRUE.equals(settings.get("developerMode"))) throw new IllegalStateException("请先在设置中开启开发者模式");
+                throw new IllegalStateException("Android 不提供内嵌开发者工具。仅在信任的电脑上开启 Android USB 调试，并在此处临时开启 WebView 调试后，使用桌面 Chrome 的 chrome://inspect 检查。调试对所有 WebView（含浏览器界面）生效；离开应用即关闭。");
             case "downloadAction": downloads.action(string(payload,"id",""),string(payload,"command",string(payload,"action",""))); return null;
             case "openDownload": openDownload(string(payload,"id","")); return null;
             case "openFolder": {
@@ -306,6 +331,102 @@ public final class MainActivity extends Activity {
             default: throw new IllegalArgumentException("不支持的原生操作");
         }
     }
+    private void scriptsChanged() { changed(); toast("脚本设置已保存；当前页面中的既有效果可能需刷新后才会移除或更新"); }
+    private void confirmUserScriptInstall(String source, String requestId) {
+        if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) throw new IllegalStateException("请在浏览器前台确认安装");
+        if (pendingInstall != null || pendingDebugging != null) throw new IllegalStateException("请先处理当前原生确认框");
+        UserScripts.Parsed parsed = UserScripts.parse(source); userScripts.checkInstall();
+        StringBuilder details = new StringBuilder("名称：").append(parsed.name).append("\n版本：").append(parsed.version);
+        if (!parsed.description.isEmpty()) details.append("\n说明：").append(parsed.description);
+        details.append("\n\n匹配规则（原文）：\n");
+        for (String pattern : parsed.matches) details.append(pattern).append('\n');
+        if (!parsed.excludeMatches.isEmpty()) { details.append("\n排除规则（原文）：\n"); for (String pattern : parsed.excludeMatches) details.append(pattern).append('\n'); }
+        details.append("\n风险：脚本可读取、更改并通过网页自身网络权限发送匹配网站的数据；脚本与网页处于同一执行环境，不与网站隔离。Mica 不提供 GM_*、原生桥、文件或特权联网权限。仅安装你审查并信任的源码。\n\n安装后默认禁用，需另行启用并刷新网页；取消不会安装。");
+        final boolean[] replied = {false};
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("安装用户脚本？").setMessage(details.toString())
+            .setNegativeButton("取消",(d,w) -> {})
+            .setPositiveButton("安装（默认禁用）",(d,w) -> {
+                if (replied[0]) return; replied[0] = true;
+                try {
+                    if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) { reply(requestId,null,null); return; }
+                    Object installed = userScripts.install(parsed); scriptsChanged(); reply(requestId,installed,null);
+                } catch (Exception error) { reply(requestId,null,SafeHttp.error(error)); }
+            }).create();
+        pendingInstall = dialog;
+        dialog.setOnDismissListener(d -> { pendingInstall = null; if (!replied[0]) { replied[0] = true; reply(requestId,null,null); } });
+        dialog.show(); dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
+    }
+    private static boolean hasBoolean(JsonObject payload, String key) {
+        return payload.has(key) && payload.get(key).isJsonPrimitive() && payload.get(key).getAsJsonPrimitive().isBoolean();
+    }
+    private void updateSettings(JsonObject payload) {
+        for (String key : List.of("developerMode","webDebugging")) if (payload.has(key) && !hasBoolean(payload,key)) throw new IllegalArgumentException("开发者设置必须为布尔值");
+        boolean developer = hasBoolean(payload,"developerMode") ? payload.get("developerMode").getAsBoolean() : Boolean.TRUE.equals(settings.get("developerMode"));
+        if (hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean() && !developer) throw new IllegalStateException("请先开启开发者模式，再临时开启 WebView 调试");
+        String theme = string(payload,"theme",""); if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme);
+        int connections = (int) number(payload,"connections",connectionCount); if (List.of(2,4,8,16).contains(connections)) { connectionCount = connections; settings.put("connections",connections); }
+        String engine = string(payload,"searchEngine",""); if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine);
+        if (hasBoolean(payload,"restoreSession")) settings.put("restoreSession",payload.get("restoreSession").getAsBoolean());
+        settings.put("developerMode",developer);
+        if (!developer || hasBoolean(payload,"webDebugging") && !payload.get("webDebugging").getAsBoolean()) {
+            setWebDebugging(false); if (pendingDebugging != null) pendingDebugging.cancel();
+        }
+        applyNativeTheme(); saveLocal(); saveSession(); changed();
+    }
+    private void setWebDebugging(boolean enabled) {
+        boolean allowed = enabled && foreground && Boolean.TRUE.equals(settings.get("developerMode"));
+        settings.put("webDebugging",allowed); webDebuggingEnabled = allowed;
+        WebView.setWebContentsDebuggingEnabled(allowed);
+    }
+    private void confirmWebDebugging(String requestId) {
+        if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) throw new IllegalStateException("请在浏览器前台确认调试");
+        if (!Boolean.TRUE.equals(settings.get("developerMode"))) throw new IllegalStateException("请先开启开发者模式");
+        if (webDebuggingEnabled) { reply(requestId,null,null); return; }
+        if (pendingDebugging != null || pendingInstall != null) throw new IllegalStateException("请先处理当前原生确认框");
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("临时开启全部 WebView 调试？")
+            .setMessage("警告：Android 的此开关对本进程的所有 WebView 生效，包括浏览器可信界面、已打开网站及其中的数据，不仅是当前标签。调试电脑可读取或修改内容并操作可信界面。仅连接你信任的 USB 调试电脑，切勿在共享或不可信电脑上开启。\n\nMica 不启用网络调试端口；请使用 Android 系统 USB 调试并在桌面 Chrome 打开 chrome://inspect。离开应用、关闭开发者模式或重启应用后，本开关自动关闭。")
+            .setNegativeButton("取消",(d,w) -> {})
+            .setPositiveButton("仅本次开启",(d,w) -> { if (foreground && !destroyed && ui != null && UI_URL.equals(ui.getUrl())) setWebDebugging(true); })
+            .create();
+        pendingDebugging = dialog;
+        dialog.setOnDismissListener(d -> { pendingDebugging = null; saveLocal(); changed(); reply(requestId,null,null); });
+        dialog.show(); dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
+    }
+    private boolean effectiveDarkTheme() {
+        String selected = String.valueOf(settings.getOrDefault("theme","system"));
+        return selected.equals("dark") || selected.equals("system") && (Resources.getSystem().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+    @SuppressWarnings("deprecation") private void applyNativeTheme() {
+        boolean dark = effectiveDarkTheme(); String selected = String.valueOf(settings.getOrDefault("theme","system"));
+        setTheme(dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
+        int night = dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+        Configuration config = new Configuration(getResources().getConfiguration());
+        config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | night;
+        if ((getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) != night) getResources().updateConfiguration(config,getResources().getDisplayMetrics());
+        if (Build.VERSION.SDK_INT >= 31) {
+            UiModeManager manager = getSystemService(UiModeManager.class);
+            int requested = selected.equals("dark") ? UiModeManager.MODE_NIGHT_YES : selected.equals("light") ? UiModeManager.MODE_NIGHT_NO
+                : manager == null ? (dark ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO) : manager.getNightMode();
+            if (requestedNightMode != requested) { requestedNightMode = requested; if (manager != null) manager.setApplicationNightMode(requested); }
+        }
+        int background = dark ? Color.rgb(24,28,35) : Color.rgb(243,244,247);
+        getWindow().setStatusBarColor(background); getWindow().setNavigationBarColor(background);
+        if (Build.VERSION.SDK_INT >= 29) { getWindow().setStatusBarContrastEnforced(false); getWindow().setNavigationBarContrastEnforced(false); }
+        int flags = getWindow().getDecorView().getSystemUiVisibility();
+        int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(dark ? flags & ~lightFlags : flags | lightFlags);
+        boolean changed = appliedNightMode == null || appliedNightMode != dark; appliedNightMode = dark;
+        if (root != null) { root.setBackgroundColor(background); if (changed) root.dispatchConfigurationChanged(config); }
+        if (ui != null) applyWebViewTheme(ui,dark);
+        for (Tab tab : tabs) if (tab.view != null) applyWebViewTheme(tab.view,dark);
+    }
+    @SuppressWarnings("deprecation") private static void applyWebViewTheme(WebView view, boolean dark) {
+        view.setBackgroundColor(dark ? Color.rgb(24,28,35) : Color.rgb(243,244,247));
+        // WebView derives prefers-color-scheme from its themed Android Context. Never invert site content.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.getSettings(),false);
+        if (Build.VERSION.SDK_INT <= 32 && WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) WebSettingsCompat.setForceDark(view.getSettings(),WebSettingsCompat.FORCE_DARK_OFF);
+    }
+    @Override public void onConfigurationChanged(Configuration config) { super.onConfigurationChanged(config); applyNativeTheme(); changed(); positionPages(); }
     private Object asyncDispatch(String action, JsonObject payload) throws Exception {
         switch (action) {
             case "download": if (payload.has("headers")) throw new IllegalArgumentException("不接受自定义下载请求头"); return downloads.add(string(payload,"url",""));
@@ -336,8 +457,10 @@ public final class MainActivity extends Activity {
         } changed();
     }
     private void loadState() {
-        settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("restoreSession",true);
-        try { JsonObject saved = SafeHttp.JSON.fromJson(preferences.getString("settings","{}"),JsonObject.class); if (saved != null) { String theme = string(saved,"theme","system"), engine = string(saved,"searchEngine","bing"); if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme); if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine); int count = (int) number(saved,"connections",8); if (List.of(2,4,8,16).contains(count)) connectionCount = count; settings.put("connections",connectionCount); if (saved.has("restoreSession") && saved.get("restoreSession").isJsonPrimitive() && saved.get("restoreSession").getAsJsonPrimitive().isBoolean()) settings.put("restoreSession",saved.get("restoreSession").getAsBoolean()); } } catch (Exception ignored) {}
+        settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("restoreSession",true); settings.put("developerMode",false); settings.put("webDebugging",false);
+        try { JsonObject saved = SafeHttp.JSON.fromJson(preferences.getString("settings","{}"),JsonObject.class); if (saved != null) { String theme = string(saved,"theme","system"), engine = string(saved,"searchEngine","bing"); if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme); if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine); int count = (int) number(saved,"connections",8); if (List.of(2,4,8,16).contains(count)) connectionCount = count; settings.put("connections",connectionCount); if (hasBoolean(saved,"restoreSession")) settings.put("restoreSession",saved.get("restoreSession").getAsBoolean()); if (hasBoolean(saved,"developerMode")) settings.put("developerMode",saved.get("developerMode").getAsBoolean()); } } catch (Exception ignored) {}
+        // Remote inspection is strictly opt-in for this foreground session, even in debug APKs.
+        settings.put("webDebugging",false);
         readRecords("bookmarks",bookmarks,2000); readRecords("history",history,2000);
     }
     private void readRecords(String key, List<Map<String,Object>> target, int limit) {
@@ -427,10 +550,11 @@ public final class MainActivity extends Activity {
         String left = x.group(4), right = y.group(4); if (java.util.Objects.equals(left,right)) return 0; if (left == null) return 1; if (right == null) return -1;
         String[] ls = left.split("\\.",-1), rs = right.split("\\.",-1); for (int i = 0; i < Math.max(ls.length,rs.length); i++) { if (i >= ls.length) return -1; if (i >= rs.length) return 1; if (ls[i].equals(rs[i])) continue; boolean ln = ls[i].matches("[0-9]+"), rn = rs[i].matches("[0-9]+"); if (ln && rn) return new BigInteger(ls[i]).compareTo(new BigInteger(rs[i])); if (ln != rn) return ln ? -1 : 1; return ls[i].compareTo(rs[i]); } return 0;
     }
-    @Override protected void onResume() { super.onResume(); foreground = true; if (ui != null) ui.onResume(); for (Tab tab : tabs) if (tab.view != null) tab.view.onResume(); positionPages(); }
-    @Override protected void onPause() { foreground = false; if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); positionPages(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); foreground = true; applyNativeTheme(); if (ui != null) ui.onResume(); for (Tab tab : tabs) if (tab.view != null) tab.view.onResume(); positionPages(); }
+    @Override protected void onPause() { foreground = false; setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); changed(); positionPages(); super.onPause(); }
     @Override public void onBackPressed() { Tab tab = active(); if (tab != null && tab.view != null && viewportVisible && tab.view.canGoBack()) { tab.error = ""; tab.view.goBack(); } else if (tab != null && viewportVisible && !HOME.equals(tab.url)) navigate(tab,HOME); else super.onBackPressed(); }
     @Override protected void onDestroy() {
+        setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> { try { proxy.disconnect(); } catch (Exception ignored) {} }); operations.shutdown();
         for (Tab tab : tabs) if (tab.view != null) { tab.view.stopLoading(); root.removeView(tab.view); tab.view.destroy(); } tabs.clear();
         if (ui != null) { ui.removeJavascriptInterface("MicaAndroid"); ui.stopLoading(); root.removeView(ui); ui.destroy(); ui = null; } main.removeCallbacksAndMessages(null); super.onDestroy();

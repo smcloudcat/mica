@@ -21,4 +21,7 @@ android/ignored-metadata-test.cjs
 android/signing.properties
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.clixml
 .DS_Store

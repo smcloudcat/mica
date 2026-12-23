@@ -37,7 +37,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.1.0-dev`、应用 ID 为 `cn.czzu.mica.dev`。这是本机调试密钥签名的可安装开发预览版，不是正式签名生产包。CI 使用临时 debug key，不同 CI APK 之间可能无法直接覆盖安装；正式发布前需要仓库 Secrets 中持久化且妥善保护的 Android release 签名，不要把 keystore 或密码提交进 Git。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.2.0-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -46,13 +46,35 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 测试应明确确认：普通网页 HTTPS 导航、Android WebView `PROXY_OVERRIDE` 启停、Range 和不支持 Range 的下载、多标签页互切、退到后台后的状态及进程清理。当前预览版默认拒绝摄像头/麦克风/定位，Android 网页文件上传尚未开放；Android 下载限应用前台，退后台自动暂停，跨进程重启会安全重新开始，不能承诺后台常驻下载。
 
+## Android 发布签名（无需购买证书）
+
+发布 APK 的身份为 `cn.czzu.mica`，`0.2.0` 对应 `versionCode=2`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+
+```bash
+node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
+```
+
+校验独立检查 applicationId、版本名/码、非调试属性、APK v2/v3 签名及持久证书 SHA-256（`resources/android-release-certificate.sha256` 是可公开指纹，不是私钥）。本机 Windows 可使用 `scripts/android-release.ps1 -Initialize` 创建**仓库外**持久 PKCS12 身份，`-Build` 仅在当前构建进程解封密码并构建/验签；已有目录绝不覆盖。默认目录为用户主目录 `.mica-signing/mica-release`。初始化由使用者明确执行，不会在 npm/CI 中自动生成发布身份。
+
+**必须另行安全备份私钥及可恢复的密码。** 当前密码以 Windows DPAPI CurrentUser 保护，只能由当前 Windows 账户/机器解封；复制 `.clixml` 到新电脑不等于密码备份。重装系统、丢失账户或密钥都可能使已安装发布版无法继续更新。不要将整个签名目录放进安装包、Git 或日志。本仓库不自动上传密钥到 GitHub；云端签名 job 仅在 workflow_dispatch 显式选择 `signed_android=true` 时使用 `android-release` 环境，需要维护者设置环境审批保护与 `MICA_KEYSTORE_BASE64`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_PASSWORD`、`MICA_KEY_ALIAS` Secrets；未设置会失败，不能自动生成临时发布密钥。默认云端构建仍是隔离 `.dev` 开发包，签名 job 不会公开 Release。签名仅标识同一发布者，不等于商店上架、独立安全审计或已完成跨版本升级验收。
+
+## 开发者模式、脚本插件与主题
+
+设置内可选「日间／夜间／跟随系统」，快捷按钮按实际生效的明暗状态切换。浏览器外观与原生窗口配色同步；网页是否提供深色样式仍由站点支持决定，不强制反转颜色。
+
+开发者模式默认关闭。Windows 的 F12／Ctrl+Shift+I 与「检查当前网页」只检查当前 HTTP(S) 网页，不向网页提供原生桥。Android 可在开发者模式下单独开启本次会话的 WebView 调试；这会开放**所有 WebView（含浏览器 UI）**给已授权的调试电脑，应仅在信任的本机 USB 调试环境使用。退到后台、重启或关闭开发者模式后自动关闭，不会把发布 APK 标成 debuggable。
+
+插件首版是双端 `.user.js` 用户脚本，**不是 Chrome 商店扩展，也不是完整 Tampermonkey/GM 运行环境**。支持粘贴源码、预览名称/匹配网站、原生安装确认、默认禁用、逐项启停和移除。Windows 另支持选取本地脚本文件，Android 可粘贴文本。每个脚本最多 256 KiB、最多 50 个。仅支持 `@match`／`@exclude-match`、`@grant none`、`@run-at document-end` 或 `document-idle`（均在文档加载后执行），不执行 `@require`、`@resource`、远程更新或 GM 特权接口。通配匹配使用路径和查询部分（不含片段），只执行顶层 HTTP(S) 网页，排除本地/保留 IP 和浏览器 UI；不进行 DNS 层的网络隔离承诺。
+
+**脚本与网页共享页面环境，可以读取、修改及通过网页能力发送所匹配网站的数据；请只安装信任的源码。** 脚本不会获得 Node、文件系统、原生桥或证书豁免能力。禁用或移除仅影响后续加载，已执行的脚本无法自动撤回，需要重新加载网页。
+
 ## Windows 安装包与发行版
 
 ```powershell
 npm run dist:win
 ```
 
-需本地能下载与运行 electron-builder 对应 Electron x64 二进制、完整构建 NSIS 依赖。每次构建写入全新的 `release/windows-<唯一后缀>/`，不会清理或复用旧的 `release/win-unpacked`；最新成功产物路径记录在 `release/windows-build.json`。独立目录包含安装器、SHA-256、构建 manifest、对应内核源码和许可；保留整个目录以便核验。安装包提供安装目录选项和标准 Windows 安装流程。当前生成物**未进行代码签名**，受信任的 Authenticode 证书及签名 CI 流程尚未配置；Windows SmartScreen 可能提示风险。
+需本地能下载与运行 electron-builder 对应 Electron x64 二进制、完整构建 NSIS 依赖。每次构建写入全新的 `release/windows-<唯一后缀>/`，不会清理或复用旧的 `release/win-unpacked`；最新成功产物路径记录在 `release/windows-build.json`。独立目录包含安装器、SHA-256、构建 manifest、对应内核源码和许可；保留整个目录以便核验。安装包提供安装目录选项和标准 Windows 安装流程。当前生成物**未进行代码签名**，不要求购买证书即可构建；请从本仓库来源获取并核验 SHA-256。Windows SmartScreen／智能应用控制可能阻止未签名程序，项目不会关闭这些保护、安装自签根证书或保证不出现未知发布者。自签名不等于公开可信签名；可另行评估符合 Microsoft Store 要求的 MSIX 发行（不是让现有 EXE 自动获得免费签名），本轮未上架。
 
 在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后仍只创建**预发布草稿**，不会自动公开或变成正式版。正式 Android 发行还需要持久 release 签名、递增的 `versionCode`、覆盖安装与数据保留验收；仅修改 tag 不满足这些条件。
 

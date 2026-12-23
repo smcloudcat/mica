@@ -1,6 +1,6 @@
 {
   "name": "mica-browser",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Mica — a calm, cross-platform browser with built-in Clash profiles and parallel downloads",
   "main": "desktop/main.cjs",
@@ -21,6 +21,8 @@
     "cores": "node scripts/fetch-cores.cjs",
     "android:sync": "node scripts/sync-android.cjs",
     "android:build": "npm run build && npm run android:sync && node scripts/android-build.cjs",
+    "android:release": "npm run build && npm run android:sync && node scripts/android-build.cjs testReleaseUnitTest assembleRelease",
+    "android:verify": "node scripts/verify-android.cjs",
     "dist:win": "npm run build && node scripts/build-windows.cjs",
     "check:legal": "node scripts/check-legal.cjs",
     "check:release": "node scripts/verify-release.cjs",

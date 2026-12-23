@@ -16,9 +16,10 @@ const fsp = fs.promises;
 const path = require("node:path");
 const crypto = require("node:crypto");
 const liveProxyTest = process.argv.includes("--live-proxy-test");
+const featureTestEnabled = process.argv.includes("--feature-test");
 let liveSubscription = liveProxyTest ? process.env.MICA_TEST_SUBSCRIPTION : null;
 if (liveProxyTest) delete process.env.MICA_TEST_SUBSCRIPTION;
-if (process.argv.includes("--smoke-test") || liveProxyTest)
+if (process.argv.includes("--smoke-test") || liveProxyTest || featureTestEnabled)
   app.setPath(
     "userData",
     path.join(app.getPath("temp"), `mica-smoke-${crypto.randomUUID()}`),
@@ -33,6 +34,14 @@ const {
   publicAddress,
   publicHostname,
 } = require("../shared/core.cjs");
+const {
+  parseUserScript,
+  matchesUserScript,
+  buildUserScriptInjection,
+  MAX_USER_SCRIPTS,
+  MAX_USER_SCRIPT_STORAGE_BYTES,
+  USER_SCRIPT_ID,
+} = require("../shared/userscripts.cjs");
 const { DownloadManager } = require("./downloads.cjs");
 const isDev = !app.isPackaged && process.argv.includes("--dev");
 const isAndroid = process.platform === "android";
@@ -54,6 +63,8 @@ let mainWindow = null,
       connections: 8,
       searchEngine: "bing",
       restoreSession: true,
+      developerMode: false,
+      webDebugging: false,
     },
   };
 const WEB_PARTITION = "persist:mica-browser-v1";
@@ -62,7 +73,12 @@ const DEFAULT_SETTINGS = {
   connections: 8,
   searchEngine: "bing",
   restoreSession: true,
+  developerMode: false,
+  webDebugging: false,
 };
+// Code is kept separately from the public state/snapshot and from browser settings.
+let userScripts = [];
+let userScriptStorageBlocked = false;
 const lockedHosts = new Set();
 let coreProcess = null,
   coreController = null,
@@ -84,6 +100,7 @@ function snapshot() {
     platform: "windows",
     version: app.getVersion(),
     ...state,
+    scripts: userScripts.map(userScriptSummary),
     profiles: state.profiles.map((p) => ({
       id: p.id,
       name: p.name,
@@ -110,10 +127,10 @@ function emitSnapshot() {
 function dataPath(...p) {
   return path.join(app.getPath("userData"), ...p);
 }
-function atomicJson(file, data) {
+function atomicJson(file, data, space = 2) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(data, null, 2));
+  fs.writeFileSync(temp, JSON.stringify(data, null, space), { mode: 0o600 });
   fs.renameSync(temp, file);
 }
 function loadJson(file, fallback, validate = (v) => v) {
@@ -121,6 +138,129 @@ function loadJson(file, fallback, validate = (v) => v) {
     return validate(JSON.parse(fs.readFileSync(file, "utf8")));
   } catch {
     return fallback;
+  }
+}
+function userScriptMetadata(script) {
+  return {
+    name: script.name,
+    version: script.version,
+    description: script.description,
+    matches: [...script.matches],
+    excludeMatches: [...script.excludeMatches],
+  };
+}
+function userScriptSummary(script) {
+  return { id: script.id, ...userScriptMetadata(script), enabled: script.enabled };
+}
+function validateUserScriptRecords(records) {
+  if (!Array.isArray(records) || records.length > MAX_USER_SCRIPTS)
+    throw new Error("用户脚本存储格式或数量无效");
+  const ids = new Set();
+  return records.map((record) => {
+    if (!record || typeof record !== "object" || Array.isArray(record) ||
+        typeof record.id !== "string" || !USER_SCRIPT_ID.test(record.id) ||
+        ids.has(record.id) || typeof record.enabled !== "boolean")
+      throw new Error("用户脚本存储记录无效或 ID 重复");
+    ids.add(record.id);
+    return { id: record.id, enabled: record.enabled, ...parseUserScript(record.source) };
+  });
+}
+function loadUserScripts() {
+  let fd;
+  try {
+    fd = fs.openSync(dataPath("userscripts.json"), "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_USER_SCRIPT_STORAGE_BYTES)
+      throw new Error("用户脚本存储超过大小限制");
+    // A fixed-size read also bounds memory if the file grows between stat and read.
+    const bytes = Buffer.alloc(MAX_USER_SCRIPT_STORAGE_BYTES + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    if (size > MAX_USER_SCRIPT_STORAGE_BYTES) throw new Error("用户脚本存储超过大小限制");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+    userScripts = validateUserScriptRecords(JSON.parse(text));
+    userScriptStorageBlocked = false;
+  } catch (error) {
+    userScripts = [];
+    userScriptStorageBlocked = error.code !== "ENOENT";
+    // Do not reveal source, matched URLs, or corrupt file contents in logs.
+    if (userScriptStorageBlocked) console.warn("User script storage was not loaded; original file preserved.");
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+function saveUserScripts(next) {
+  if (userScriptStorageBlocked)
+    throw new Error("用户脚本存储损坏或超限，已保留原文件；请先备份并修复 userscripts.json");
+  const validated = validateUserScriptRecords(next);
+  const records = validated.map(({ id, enabled, source }) => ({ id, enabled, source }));
+  const text = JSON.stringify(records);
+  if (Buffer.byteLength(text, "utf8") > MAX_USER_SCRIPT_STORAGE_BYTES)
+    throw new Error("用户脚本存储超过 16 MiB 限制");
+  atomicJson(dataPath("userscripts.json"), records, 0);
+  userScripts = validated;
+}
+function userScriptById(id) {
+  if (typeof id !== "string" || !USER_SCRIPT_ID.test(id)) throw new Error("用户脚本 ID 无效");
+  const script = userScripts.find((item) => item.id === id);
+  if (!script) throw new Error("用户脚本不存在");
+  return script;
+}
+async function installUserScript(source) {
+  const parsed = parseUserScript(source);
+  if (userScriptStorageBlocked) throw new Error("用户脚本存储未通过校验，请先修复原文件");
+  if (userScripts.length >= MAX_USER_SCRIPTS) throw new Error("用户脚本最多安装 50 个，请先移除一些脚本");
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    title: "安装用户脚本",
+    message: `是否安装用户脚本“${parsed.name}”？`,
+    detail: [
+      "此脚本可以读取、修改和发送匹配网站的数据，并非与网站隔离的沙箱；只应安装您已审阅且信任的代码。",
+      "它使用网站主世界的普通网页权限，不提供 Node、预加载、GM 或原生 API；这不是 Chrome 扩展。",
+      "安装后默认关闭。所有脚本仅在顶层 HTTP／HTTPS 网页加载完成后执行；仅做主机语法及字面 IP 检查，不保证域名解析为公网地址。",
+      "启用、关闭或移除后都需要重新加载网页；不能撤销当前页面中已执行的 JavaScript。",
+      "",
+      "匹配网站／路径：", ...parsed.matches,
+      ...(parsed.excludeMatches.length ? ["", "排除网站／路径：", ...parsed.excludeMatches] : []),
+    ].join("\n"),
+    buttons: ["取消", "安装（默认关闭）"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  if (response !== 1) return null;
+  // Another confirmation may have completed while this native dialog was open.
+  if (userScripts.length >= MAX_USER_SCRIPTS) throw new Error("用户脚本数量已达 50 个上限");
+  const script = { id: crypto.randomUUID(), enabled: false, ...parsed };
+  saveUserScripts([...userScripts, script]);
+  emitSnapshot();
+  notify("用户脚本已安装，默认关闭；启用后请重新加载网页。");
+  return userScriptSummary(script);
+}
+async function injectUserScripts(tab) {
+  const wc = tab.view?.webContents;
+  if (!wc || wc.isDestroyed() || tab.url === "mica://newtab" || tab.error || wc.isLoadingMainFrame()) return;
+  const expectedUrl = wc.getURL();
+  const frame = wc.mainFrame;
+  for (const script of [...userScripts]) {
+    if (script.enabled !== true || !matchesUserScript(script, expectedUrl)) continue;
+    if (wc.isDestroyed() || wc.isLoadingMainFrame() || wc.getURL() !== expectedUrl ||
+        wc.mainFrame !== frame || tab.url === "mica://newtab" || tab.error) return;
+    // Changes take effect on the next document, never by executing in response to a UI toggle.
+    if (!userScripts.some((item) => item.id === script.id && item.enabled)) continue;
+    try {
+      const code = buildUserScriptInjection(script, expectedUrl);
+      if (!code) continue;
+      const result = await frame.executeJavaScript(code, false);
+      if (result === "failed") notify("有用户脚本未能执行；请检查脚本兼容性后重新加载网页。");
+    } catch {
+      if (!wc.isDestroyed() && wc.getURL() === expectedUrl && !wc.isLoadingMainFrame())
+        notify("有用户脚本未能执行；请检查脚本兼容性后重新加载网页。");
+    }
   }
 }
 function validExternal(value, { httpsOnly = false } = {}) {
@@ -339,8 +479,50 @@ function loadProfiles() {
       console.error("Failed to load profile metadata:", error.message);
   }
 }
-function chromiumFontScale() {
-  return state.settings.theme === "system" ? "default" : state.settings.theme;
+function resolvedAppearance() {
+  return state.settings.theme === "dark" ||
+    (state.settings.theme === "system" && nativeTheme.shouldUseDarkColors)
+    ? "dark" : "light";
+}
+function applyTheme() {
+  // This changes prefers-color-scheme and native controls, not arbitrary website CSS.
+  // Avoid assigning themeSource from the `updated` handler unless it actually changed.
+  if (nativeTheme.themeSource !== state.settings.theme) nativeTheme.themeSource = state.settings.theme;
+  const dark = resolvedAppearance() === "dark";
+  if (mainWindow && !mainWindow.isDestroyed())
+    mainWindow.setBackgroundColor(dark ? "#202630" : "#e8ecf2");
+  for (const tab of state.tabs) {
+    if (tab.view && !tab.view.webContents.isDestroyed())
+      tab.view.setBackgroundColor(dark ? "#202630" : "#ffffff");
+  }
+}
+function webpageDevToolsTarget() {
+  const tab = activeTab();
+  const wc = tab?.view?.webContents;
+  if (!tab || tab.url === "mica://newtab" || tab.error || !wc ||
+      wc === mainWindow?.webContents || wc.isDestroyed() ||
+      !validTabUrl(tab.url) || !validTabUrl(wc.getURL())) return null;
+  return wc;
+}
+function openPageDevTools() {
+  if (!state.settings.developerMode) throw new Error("请先在设置中开启开发者模式");
+  const wc = webpageDevToolsTarget();
+  if (!wc) throw new Error("只能检查当前已打开的普通网页，不能检查首页或浏览器界面");
+  wc.openDevTools({ mode: "detach" });
+  return null;
+}
+function closePageDevTools() {
+  for (const tab of state.tabs) {
+    const wc = tab.view?.webContents;
+    if (wc && !wc.isDestroyed() && wc.isDevToolsOpened()) wc.closeDevTools();
+  }
+}
+function developerShortcut(event, input) {
+  const key = input.key.toLowerCase();
+  if (key !== "f12" && !((input.control || input.meta) && input.shift && !input.alt && key === "i")) return false;
+  event.preventDefault();
+  try { openPageDevTools(); } catch (error) { notify(error.message); }
+  return true;
 }
 function publishSnapshotSoon() {
   setTimeout(() => emitSnapshot(), 120);
@@ -422,11 +604,16 @@ function createMicaMenu() {
       submenu: [
         { role: "togglefullscreen" },
         { type: "separator" },
-        { role: "toggleDevTools" },
+        {
+          label: "当前网页开发者工具",
+          enabled: state.settings.developerMode,
+          click: () => {
+            try { openPageDevTools(); } catch (error) { notify(error.message); }
+          },
+        },
       ],
     },
   ];
-  if (!isDev) template[4].submenu.pop();
   return Menu.buildFromTemplate(template);
 }
 function configurePermissions(ses) {
@@ -506,7 +693,13 @@ function attachView(tab) {
     },
   });
   tab.view = wv;
+  wv.setBackgroundColor(resolvedAppearance() === "dark" ? "#202630" : "#ffffff");
   const wc = wv.webContents;
+  // Always allow the native devtools capability here; every entry point is guarded below.
+  // This permits disabling/re-enabling developer mode without recreating a webpage.
+  wc.on("devtools-opened", () => {
+    if (!state.settings.developerMode || wc !== webpageDevToolsTarget()) wc.closeDevTools();
+  });
   wc.setWindowOpenHandler(({ url }) => {
     try {
       newTab(url);
@@ -590,6 +783,7 @@ function attachView(tab) {
   });
   wc.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
+    if (developerShortcut(event, input)) return;
     if ((input.control || input.meta) && input.key.toLowerCase() === "l") {
       event.preventDefault();
       mainWindow.webContents.focus();
@@ -616,7 +810,10 @@ function attachView(tab) {
   wc.on("destroyed", () => windowViews.delete(tab.id));
   wc.on("did-finish-load", () => {
     if (tab.id === state.activeId) positionViews();
+    // Chromium can still report isLoadingMainFrame() during did-finish-load;
+    // defer to did-stop-loading below, which also covers full document reloads.
   });
+  wc.on("did-stop-loading", () => { void injectUserScripts(tab); });
   wc.once("did-finish-load", () => {
     void wc.setVisualZoomLevelLimits(1, 3).catch(() => {});
   });
@@ -677,6 +874,7 @@ async function navigateTab(tab, input) {
   if (url === "mica://newtab") {
     tab.url = url;
     tab.view?.webContents.stop();
+    tab.view?.webContents.closeDevTools();
     tab.view?.webContents.loadURL('about:blank').catch(()=>{});
     tab.title = "新标签页";
     tab.loading = false;
@@ -996,6 +1194,8 @@ function initializeState() {
     searchEngine:
       settings.searchEngine === "duckduckgo" ? "duckduckgo" : "bing",
     restoreSession: settings.restoreSession !== false,
+    developerMode: settings.developerMode === true,
+    webDebugging: settings.webDebugging === true,
   };
   state.bookmarks = Array.isArray(saved.bookmarks)
     ? saved.bookmarks
@@ -1012,6 +1212,7 @@ function initializeState() {
     0,
     5000,
   );
+  loadUserScripts();
   loadProfiles();
   createDownloadManager();
 }
@@ -1046,14 +1247,7 @@ async function initializeTabs() {
   await navigateTab(state.tabs[0], state.tabs[0].url);
 }
 function createWindow() {
-  const appearance =
-    state.settings.theme === "dark"
-      ? "dark"
-      : state.settings.theme === "light"
-        ? "light"
-        : nativeTheme.shouldUseDarkColors
-          ? "dark"
-          : "light";
+  const appearance = resolvedAppearance();
   mainWindow = new BrowserWindow({
     width: 1430,
     height: 960,
@@ -1069,6 +1263,7 @@ function createWindow() {
     visualEffectState: "active",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
+      devTools: false,
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -1092,6 +1287,7 @@ function createWindow() {
   );
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
+    if (developerShortcut(event, input)) return;
     if ((input.control || input.meta) && input.key === "j") {
       event.preventDefault();
       send({ type: "ui", command: "downloads" });
@@ -1237,6 +1433,27 @@ async function dispatch(action, payload = {}) {
       await fsp.rm(dataPath("history.json"), { force: true });
       emitSnapshot();
       return null;
+    case "previewUserScript":
+      return userScriptMetadata(parseUserScript(payload.source));
+    case "installUserScript":
+      return installUserScript(payload.source);
+    case "setUserScriptEnabled": {
+      const script = userScriptById(payload.id);
+      if (typeof payload.enabled !== "boolean") throw new Error("用户脚本启用状态必须为布尔值");
+      saveUserScripts(userScripts.map((item) => item.id === script.id ? { ...item, enabled: payload.enabled } : item));
+      emitSnapshot();
+      notify(payload.enabled ? "用户脚本已启用；请重新加载网页以运行。" : "用户脚本已关闭；已运行的代码需重新加载网页才会消失。");
+      return null;
+    }
+    case "removeUserScript": {
+      const script = userScriptById(payload.id);
+      saveUserScripts(userScripts.filter((item) => item.id !== script.id));
+      emitSnapshot();
+      notify("用户脚本已移除；已运行的代码需重新加载网页才会消失。");
+      return null;
+    }
+    case "openDevTools":
+      return openPageDevTools();
     case "settings": {
       const next = { ...state.settings };
       if (["light", "dark", "system"].includes(payload.theme))
@@ -1247,21 +1464,17 @@ async function dispatch(action, payload = {}) {
         next.searchEngine = payload.searchEngine;
       if (typeof payload.restoreSession === "boolean")
         next.restoreSession = payload.restoreSession;
+      if (typeof payload.developerMode === "boolean")
+        next.developerMode = payload.developerMode;
+      if (typeof payload.webDebugging === "boolean")
+        next.webDebugging = payload.webDebugging;
+      if (!next.developerMode) next.webDebugging = false;
+      const developerModeChanged = next.developerMode !== state.settings.developerMode;
       state.settings = next;
       saveBrowserState();
-      if (mainWindow) {
-        mainWindow.setBackgroundColor(
-          next.theme === "dark" ? "#202630" : "#e8ecf2",
-        );
-        if (state.proxy.enabled)
-          partition
-            .setProxy({
-              proxyRules:
-                "http=127.0.0.1:17890;https=127.0.0.1:17890;socks5=127.0.0.1:17890",
-              proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
-            })
-            .catch(() => {});
-      }
+      if (!next.developerMode) closePageDevTools();
+      if (developerModeChanged) Menu.setApplicationMenu(createMicaMenu());
+      applyTheme();
       emitSnapshot();
       return null;
     }
@@ -1392,6 +1605,167 @@ async function dispatch(action, payload = {}) {
       throw new Error("不支持的操作");
   }
 }
+async function featureTest() {
+  const assert = require("node:assert/strict");
+  let featureUrl = "https://feature.mica.example/demo?mode=local#test";
+  let featureDocument = 0;
+  const page = "<!doctype html><meta charset=utf-8><title>Mica local feature fixture</title><body><h1>Local fixture</h1><script>window.__micaPageMarker='main-world';</script></body>";
+  // No DNS, subscriptions, release API or external servers are used by this opt-in test.
+  const respond = (request) => {
+    const url = new URL(request.url);
+    if (url.hostname !== "feature.mica.example") throw new Error("FEATURE_UNEXPECTED_NETWORK");
+    return new Response(page, { headers: { "content-type": "text/html; charset=utf-8" } });
+  };
+  partition.protocol.handle("https", respond);
+  partition.protocol.handle("http", respond);
+  const originalDialog = dialog.showMessageBox;
+  let confirmInstall = false;
+  let installConfirmations = 0;
+  dialog.showMessageBox = async (_owner, options) => {
+    assert.equal(options.title, "安装用户脚本");
+    assert.equal(options.defaultId, 0);
+    assert.equal(options.cancelId, 0);
+    assert.match(options.detail, /并非与网站隔离的沙箱/);
+    assert.match(options.detail, /https:\/\/feature\.mica\.example\/\*/);
+    installConfirmations++;
+    return { response: confirmInstall ? 1 : 0 };
+  };
+  const waitFor = async (wc, expression, label = "condition") => {
+    const result = await wc.executeJavaScript(`new Promise((resolve) => {
+      const end = Date.now() + 10000;
+      const check = () => { try { if (${expression}) return resolve(true); } catch {}
+        if (Date.now() >= end) return resolve(false); setTimeout(check, 25); };
+      check();
+    })`);
+    assert.equal(result, true, `FEATURE_CONDITION_TIMEOUT_${label}`);
+  };
+  const eventAfter = (emitter, name, action) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { emitter.removeListener(name, done); reject(new Error(`FEATURE_EVENT_TIMEOUT_${name}`)); }, 10000);
+    function done() { clearTimeout(timer); resolve(); }
+    emitter.once(name, done);
+    try { action(); } catch (error) { clearTimeout(timer); emitter.removeListener(name, done); reject(error); }
+  });
+  try {
+    if (mainWindow.webContents.isLoadingMainFrame()) await new Promise((resolve, reject) => {
+      mainWindow.webContents.once("did-finish-load", resolve);
+      mainWindow.webContents.once("did-fail-load", () => reject(new Error("FEATURE_UI_LOAD_FAILED")));
+    });
+    await waitFor(mainWindow.webContents, "document.querySelector('[data-testid=\"open-scripts\"]')", "ui-ready");
+    assert.equal(state.settings.developerMode, false);
+    assert.equal(state.settings.webDebugging, false);
+    await assert.rejects(dispatch("openDevTools"), /开发者模式/);
+    const tab = activeTab();
+    const loadFixture = async () => {
+      featureUrl = `https://feature.mica.example/demo?mode=local&document=${++featureDocument}#test`;
+      await eventAfter(tab.view.webContents, "did-stop-loading", () => { void navigateTab(tab, featureUrl); });
+    };
+    await loadFixture();
+    assert.equal(tab.error, "");
+    const wc = tab.view.webContents;
+    assert.equal(await wc.executeJavaScript("typeof window.mica + ':' + typeof require + ':' + typeof process"), "undefined:undefined:undefined");
+    const source = [
+      "// ==UserScript==", "// @name Mica local feature fixture", "// @version 1.0.0",
+      "// @match https://feature.mica.example/*", "// @grant none", "// @run-at document-end", "// @noframes",
+      "// ==/UserScript==", "window.__micaFeatureRuns=(window.__micaFeatureRuns||0)+1;",
+      "document.body.dataset.micaFeature=window.__micaPageMarker;",
+    ].join("\n");
+    const preview = await dispatch("previewUserScript", { source });
+    assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "matches", "name", "version"]);
+    assert.equal(await dispatch("installUserScript", { source }), null);
+    assert.equal(snapshot().scripts.length, 0);
+    confirmInstall = true;
+    const script = await dispatch("installUserScript", { source });
+    assert.equal(script.enabled, false);
+    assert.equal(installConfirmations, 2);
+    assert.equal(JSON.stringify(snapshot()).includes("__micaFeatureRuns"), false);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(dataPath("userscripts.json"), "utf8"))[0]).sort(), ["enabled", "id", "source"]);
+    loadUserScripts();
+    assert.equal(userScripts[0].enabled, false);
+    await dispatch("setUserScriptEnabled", { id: script.id, enabled: true });
+    assert.equal(await wc.executeJavaScript("window.__micaFeatureRuns||0"), 0, "FEATURE_SCRIPT_UNEXPECTEDLY_ACTIVE");
+    await loadFixture();
+    await waitFor(wc, "window.__micaFeatureRuns===1", "script-injected");
+    assert.equal(await wc.executeJavaScript("document.body.dataset.micaFeature"), "main-world");
+    assert.equal(await wc.executeJavaScript(buildUserScriptInjection(userScripts[0], featureUrl)), "skipped");
+    assert.equal(await wc.executeJavaScript("window.__micaFeatureRuns"), 1);
+    const staleRunner = buildUserScriptInjection({ ...userScripts[0], id: crypto.randomUUID() }, featureUrl);
+    await wc.executeJavaScript("history.replaceState(null,'','/another')");
+    assert.equal(await wc.executeJavaScript(staleRunner), "skipped");
+    await dispatch("setUserScriptEnabled", { id: script.id, enabled: false });
+    assert.equal(await wc.executeJavaScript("window.__micaFeatureRuns"), 1);
+    await loadFixture();
+    assert.equal(await wc.executeJavaScript("window.__micaFeatureRuns||0"), 0, "FEATURE_SCRIPT_UNEXPECTEDLY_ACTIVE");
+    await dispatch("setUserScriptEnabled", { id: script.id, enabled: true });
+    await loadFixture();
+    await waitFor(wc, "window.__micaFeatureRuns===1", "script-injected");
+    await dispatch("removeUserScript", { id: script.id });
+    assert.equal(await wc.executeJavaScript("window.__micaFeatureRuns"), 1);
+    await loadFixture();
+    assert.equal(await wc.executeJavaScript("window.__micaFeatureRuns||0"), 0, "FEATURE_SCRIPT_UNEXPECTEDLY_ACTIVE");
+    assert.equal(snapshot().scripts.length, 0);
+    await dispatch("settings", { developerMode: true });
+    await eventAfter(wc, "devtools-opened", () => { void dispatch("openDevTools"); });
+    assert.equal(wc.isDevToolsOpened(), true);
+    assert.equal(mainWindow.webContents.isDevToolsOpened(), false);
+    // Electron omits the disabled devTools preference from its serialized snapshot.
+    // Verify the behavior directly rather than treating an omitted field as enabled.
+    mainWindow.webContents.openDevTools({ mode: "detach" });
+    assert.equal(mainWindow.webContents.isDevToolsOpened(), false, "FEATURE_TRUSTED_UI_DEVTOOLS_BLOCKED");
+    await eventAfter(wc, "devtools-closed", () => { void dispatch("settings", { developerMode: false }); });
+    assert.equal(wc.isDevToolsOpened(), false);
+    await assert.rejects(dispatch("openDevTools"), /开发者模式/);
+    for (const theme of ["dark", "light", "system"]) {
+      await dispatch("settings", { theme });
+      assert.equal(nativeTheme.themeSource, theme);
+      const dark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
+      await waitFor(wc, `matchMedia('(prefers-color-scheme: dark)').matches === ${dark}`, `web-theme-${theme}`);
+      await waitFor(mainWindow.webContents, `document.documentElement.dataset.theme === ${JSON.stringify(dark ? "dark" : "light")}`, `ui-theme-${theme}`);
+    }
+    await dispatch("settings", { developerMode: true });
+    await navigateTab(tab, "mica://newtab");
+    await assert.rejects(dispatch("openDevTools"), /普通网页/);
+    const inputEvent = { preventDefault() { this.prevented = true; }, prevented: false };
+    developerShortcut(inputEvent, { key: "F12" });
+    assert.equal(inputEvent.prevented, true);
+    assert.equal(mainWindow.webContents.isDevToolsOpened(), false);
+    await dispatch("settings", { developerMode: false });
+    send({ type: "ui", command: "scripts" });
+    await waitFor(mainWindow.webContents, "document.querySelector('[data-testid=\"script-source\"]')", "scripts-panel");
+    // Validate actual layout metrics at narrow and desktop widths, not just body overflow.
+    mainWindow.setMinimumSize(340, 500);
+    for (const width of [395, 627, 820, 1430]) {
+      mainWindow.setContentSize(width, 900);
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const viewport = await mainWindow.webContents.executeJavaScript("({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})");
+      console.log("MICA_FEATURE_VIEWPORT", JSON.stringify({requestedWidth:width,content:mainWindow.getContentBounds(),zoom:mainWindow.webContents.getZoomFactor(),...viewport}));
+      assert.ok(Math.abs(viewport.width - width) <= 1, `FEATURE_VIEWPORT_${width}`);
+      for (const panel of ["scripts", "settings"]) {
+        if (panel === "scripts") send({ type: "ui", command: "scripts" });
+        else await mainWindow.webContents.executeJavaScript("document.querySelector('[aria-label=\"偏好设置\"]').click()");
+        await waitFor(mainWindow.webContents, panel === "scripts" ? "document.querySelector('[data-testid=\"scripts-panel\"]')" : "document.querySelector('[data-testid=\"theme-light\"]')", `layout-panel-${panel}`);
+        const metrics = await mainWindow.webContents.executeJavaScript(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+          const selectors=['.app','.main-shell','.page-area','.panel-page'];
+          const boxes=selectors.map(selector=>{const el=document.querySelector(selector),r=el.getBoundingClientRect();return {selector,width:Math.round(r.width),scrollWidth:el.scrollWidth,clientWidth:el.clientWidth,height:el.clientHeight,scrollHeight:el.scrollHeight};});
+          const el=document.querySelector('.panel-page');el.scrollTop=80;
+          resolve({width:innerWidth,boxes,scrollTop:el.scrollTop});
+        })))`);
+        console.log("MICA_FEATURE_LAYOUT", JSON.stringify({ panel, ...metrics }));
+        for (const box of metrics.boxes) {
+          assert.ok(box.width <= viewport.width + 1, `FEATURE_LAYOUT_WIDTH_${panel}_${width}_${box.selector}`);
+          assert.ok(box.scrollWidth <= box.clientWidth + 1, `FEATURE_LAYOUT_OVERFLOW_${panel}_${width}_${box.selector}`);
+        }
+        const box = metrics.boxes.at(-1);
+        if (box.scrollHeight > box.height + 80) assert.ok(metrics.scrollTop > 0, `FEATURE_LAYOUT_SCROLL_${panel}_${width}`);
+      }
+    }
+    console.log(`MICA_FEATURES_OK version=${app.getVersion()} userscripts=validated developerMode=webpage-only theme=system-aware network=local-memory`);
+  } finally {
+    dialog.showMessageBox = originalDialog;
+    partition.protocol.unhandle("https");
+    partition.protocol.unhandle("http");
+  }
+  app.quit();
+}
 async function smokeTest() {
   await new Promise((resolve, reject) => {
     if (!mainWindow.webContents.isLoading()) return resolve();
@@ -1446,8 +1820,10 @@ async function smokeTest() {
 app.whenReady().then(async () => {
   try {
     if (process.platform === "win32") app.setAppUserModelId("cn.czzu.mica");
-    Menu.setApplicationMenu(createMicaMenu());
     initializeState();
+    applyTheme();
+    nativeTheme.on("updated", applyTheme);
+    Menu.setApplicationMenu(createMicaMenu());
     await initializePartition();
     createWindow();
     await initializeTabs();
@@ -1459,7 +1835,8 @@ app.whenReady().then(async () => {
         app.once("will-quit", () => powerSaveBlocker.stop(id));
       } catch {}
     }
-    if (liveProxyTest) {
+    if (featureTestEnabled) await featureTest();
+    else if (liveProxyTest) {
       const subscription = liveSubscription;
       liveSubscription = null;
       await require("./live-proxy-test.cjs").run({
@@ -1470,6 +1847,11 @@ app.whenReady().then(async () => {
       app.quit();
     } else if (process.argv.includes("--smoke-test")) await smokeTest();
   } catch (error) {
+    if (featureTestEnabled) {
+      console.error("MICA_FEATURES_FAILED", String(error?.message || "FEATURE_TEST_FAILURE").slice(0, 300));
+      app.exit(1);
+      return;
+    }
     if (liveProxyTest) {
       liveSubscription = null;
       console.error("MICA_PRIVATE_LIVE_FAILED", require("./live-proxy-test.cjs").safeError(error));

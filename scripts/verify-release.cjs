@@ -18,7 +18,7 @@ function validateReleaseInputs(pkg, gradle, ref = "") {
     throw new Error("Development APK must retain its separate .dev identity and -dev version.");
   if (ref.startsWith("refs/tags/") && ref !== `refs/tags/v${version}`)
     throw new Error(`Release tag ${ref} does not match application version v${version}.`);
-  return { version, versionCode, androidArtifact: `Mica-${version}-dev-Android-arm64.apk` };
+  return { version, versionCode, androidArtifact: `Mica-${version}-dev-Android-arm64.apk`, androidReleaseArtifact: `Mica-${version}-Android-arm64.apk` };
 }
 
 function main() {
@@ -28,7 +28,7 @@ function main() {
     process.env.GITHUB_REF || "",
   );
   if (process.env.GITHUB_OUTPUT)
-    fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${result.version}\nandroid_artifact=${result.androidArtifact}\n`);
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${result.version}\nandroid_artifact=${result.androidArtifact}\nandroid_release_artifact=${result.androidReleaseArtifact}\n`);
   console.log("RELEASE_INPUTS_OK", JSON.stringify(result));
   return result;
 }
