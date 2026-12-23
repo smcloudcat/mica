@@ -37,6 +37,13 @@ jobs:
       - name: Build install wizard without publishing
         id: windows
         run: npm run dist:win
+      - name: Test NSIS blocked upgrade, retry and profile preservation
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          MICA_WINDOWS_DIRECTORY: ${{ steps.windows.outputs.directory }}
+          MICA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/test-windows-installer.ps1
       - name: Verify packaged application starts
         timeout-minutes: 3
         shell: pwsh
