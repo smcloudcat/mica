@@ -50,7 +50,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
   const layout = async (panel, width) => {
     await wait(`document.querySelector('[data-testid="${panel}"]') && Math.abs(innerWidth-${width})<=1`);
     const overflow = await evaluate(`new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt');
+      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt,.tab-overview,.tab-card,.tw-card-tools,.page-find,.page-tools,.tool-card,.tool-qr,.tw-header');
       resolve([...boxes].filter(el=>el.scrollWidth>el.clientWidth+1 || el.getBoundingClientRect().right>innerWidth+1).map(el=>el.className));
     })))`);
     assert.deepEqual(overflow, [], `${panel} overflows ${width}px: ${overflow.join(',')}`);
@@ -68,7 +68,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       return res.end('window.unitLoaded = true;');
     }
     res.setHeader('Content-Type','text/html');
-    res.end(`<!doctype html><title>Local fixture</title><script src="http://cdn.${ad}:${server.address().port}/unit.js"></script><body>Local only</body>`);
+    res.end(`<!doctype html><title>Local fixture</title><script src="http://cdn.${ad}:${server.address().port}/unit.js"></script><body>Local only<p>Orbit one. Orbit two. Orbit three.</p></body>`);
   });
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
@@ -216,6 +216,82 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     assert.deepEqual(JSON.parse(fs.readFileSync(dataPath('history.json'),'utf8')),keep);
     await click('[aria-label="返回浏览"]');
     await waitForPage(normal);
+    // Exercise the actual Chromium find session, not the browser's UI document.
+    await shortcut('f');
+    await typeDraft('[data-testid="find-query"]', 'Orbit');
+    const countIs = text => wait(`document.querySelector('[data-testid="find-count"]')?.textContent===${JSON.stringify(text)}`);
+    await countIs('1 / 3');
+    await click('[aria-label="下一个匹配"]');
+    await countIs('2 / 3');
+    await click('[aria-label="上一个匹配"]');
+    await countIs('1 / 3');
+    await typeDraft('[data-testid="find-query"]', 'not-on-this-page');
+    await countIs('未找到');
+    for (const width of [395,627,820,1430]) {
+      window.setContentSize(width,900);
+      await layout('find-bar',width);
+      await waitForPage(normal);
+      const bottom = await evaluate(`document.querySelector('.page-find').getBoundingClientRect().bottom`);
+      assert.ok(window.contentView.children[0].getBounds().y >= Math.floor(bottom),'native view covers find bar');
+    }
+    await click('[aria-label="关闭查找"]');
+    await click('[data-testid="open-page-tools"]');
+    await click('[data-testid="zoom-in"]');
+    await wait(`document.querySelector('[data-testid="zoom-reset"]')?.textContent==='110%'`);
+    assert.ok(Math.abs(normal.getZoomFactor()-1.1)<0.001);
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath('site-zoom.json'),'utf8')),[[site,110]]);
+    await click('[data-testid="toggle-qr"]');
+    await wait(`document.querySelector('[data-testid="link-qr"] svg path')`);
+    assert.equal(await evaluate(`document.querySelector('.tool-link').textContent`),origin+'/back');
+    for (const width of [395,627,820,1430]) {
+      window.setContentSize(width,900);
+      await layout('page-tools',width);
+      assert.equal(window.contentView.children.length,0,'page tools cover the website');
+    }
+    await click('[data-testid="open-find"]');
+    await wait(`document.querySelector('[data-testid="find-query"]')?.value===''`);
+    await waitForPage(normal);
+    const firstExtra = await dispatch('newTab');
+    const secondExtra = await dispatch('newTab');
+    const extraView = await load('/cards',true);
+    await waitForPage(extraView);
+    assert.ok(Math.abs(extraView.getZoomFactor()-1.1)<0.001, 'same site restores zoom');
+    await wait(`!document.querySelector('.page-find') && document.querySelectorAll('.tab-row').length===3`);
+    await evaluate(`(()=>{
+      const rows=document.querySelectorAll('.tab-row'),dataTransfer=new DataTransfer();
+      const move=(row,type)=>row.dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));
+      move(rows[2],'dragstart');move(rows[1],'dragover');move(rows[1],'drop');move(rows[2],'dragend');
+    })()`);
+    await wait(`document.querySelectorAll('.tab-row')[1]?.dataset.tabId===${JSON.stringify(secondExtra)}`);
+    assert.deepEqual(snapshot().tabs.map(t=>t.id),[regular,secondExtra,firstExtra]);
+    window.setContentSize(395,900);
+    await click('[data-testid="mobile-tabs"]');
+    await click('.tab-card[data-active="true"] [data-testid="tab-move-next"]');
+    await wait(`document.querySelectorAll('.tab-card')[2]?.dataset.active==='true'`);
+    await click('.tab-card[data-active="true"] [data-testid="tab-pin"]');
+    await wait(`document.querySelector('.tab-card')?.dataset.pinned==='true'`);
+    assert.equal(activeTab().id,secondExtra);
+    assert.equal(activeTab().view.webContents,extraView);
+    assert.equal(JSON.parse(fs.readFileSync(dataPath('session.json'),'utf8')).tabs[0].id,secondExtra);
+    for (const width of [395,627,820,940,1430]) {
+      window.setContentSize(width,900);
+      await dispatch('settings',{theme:width===395||width===940?'dark':'light'});
+      await layout('tab-overview',width);
+    }
+    await dispatch('settings',{theme:'system'});
+    await click('.tab-card[data-pinned="true"] [data-testid="tab-close"]');
+    await wait(`!document.querySelector('[data-testid="overview-reopen-tab"]').disabled`);
+    await shortcut('T',true);
+    await wait(`!document.querySelector('.tab-overview') && document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/cards')} && !document.querySelector('.nav-buttons .spin')`);
+    const reopened = activeTab();
+    assert.notEqual(reopened.id,secondExtra);
+    assert.equal(reopened.pinned,true);
+    assert.equal(reopened.url,origin+'/cards');
+    await waitForPage(reopened.view.webContents);
+    await dispatch('closeTab',{id:reopened.id});
+    await dispatch('closeTab',{id:firstExtra});
+    await waitForPage(normal);
+    await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
     await click('[data-testid="open-privacy"]');
     console.log('MICA_ADBLOCK_OK blocked=server-zero allow=server-one off=server-one reset=true');
     for (const width of [395,627,820,1430]) {
@@ -270,6 +346,27 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await assert.rejects(dispatch('download',{url:origin+'/private-file'}),/无痕/);
     await assert.rejects(dispatch('setAdBlock',policy),/无痕/);
     await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/private-one')}`);
+    await waitForPage(first);
+    await click('[data-testid="open-page-tools"]');
+    await wait(`document.querySelector('.tool-private')`);
+    assert.equal(await evaluate(`!!document.querySelector('.tool-link,.tool-share,.tool-qr')`),false);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="zoom-reset"]').textContent`),'100%');
+    await click('[data-testid="zoom-out"]');
+    await wait(`document.querySelector('[data-testid="zoom-reset"]').textContent==='90%'`);
+    await click('[data-testid="open-find"]');
+    await typeDraft('[data-testid="find-query"]','private-search-phrase');
+    await countIs('未找到');
+    await dispatch('switchTab',{id:regular});
+    await waitForPage(normal);
+    await wait(`!document.querySelector('.page-find,.private-badge')`);
+    await click('[data-testid="open-tab-overview"]');
+    await wait(`document.querySelector('.tab-card[data-private="true"]')`);
+    assert.doesNotMatch(await evaluate(`document.querySelector('.tab-card[data-private="true"]').outerHTML`),/Local fixture|news\.localhost|private-one/);
+    assert.ok(Math.abs(normal.getZoomFactor()-1.1)<0.001);
+    await click('[aria-label="返回浏览"]');
+    await dispatch('switchTab',{id:firstId});
+    await waitForPage(first);
+    await wait(`document.querySelector('.private-badge')`);
     await click('[data-testid="open-privacy"]');
     await click('[data-testid="allow-site"]');
     await wait(`document.querySelector('[data-testid="allow-site"]')?.textContent==='恢复拦截'`);
@@ -307,6 +404,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     assert.equal(await retired, true, 'all retired-session cleanup calls completed');
     assert.equal((await originalGroup.cookies.get({url:origin})).length, 0);
     const fresh = await load('/private-fresh',true);
+    assert.equal(snapshot().tabs.find(t=>t.id===activeTab().id).zoom,100,'new private group has no zoom history');
     assert.equal(await fresh.executeJavaScript(`document.cookie+':'+(localStorage.test||'')`),':');
     await dispatch('closeTab',{id:activeTab().id});
     assert.equal(await normal.executeJavaScript(`document.cookie+':'+localStorage.test`),'fixture=normal:normal');
@@ -334,9 +432,10 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     for (const id of extra.reverse()) await dispatch('closeTab',{id});
     assert.equal(snapshot().tabs.length,1);
     console.log('MICA_PRIVATE_PANEL_OK close=confirmed failed-new-tab=draft-preserved');
-    for (const file of ['session.json','history.json','browser.json','downloads.json','adblock.json']) {
-      if (fs.existsSync(dataPath(file))) assert.doesNotMatch(fs.readFileSync(dataPath(file),'utf8'),/private-(one|two|paused|fresh|file|draft|popup)/);
+    for (const file of ['session.json','history.json','browser.json','downloads.json','adblock.json','site-zoom.json']) {
+      if (fs.existsSync(dataPath(file))) assert.doesNotMatch(fs.readFileSync(dataPath(file),'utf8'),/private-(one|two|paused|fresh|file|draft|popup|search-phrase)/);
     }
+    console.log('MICA_TAB_TOOLS_OK cards=sorted drag=synthetic pin=persisted reopen=fresh find=native zoom=isolated qr=rendered widths=395,627,820,1430');
     console.log('MICA_PRIVACY_OK isolated=memory storage=rotated normal=preserved history=clean session=clean');
   } finally {
     server.close(); server.closeAllConnections();

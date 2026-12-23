@@ -4,6 +4,10 @@ export type Tab = {
   url: string;
   loading?: boolean;
   isPrivate?: boolean;
+  pinned?: boolean;
+  zoom?: number;
+  desktopMode?: boolean;
+  documentRevision?: number;
   blockedCount?: number;
   pausedHost?: string;
   canGoBack?: boolean;
@@ -49,6 +53,7 @@ export type Snapshot = {
   adBlock: { enabled: boolean; custom: string[]; allow: string[]; builtIn: number };
   tabs: Tab[];
   activeId: string;
+  canReopen?: boolean;
   viewportRevision?: number;
   privateExitPending?: boolean;
   bookmarkRevision: number;
@@ -77,7 +82,8 @@ export type Snapshot = {
 export type NativeEvent =
   | { type: "snapshot"; data: Snapshot }
   | { type: "toast"; message: string; global?: boolean }
-  | { type: "ui"; command: "focusAddress" | "downloads" | "scripts" | "history" | "bookmarks" | "backOverlay" | "escape" | "showTab" };
+  | { type: "findResult"; tabId: string; token: string; active: number; total: number }
+  | { type: "ui"; command: "find" | "focusAddress" | "downloads" | "scripts" | "history" | "bookmarks" | "backOverlay" | "escape" | "showTab" };
 export interface NativeBridge {
   invoke(action: string, payload?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (event: NativeEvent) => void): () => void;

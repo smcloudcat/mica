@@ -1,0 +1,71 @@
+.page-find {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  min-width: 0;
+  padding: 5px clamp(10px, 2.5vw, 30px);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  color: var(--sub);
+}
+.page-find input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--solid);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 14px;
+}
+.page-find output { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; margin-inline: 4px; }
+.page-find button.icon-btn { color: var(--text); width: 36px; height: 36px; }
+.page-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+  align-items: start;
+  max-width: 960px;
+  font-size: 14px;
+}
+.tool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: clamp(16px, 3vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.tool-card p, .tool-qr figcaption { font-size: 12px; line-height: 1.7; color: var(--sub); overflow-wrap: anywhere; margin: 0; }
+.tool-site { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.tool-action, .tool-zoom, .tool-zoom > div, .tool-share, .tool-private { display: flex; align-items: center; }
+.tool-action { padding: 12px; gap: 10px; border-radius: 10px; background: var(--accent-soft); text-align: start; }
+.tool-action kbd { margin-left: auto; font-size: 11px; color: var(--sub); }
+.tool-zoom, .tool-share { flex-wrap: wrap; gap: 9px; }
+.tool-zoom { justify-content: space-between; }
+.tool-zoom > div { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--solid); }
+.tool-zoom button { height: 40px; min-width: 41px; }
+.tool-zoom button:nth-child(2) { min-width: 65px; font-weight: 600; border-inline: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.tool-zoom button:nth-child(2):disabled { opacity: 0.75; }
+.tool-zoom button:hover:not(:disabled), .tool-action:hover { background: var(--line); }
+.tool-share button.subtle { padding: 10px 12px; min-height: 40px; }
+.tool-link { padding: 12px; max-height: 140px; overflow: auto; user-select: text; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; border-radius: 10px; background: var(--solid); }
+.tool-qr { margin: 0; display: grid; gap: 10px; justify-items: center; grid-template-columns: minmax(0, 1fr); text-align: center; }
+.tool-qr svg { width: min(100%, 300px); height: auto; border-radius: 8px; }
+.tool-private { padding: 20px 0; gap: 12px; flex-direction: column; text-align: center; }
+@media (max-width: 520px) {
+  .page-find { padding-inline: 9px; gap: 1px; }
+  .page-find > svg { display: none; }
+  .page-find input { font-size: 13px; }
+  .page-find button.icon-btn { width: 39px; height: 40px; }
+  .page-find output { font-size: 11px; margin-inline: 5px; }
+  .app .toolbar-actions:has(.page-tool-button) > button[aria-label="下载中心"] { display: none; }
+  .app .toolbar-actions > .page-tool-button { width: 36px; }
+}
+@media (min-width: 821px) and (max-width: 980px) {
+  .app .address-bar kbd { display: none; }
+}

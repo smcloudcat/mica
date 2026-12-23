@@ -44,7 +44,12 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     isDestroyed() { return this.closed; }
     getURL() { return this.url; }
     getTitle() { return 'Lifecycle fixture'; }
-    send() {}
+    send(channel, data) { this.emit('sent', channel, data); }
+    isLoadingMainFrame() { return false; }
+    getZoomFactor() { return this.factor ?? 1; }
+    setZoomFactor(factor) { this.factor = factor; }
+    findInPage(query, options) { this.query = query; this.options = options; return this.request = (this.request || 0) + 1; }
+    stopFindInPage(action) { this.lastStop = action; this.query = ''; }
     stop() {}
     closeDevTools() {}
     close() { this.closed = true; }
@@ -55,9 +60,10 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     setBackgroundColor() {}
     setBounds() {}
   }
+  const clipboard = { text: '', writeText(value) { this.text = value; } };
   const context = {
     require(name) {
-      if (name === 'electron') return { app, session, WebContentsView: FakeView,
+      if (name === 'electron') return { app, session, clipboard, WebContentsView: FakeView,
         nativeTheme: { shouldUseDarkColors: false }, ipcMain: { handle() {} } };
       return mainRequire(name);
     },
@@ -79,7 +85,7 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     contentView: { addChildView() {}, removeChildView() {} },
   };
   context.lifecycle.setWindow(window);
-  return { api: context.lifecycle, app, window, dir, sessions, createdViews: () => createdViews, startup: () => startup() };
+  return { api: context.lifecycle, app, window, dir, sessions, clipboard, createdViews: () => createdViews, startup: () => startup() };
 }
 
 test('bookmark edits and imports persist atomically, and never act on stale selections or a private tab', async t => {
@@ -340,6 +346,197 @@ test('a hung private cleanup has a five-second quit bound and does not invent a 
   assert.equal(app.quitCalls, 1);
   assert.deepEqual(errors, ['MICA_PRIVATE_CLEANUP_TIMEOUT']);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'session.json'), 'utf8')).tabs, []);
+});
+
+test('pinning and same-group moves persist without switching or loading a lazy tab', async t => {
+  const { api, dir, createdViews } = desktopHarness(t);
+  const a = await api.newTab(), b = await api.newTab(), c = await api.newTab(), d = await api.newTab();
+  const ids = () => Array.from(api.tabs(), tab => tab.id);
+  const saved = () => JSON.parse(fs.readFileSync(path.join(dir, 'session.json'), 'utf8'));
+  const revision = api.snapshot().viewportRevision;
+  await api.dispatch('setTabPinned', { id: c, pinned: true });
+  await api.dispatch('setTabPinned', { id: b, pinned: true });
+  assert.deepEqual(ids(), [c,b,a,d]);
+  await api.dispatch('moveTab', { id:c, targetId:b });
+  await api.dispatch('moveTab', { id:d, targetId:a });
+  assert.deepEqual(ids(), [b,c,d,a]);
+  await assert.rejects(api.dispatch('setTabPinned', { id:b, pinned:'true' }));
+  for (const targetId of [b, a, 'unknown']) await assert.rejects(api.dispatch('moveTab', { id:a, targetId }));
+  await api.dispatch('setTabPinned', { id:b, pinned:false });
+  assert.deepEqual(ids(), [c,b,d,a]);
+  assert.deepEqual(saved().tabs.map(t=>t.id), ids());
+  assert.deepEqual(saved().tabs.map(t=>!!t.pinned), [true,false,false,false]);
+  assert.equal(saved().activeId, d);
+  assert.equal(api.snapshot().viewportRevision, revision);
+  assert.equal(createdViews(), 0);
+  const secret = await api.newTab(undefined, true);
+  await assert.rejects(api.dispatch('setTabPinned', { id:secret, pinned:true }), /无痕/);
+  assert.equal(saved().tabs.length,4);
+  api.closeTab(secret);
+  await api.initializeTabs();
+  assert.deepEqual(ids(), [c,b,d,a]);
+  assert.equal(api.tabs()[0].pinned,true);
+  assert.equal(api.activeId(),d);
+});
+
+test('reopen uses fresh IDs, keeps its entry on failed attempts and omits private and home pages', async t => {
+  const {api,dir} = desktopHarness(t);
+  const home = await api.newTab();
+  const page = await api.newTab('https://closed.example/read');
+  await api.dispatch('setTabPinned',{id:page,pinned:true});
+  const wc = api.tabs()[0].view.webContents;
+  api.closeTab(page);
+  assert.ok(wc.closed);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir,'session.json'),'utf8'),/closed\.example/);
+  assert.doesNotMatch(JSON.stringify(api.snapshot()),/closed\.example/);
+  assert.equal(api.snapshot().canReopen,true);
+  const secret = await api.newTab('https://private.example/',true);
+  assert.equal(api.snapshot().canReopen,false);
+  await assert.rejects(api.dispatch('reopenTab',{tabId:secret}),/无痕/);
+  api.closeTab(secret);
+  while (api.tabs().length<40) await api.newTab();
+  await assert.rejects(api.dispatch('reopenTab',{tabId:api.activeId()}),/40/);
+  api.closeTab(api.activeId());
+  await assert.rejects(api.dispatch('reopenTab',{tabId:home}),/切换/);
+  const restored = await api.dispatch('reopenTab',{tabId:api.activeId()});
+  assert.notEqual(restored,page);
+  assert.equal(api.activeId(),restored);
+  assert.equal(api.tabs()[0].id,restored);
+  assert.equal(api.tabs()[0].pinned,true);
+  assert.equal(api.tabs()[0].view.webContents.url,'https://closed.example/read');
+  assert.notEqual(api.tabs()[0].view.webContents,wc);
+  api.closeTab(home);
+  assert.equal(api.snapshot().canReopen,false);
+});
+
+test('reopen is LIFO and bounded, and deleting history prunes the corresponding closed URLs', async t => {
+  const {api} = desktopHarness(t);
+  const home = await api.newTab();
+  for (let i=0; i<12; i++) {
+    const id = await api.newTab(`https://normal.example/${i}`);
+    const tab = api.tabs().find(t=>t.id===id);
+    tab.view.webContents.emit('did-navigate',{},tab.url);
+    api.closeTab(id);
+  }
+  await api.dispatch('removeHistory',{revision:api.snapshot().historyRevision, indices:[1]});
+  for (const i of [11,9,8,7,6,5,4,3,2]) {
+    const id = await api.dispatch('reopenTab',{tabId:api.activeId()});
+    assert.equal(api.tabs().find(t=>t.id===id).url,`https://normal.example/${i}`);
+  }
+  assert.equal(api.snapshot().canReopen,false);
+  api.closeTab(api.activeId());
+  assert.equal(api.snapshot().canReopen,true);
+  await api.dispatch('clearHistory',{revision:api.snapshot().historyRevision});
+  api.switchTab(home);
+  await assert.rejects(api.dispatch('reopenTab',{tabId:home}),/没有/);
+});
+
+function pageFor(api) {
+  const snapshot = api.snapshot();
+  const tab = snapshot.tabs.find(t=>t.id===snapshot.activeId);
+  return {tabId:tab.id,expectedUrl:tab.url,documentRevision:tab.documentRevision,viewportRevision:snapshot.viewportRevision};
+}
+test('find filters late results; stale, reloaded and private documents cannot copy a different link', async t => {
+  const {api,window,clipboard} = desktopHarness(t);
+  const id = await api.newTab('https://find.example/');
+  const wc = api.tabs()[0].view.webContents;
+  const events = [];
+  window.webContents.on('sent',(_,e)=>{ if(e.type==='findResult') events.push(e); });
+  const payload = {...pageFor(api),direction:'start',token:'q-1',query:'unsaved-search'};
+  await api.dispatch('copyLink',{...payload,url:'https://wrong.example/'});
+  assert.equal(clipboard.text,'https://find.example/');
+  for (const bad of [{query:''},{query:'x'.repeat(201)},{direction:'next'},{token:'!'}, {expectedUrl:'https://changed.example/'}])
+    await assert.rejects(api.dispatch('findInPage',{...payload,...bad}));
+  await api.dispatch('findInPage', payload);
+  assert.doesNotMatch(JSON.stringify(api.snapshot()), /unsaved-search/);
+  await api.dispatch('findInPage', {...payload, token:'q-2'});
+  await api.dispatch('stopFind', payload);
+  const result = requestId => wc.emit('found-in-page', {}, {requestId,finalUpdate:true,matches:4,activeMatchOrdinal:2});
+  result(1); result(2);
+  assert.deepEqual(events,[{type:'findResult',tabId:id,token:'q-2',active:2,total:4}]);
+  await api.dispatch('findInPage',{...payload,token:'q-2',direction:'previous'});
+  assert.equal(wc.options.forward,false);
+  wc.emit('did-start-navigation',{isMainFrame:true,isSameDocument:false});
+  result(3);
+  assert.equal(wc.lastStop,'clearSelection');
+  assert.equal(events.length,1);
+  await assert.rejects(api.dispatch('copyLink',payload), /变化/);
+  const old = pageFor(api);
+  await api.dispatch('findInPage', {...payload,...old});
+  const secret = await api.newTab('https://find.example/secret',true);
+  assert.equal(wc.query,'');
+  assert.equal(await api.dispatch('stopFind', {...old,token:payload.token}), null);
+  await assert.rejects(api.dispatch('copyLink',pageFor(api)),/无痕/);
+  api.closeTab(secret);
+  await assert.rejects(api.dispatch('setSiteZoom',{...old,zoom:120}), /变化/);
+  assert.equal(clipboard.text,'https://find.example/');
+});
+
+test('native page shortcuts are scoped to the active view and never zoom the chrome', async t => {
+  const {api,window} = desktopHarness(t);
+  const a = await api.newTab('https://first.example/');
+  const first = api.tabs()[0].view.webContents;
+  const b = await api.newTab('https://second.example/');
+  const current = api.tabs()[1].view.webContents;
+  const commands = [];
+  window.webContents.on('sent',(_,data)=>{ if(data.type==='ui') commands.push(data.command); });
+  function press(wc,key,extra={}) {
+    let prevented = false;
+    wc.emit('before-input-event',{preventDefault(){ prevented = true; }}, {type:'keyDown',control:true,key,...extra});
+    return prevented;
+  }
+  assert.equal(press(first,'f'),false);
+  assert.equal(press(current,'f',{isComposing:true}),false);
+  assert.equal(press(current,'f'),true);
+  assert.deepEqual(commands,['find']);
+  assert.equal(press(current,'+',{shift:true}),true);
+  assert.equal(current.getZoomFactor(),1.1);
+  assert.equal(first.getZoomFactor(),1);
+  assert.equal(window.webContents.getZoomFactor(),1);
+  press(current,'0');
+  assert.equal(current.getZoomFactor(),1);
+  api.closeTab(b);
+  press(first,'T',{shift:true,isAutoRepeat:true});
+  assert.equal(api.activeId(),a);
+  press(first,'T',{shift:true});
+  assert.equal(api.tabs().length,2);
+  assert.equal(api.tabs()[1].url,'https://second.example/');
+  assert.deepEqual(commands,['find','showTab']);
+});
+
+test('zoom uses exact hostname across views, isolated private groups and a bounded ordinary file', async t => {
+  const {api,dir} = desktopHarness(t);
+  const url = 'https://reading.example:8080/path';
+  await api.newTab(url);
+  await api.newTab('https://cdn.reading.example/');
+  await api.newTab('http://reading.example/book');
+  const set = zoom=>api.dispatch('setSiteZoom',{...pageFor(api),zoom});
+  for (const invalid of [null,'110',210,49,57]) await assert.rejects(set(invalid));
+  await set(130);
+  const read = () => JSON.parse(fs.readFileSync(path.join(dir,'site-zoom.json'),'utf8'));
+  assert.deepEqual(read(),[['reading.example',130]]);
+  assert.deepEqual(Array.from(api.tabs(), t=>t.view.webContents.getZoomFactor()), [1.3,1,1.3]);
+  const secret = await api.newTab(url,true);
+  assert.equal(api.snapshot().tabs.at(-1).zoom,100);
+  await set(80);
+  assert.equal(api.snapshot().tabs.at(-1).zoom,80);
+  assert.equal(api.tabs()[0].view.webContents.getZoomFactor(),1.3);
+  assert.deepEqual(read(),[['reading.example',130]]);
+  api.closeTab(secret);
+  const again = await api.newTab(url,true);
+  assert.equal(api.snapshot().tabs.at(-1).zoom,100);
+  api.closeTab(again);
+  await set(100);
+  assert.deepEqual(read(),[]);
+  const {SiteZoom} = require('../desktop/page-tools.cjs');
+  const zoom = new SiteZoom([['reading.example',130],['bad.example',55],['http://x.example',100],null]);
+  assert.equal(zoom.get(url),130);
+  assert.equal(zoom.get('https://bad.example'),100);
+  assert.throws(()=>zoom.update(url,140,()=>{throw Error('write failed');}));
+  assert.equal(zoom.get(url),130);
+  for(let i=1;i<=200;i++) zoom.update(`https://reading${i}.example/`,150);
+  assert.equal(zoom.get(url),100);
+  assert.equal(zoom.sites.size,200);
 });
 
 test('download shutdown is idempotent, pauses queued work and rejects new or resumed jobs', async (t) => {

@@ -5,6 +5,7 @@ const {
   ipcMain,
   session,
   shell,
+  clipboard,
   dialog,
   nativeTheme,
   Menu,
@@ -69,6 +70,12 @@ const {
 const { DownloadManager } = require("./downloads.cjs");
 const { compileAdBlock, domain } = require("../shared/adblock.cjs");
 const library = require("./library.cjs");
+const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
+const pageFind = new PageFind(send);
+let normalZoom = new SiteZoom();
+const zoomFor = tab => tab?.isPrivate ? privateGroup?.zoom : normalZoom;
+// This stack never participates in snapshots or session persistence.
+let closedTabs = [];
 let adFilter = compileAdBlock();
 const { parseSession, serializeSession, MAX_SESSION_TABS } = require("../shared/session.cjs");
 const isDev = !app.isPackaged && process.argv.includes("--dev");
@@ -135,6 +142,7 @@ function snapshot() {
     viewportRevision,
     ...state,
     privateAvailable: true,
+    canReopen: !!closedTabs.length && state.tabs.length < MAX_SESSION_TABS && !activeTab()?.isPrivate,
     adBlock: { ...adFilter.settings, builtIn: adFilter.builtIn },
     scripts: userScripts.map(userScriptSummary),
     profiles: state.profiles.map((p) => ({
@@ -148,6 +156,9 @@ function snapshot() {
     downloads: downloadManager ? downloadManager.snapshot() : [],
     tabs: state.tabs.map(({ view, ...tab }) => ({
       ...tab,
+      pinned: !!tab.pinned,
+      documentRevision: tab.documentRevision ?? 0,
+      zoom: zoomFor(tab)?.get(tab.url) ?? 100,
       loading: tab.loading || false,
       canGoBack: view?.webContents?.navigationHistory?.canGoBack() || false,
       canGoForward:
@@ -344,9 +355,15 @@ function replaceBookmarks(next) {
   state.bookmarkRevision++;
   emitSnapshot();
 }
-function replaceHistory(next) {
+function replaceHistory(next, clear = false) {
   atomicJson(dataPath("history.json"), next);
   clearTimeout(historyWriteTimer);
+  if (clear) closedTabs = [];
+  else {
+    const kept = new Set(next.map(row => row.url));
+    const removed = new Set(state.history.filter(row => !kept.has(row.url)).map(row => row.url));
+    closedTabs = closedTabs.filter(entry => !removed.has(entry.url));
+  }
   state.history = next;
   state.historyRevision++;
   emitSnapshot();
@@ -578,6 +595,45 @@ function publishSnapshotSoon() {
     emitSnapshot();
   }, 120);
 }
+function changeZoom(tab, zoom) {
+  const sites = zoomFor(tab);
+  sites.update(tab.url, zoom, tab.isPrivate ? undefined : rows => atomicJson(dataPath('site-zoom.json'), rows));
+  // A setting is shared by all pages in this partition, not by the chrome.
+  for (const other of state.tabs) if (zoomFor(other) === sites) sites.apply(other);
+  emitSnapshot();
+}
+function pageShortcut(event, input) {
+  if (!(input.control || input.meta) || input.alt || input.isComposing) return false;
+  const key = input.key.toLowerCase();
+  const tab = activeTab();
+  if (key === 't' && input.shift) {
+    event.preventDefault();
+    if (!input.isAutoRepeat) {
+      try { reopenTab(); send({ type: 'ui', command: 'showTab' }); }
+      catch (error) { notify(error.message); }
+    }
+    return true;
+  }
+  if (key === 'f' && !input.shift) {
+    event.preventDefault();
+    mainWindow.webContents.focus();
+    send({ type: 'ui', command: 'find' });
+    return true;
+  }
+  if (['+', '=', '-', '0'].includes(key)) {
+    event.preventDefault();
+    const wc = tab?.view?.webContents;
+    if (!tab?.error && wc && !wc.isDestroyed() && !wc.isLoadingMainFrame() &&
+        validTabUrl(tab.url) && wc.getURL() === tab.url) {
+      try {
+        const current = zoomFor(tab).get(tab.url);
+        changeZoom(tab, key === '0' ? 100 : clamp(current + (key === '-' ? -10 : 10), 50, 200));
+      } catch { notify('无法更改网站缩放'); }
+    }
+    return true;
+  }
+  return false;
+}
 function createMicaMenu() {
   const template = [
     {
@@ -770,7 +826,7 @@ function beginPrivateGroup() {
     notify("无痕页不保存下载记录，请切换到普通标签页再下载");
   });
   installFilter(ses);
-  privateGroup = { session: ses, ready: Promise.resolve() };
+  privateGroup = { session: ses, ready: Promise.resolve(), zoom: new SiteZoom() };
   configurePrivateProxy(privateGroup);
 }
 let lastPrivateCleanup = Promise.resolve();
@@ -798,6 +854,7 @@ function retirePrivateGroup() {
   void cleanup.then(done, done);
 }
 function disposeTabView(tab) {
+  pageFind.stop(tab);
   const wc = tab.view?.webContents;
   if (windowViews.delete(tab.id) && mainWindow && !mainWindow.isDestroyed()) {
     try { mainWindow.contentView.removeChildView(tab.view); } catch { /* Window already detached. */ }
@@ -869,7 +926,16 @@ function attachView(tab) {
   }
   // Only ordinary pages can opt into debugging. Private views disable it at creation.
   wc.on("did-start-navigation", details => {
-    if (details.isMainFrame && !details.isSameDocument) tab.blockedCount = 0;
+    if (!details.isMainFrame) return;
+    pageFind.stop(tab);
+    if (!details.isSameDocument) {
+      tab.documentRevision = (tab.documentRevision ?? 0) + 1;
+      tab.blockedCount = 0;
+      if (activeTab() === tab) publishSnapshotSoon();
+    }
+  });
+  wc.on("found-in-page", (_event, result) => {
+    if (activeTab() === tab) pageFind.found(tab, result);
   });
   wc.on("devtools-opened", () => {
     if (!state.settings.developerMode || wc !== webpageDevToolsTarget()) wc.closeDevTools();
@@ -911,7 +977,9 @@ function attachView(tab) {
   });
   wc.on("did-navigate", (_e, url) => {
     if(tab.url==='mica://newtab' || !state.tabs.includes(tab))return;
+    pageFind.stop(tab);
     tab.url = validTabUrl(url) ? url : tab.url;
+    zoomFor(tab)?.apply(tab);
     tab.title = (wc.getTitle() || hostLabel(url)).slice(0,160);
     tab.error = "";
     lastVisit = undefined;
@@ -927,6 +995,7 @@ function attachView(tab) {
   });
   wc.on("did-navigate-in-page", (_e, url, isMainFrame) => {
     if (isMainFrame && tab.url!=='mica://newtab' && validTabUrl(url)) {
+      if (tab.url !== url) pageFind.stop(tab);
       tab.url = url;
       if (tab.id === state.activeId) publishSnapshotSoon();
     }
@@ -956,9 +1025,9 @@ function attachView(tab) {
     event.preventDefault();
   });
   wc.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown") return;
-    if (developerShortcut(event, input)) return;
-    if ((input.control || input.meta) && !input.alt && activeTab() === tab) {
+    if (input.type !== "keyDown" || activeTab() !== tab) return;
+    if (developerShortcut(event, input) || pageShortcut(event, input)) return;
+    if ((input.control || input.meta) && !input.alt) {
       const key = input.key.toLowerCase();
       if ((key === 'h' && !input.shift) || (key === 'o' && input.shift)) {
         event.preventDefault();
@@ -1059,6 +1128,7 @@ function positionViews() {
 async function navigateTab(tab, input) {
   if (!tab) throw new Error("没有活动标签页");
   const url = normalizeUrl(input, state.settings.searchEngine);
+  pageFind.stop(tab);
   tab.error = "";
   tab.blockedCount = 0;
   if (url === "mica://newtab") {
@@ -1114,6 +1184,7 @@ async function newTab(url, isPrivate = false) {
     visible: true,
     view: null,
   };
+  pageFind.stop(activeTab());
   state.tabs.push(tab);
   state.activeId = tab.id;
   viewportRevision++;
@@ -1130,6 +1201,7 @@ async function newTab(url, isPrivate = false) {
 function switchTab(id) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) throw new Error("标签页不存在");
+  pageFind.stop(activeTab());
   state.activeId = id;
   // Old bounds may belong to a page hidden behind a panel. Require a fresh
   // viewport even if rapid A -> B -> A selection coalesces in React.
@@ -1144,10 +1216,58 @@ function switchTab(id) {
   emitSnapshot();
   return null;
 }
+function arrangeTabs(action, payload) {
+  const tab = state.tabs.find(item => item.id === payload.id);
+  if (!tab) throw new Error('标签页已关闭，请重新操作');
+  let index;
+  if (action === 'setTabPinned') {
+    if (tab.isPrivate) throw new Error('无痕页不支持固定');
+    if (typeof payload.pinned !== 'boolean') throw new Error('固定状态无效');
+    if (!!tab.pinned === payload.pinned) return null;
+    index = state.tabs.filter(item => item !== tab && item.pinned).length;
+    tab.pinned = payload.pinned;
+  } else {
+    index = state.tabs.findIndex(item => item.id === payload.targetId);
+    const target = state.tabs[index];
+    if (!target || target === tab || !!target.pinned !== !!tab.pinned)
+      throw new Error('请选择同组的其他标签页');
+  }
+  state.tabs.splice(state.tabs.indexOf(tab), 1);
+  state.tabs.splice(index, 0, tab);
+  saveSessionState();
+  emitSnapshot();
+  return null;
+}
+function reopenTab() {
+  if (shutdownPhase !== 'running' || !activeTab() || !mainWindow || mainWindow.isDestroyed())
+    throw new Error('浏览器正在退出');
+  if (activeTab().isPrivate) throw new Error('无痕页不能恢复普通网页');
+  if (state.tabs.length >= MAX_SESSION_TABS) throw new Error(`最多同时打开 ${MAX_SESSION_TABS} 个标签页`);
+  const entry = closedTabs.at(-1);
+  if (!entry) throw new Error('没有最近关闭的普通网页');
+  const split = state.tabs.filter(t => t.pinned).length;
+  const index = entry.pinned ? Math.min(split, entry.index) : clamp(entry.index, split, state.tabs.length);
+  const tab = { id: crypto.randomUUID(), url: entry.url, title: entry.title, pinned: !!entry.pinned,
+    isPrivate: false, loading: false, visible: false, view: null, restored: true };
+  // Allocate the new view before consuming the entry. Never reuse the old
+  // WebContents, its ID, document state or pending callbacks.
+  attachView(tab);
+  state.tabs.splice(index, 0, tab);
+  closedTabs.pop();
+  switchTab(tab.id);
+  return tab.id;
+}
 function closeTab(id, allPrivate = false) {
   const i = state.tabs.findIndex((t) => allPrivate ? t.isPrivate : t.id === id);
   if (i < 0) return null;
   const removed = allPrivate ? state.tabs.filter(t => t.isPrivate) : [state.tabs[i]];
+  if (!allPrivate && !removed[0].isPrivate && removed[0].url !== 'mica://newtab') {
+    const [entry] = serializeSession(removed, id).tabs;
+    if (entry) {
+      closedTabs.push({ url: entry.url, title: entry.title, pinned: !!entry.pinned, index: i });
+      if (closedTabs.length > 10) closedTabs.shift();
+    }
+  }
   state.tabs = state.tabs.filter(t => !removed.includes(t));
   for (const tab of removed) disposeTabView(tab);
   retirePrivateGroup();
@@ -1400,6 +1520,7 @@ async function addDownload(url, metadata = {}) {
 function initializeState() {
   const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
   adFilter = loadJson(dataPath("adblock.json"), compileAdBlock(), compileAdBlock);
+  normalZoom = new SiteZoom(loadJson(dataPath('site-zoom.json'), []));
   const saved = record(loadJson(dataPath("browser.json"), {}));
   const settings = record(saved.settings);
   state.settings = {
@@ -1487,7 +1608,7 @@ function createWindow() {
   );
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
-    if (developerShortcut(event, input)) return;
+    if (developerShortcut(event, input) || pageShortcut(event, input)) return;
     if ((input.control || input.meta) && input.key === "j") {
       event.preventDefault();
       send({ type: "ui", command: "downloads" });
@@ -1517,6 +1638,8 @@ function createWindow() {
   });
   owner.on("closed", () => {
     clearTimeout(showFallback);
+    closedTabs = [];
+    pageFind.stop(activeTab());
     for (const tab of state.tabs) {
       try {
         if (tab.view && !tab.view.webContents.isDestroyed()) {
@@ -1598,6 +1721,15 @@ async function dispatch(action, payload = {}) {
     payload = {};
   if (action === "viewport" && (shutdownPhase !== "running" || payload.tabId !== state.activeId ||
       payload.viewportRevision !== viewportRevision)) return null;
+  // React unmount cleanup often arrives after switchTab or navigation already
+  // ended the find session. A stale cleanup is a no-op, never a new command.
+  if (action === 'stopFind') {
+    const tab = activeTab();
+    if (tab && tab.id === payload.tabId && viewportRevision === payload.viewportRevision &&
+        (tab.documentRevision ?? 0) === payload.documentRevision && tab.url === payload.expectedUrl &&
+        typeof payload.token === 'string') pageFind.stop(tab, payload.token);
+    return null;
+  }
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
   if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "editBookmark", "pickBookmarkFile", "importBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "download", "setAdBlock"].includes(action))
@@ -1639,6 +1771,25 @@ async function dispatch(action, payload = {}) {
     case "newTab":
       if (Object.hasOwn(payload, "isPrivate") && typeof payload.isPrivate !== "boolean") throw new Error("无痕标记无效");
       return newTab(undefined, payload.isPrivate ?? !!activeTab()?.isPrivate);
+    case "moveTab":
+    case "setTabPinned":
+      return arrangeTabs(action, payload);
+    case "reopenTab":
+      if (payload.tabId !== state.activeId) throw new Error('标签页已变化');
+      return reopenTab();
+    case "findInPage":
+    case "setSiteZoom":
+    case "copyLink": {
+      const tab = activeTab();
+      const wc = currentPage(tab, viewportRevision, payload);
+      if (action === 'findInPage') pageFind.search(tab, wc, payload);
+      else if (action === 'setSiteZoom') changeZoom(tab, payload.zoom);
+      else {
+        if (tab.isPrivate) throw new Error('无痕页不支持分享');
+        clipboard.writeText(wc.getURL());
+      }
+      return null;
+    }
     case "switchTab": {
       if (Object.hasOwn(payload,'expectedUrl')) {
         const target = state.tabs.find(t => t.id === payload.id);
@@ -1682,7 +1833,7 @@ async function dispatch(action, payload = {}) {
     case "removeHistory":
     case "clearHistory":
       library.checkRevision(payload.revision, state.historyRevision);
-      replaceHistory(action === "clearHistory" ? [] : library.removeRows(state.history, payload.indices));
+      replaceHistory(action === "clearHistory" ? [] : library.removeRows(state.history, payload.indices), action === "clearHistory");
       return null;
     case "previewUserScript":
       return userScriptMetadata(parseUserScript(payload.source));

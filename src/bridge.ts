@@ -33,7 +33,7 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.4.0', bookmarkRevision: 0, historyRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  platform: 'preview', version: '0.5.0', bookmarkRevision: 0, historyRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   bookmarks: [], history: [], downloads: [], profiles: [], scripts: [],
@@ -81,7 +81,29 @@ const preview: NativeBridge = {
       previewState.settings = { ...previewState.settings, ...payload } as Snapshot['settings'];
       if (!previewState.settings.developerMode) previewState.settings.webDebugging = false;
     }
-    else if (action === 'newTab') { const id = crypto.randomUUID(); previewState.tabs.push({ id, title: '新标签页', url: 'mica://newtab' }); previewState.activeId = id; }
+    else if (action === 'newTab') {
+      if (previewState.tabs.length >= 40) throw new Error('最多同时打开 40 个标签页');
+      const id = crypto.randomUUID();
+      previewState.tabs.push({ id, title: '新标签页', url: 'mica://newtab' });
+      previewState.activeId = id;
+    }
+    else if (action === 'moveTab' || action === 'setTabPinned') {
+      const list = previewState.tabs;
+      const tab = list.find(item => item.id === payload.id);
+      if (!tab) throw new Error('标签页已关闭');
+      if (action === 'setTabPinned') {
+        if (typeof payload.pinned !== 'boolean' || tab.isPrivate) throw new Error('无法固定标签页');
+        if (!!tab.pinned === payload.pinned) return null;
+        list.splice(list.indexOf(tab), 1);
+        tab.pinned = payload.pinned;
+        list.splice(list.filter(item => item.pinned).length, 0, tab);
+      } else {
+        const target = list.findIndex(item => item.id === payload.targetId);
+        if (target < 0 || !!list[target].pinned !== !!tab.pinned || list[target] === tab) throw new Error('请选择同组的其他标签页');
+        list.splice(list.indexOf(tab), 1);
+        list.splice(target, 0, tab);
+      }
+    }
     else if (action === 'switchTab') previewState.activeId = String(payload.id);
     else if (action === 'closeTab') { previewState.tabs = previewState.tabs.filter(t => t.id !== payload.id); if (!previewState.tabs.length) previewState.tabs.push({ id: 'home', title: '新标签页', url: 'mica://newtab' }); if (!previewState.tabs.some(t => t.id === previewState.activeId)) previewState.activeId = previewState.tabs[0].id; }
     else throw new Error('这是界面预览。网页浏览、下载和代理请在 Mica Windows／Android 应用中使用。');

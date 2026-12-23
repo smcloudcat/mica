@@ -62,13 +62,15 @@ import UserScriptsPanel from "./UserScriptsPanel";
 import PrivacyPanel from "./PrivacyPanel";
 import AddressBar from "./AddressBar";
 import LibraryPanel from "./LibraryPanel";
+import { TabSidebar, TabOverview } from "./TabWorkspace";
+import { FindBar, PageTools, pageBinding, pageKey } from "./PageTools";
 import type { Snapshot } from "./types";
 
 type Panel =
-  "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
+  "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.4.0",
+  version: "0.5.0",
   bookmarkRevision: 0,
   historyRevision: 0,
   privateAvailable: false,
@@ -292,6 +294,8 @@ export default function App() {
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
   const currentTabId = useRef("");
   const [matchesOpen, setMatchesOpen] = useState(false);
+  const [findPage, setFindPage] = useState("");
+  const findRef = useRef<HTMLInputElement>(null);
   const overlay = drawer ? 'drawer' : matchesOpen ? 'address' : panel ? 'panel' : '';
   const overlayRef = useRef(overlay);
   const [search, setSearch] = useState("");
@@ -320,6 +324,25 @@ export default function App() {
     ? systemDark ? "dark" : "light"
     : state.settings.theme;
   const privateMode = active?.isPrivate === true;
+  const documentKey = active && !home && !active.error ? pageKey(state, active) : "";
+  const finding = !!findPage && findPage === documentKey;
+  const notify = useCallback((message: string, tabId: string | null = currentTabId.current) => {
+    if (tabId === null || tabId === currentTabId.current) setToast({ message, tabId });
+  }, []);
+  const openFind = useCallback(() => {
+    if (!documentKey || active?.loading) {
+      if (!finding) notify(home ? "请先打开网页" : "请在网页加载完成后查找");
+      return;
+    }
+    addressRef.current?.blur();
+    setDrawer(false); setPanel(null); setFindPage(documentKey);
+    findRef.current?.focus(); findRef.current?.select();
+  }, [documentKey, active?.loading, finding, home, notify]);
+  const openFindRef = useRef(openFind);
+  useLayoutEffect(() => {
+    openFindRef.current = openFind;
+    if (findPage && (!finding || panel)) setFindPage("");
+  }, [openFind, finding, findPage, panel]);
   const hasPrivateTabs = state.tabs.some(t => t.isPrivate);
   const privateDraftId = privateMode ? state.activeId : "";
   const debugBlocked = hasPrivateTabs || !!state.privateExitPending;
@@ -332,9 +355,6 @@ export default function App() {
   const activeDownloads = state.downloads.filter(
     (d) => d.status === "downloading",
   ).length;
-  const notify = useCallback((message: string, tabId: string | null = currentTabId.current) => {
-    if (tabId === null || tabId === currentTabId.current) setToast({ message, tabId });
-  }, []);
   const invoke = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
       const origin = currentTabId.current;
@@ -364,13 +384,16 @@ export default function App() {
         receivedSnapshot = true;
         setState(normalizeSnapshot(event.data));
       } else if (event.type === "ui") {
-        if (event.command === "focusAddress") {
+        if (event.command === "find") {
+          openFindRef.current();
+        } else if (event.command === "focusAddress") {
           addressRef.current?.focus();
           addressRef.current?.select();
         } else if (event.command === "backOverlay") {
           if (overlayRef.current === 'address') addressRef.current?.blur();
           else if (overlayRef.current === 'drawer') setDrawer(false);
-          else setPanel(null);
+          else if (overlayRef.current === 'panel') setPanel(null);
+          else setFindPage("");
         } else if (event.command === "downloads" || event.command === "scripts" || event.command === "history" || event.command === "bookmarks") {
           addressRef.current?.blur();
           setPanel(event.command);
@@ -379,8 +402,9 @@ export default function App() {
           addressRef.current?.blur();
           setPanel(null);
           setDrawer(false);
+          setFindPage("");
         }
-      } else notify(event.message, event.global ? null : currentTabId.current);
+      } else if (event.type === "toast") notify(event.message, event.global ? null : currentTabId.current);
     });
     return () => {
       alive = false;
@@ -433,8 +457,9 @@ export default function App() {
           height: Math.round(r.height),
           tabId: state.activeId,
           viewportRevision: state.viewportRevision,
-          visible: !home && !overlay,
+          visible: !home && !overlay && !active?.error,
           overlay: !!overlay,
+          finding,
           dpr: devicePixelRatio,
         })
         .catch(() => {});
@@ -447,7 +472,7 @@ export default function App() {
       observer.disconnect();
       window.removeEventListener("resize", send);
     };
-  }, [home, overlay, state.activeId, state.viewportRevision]);
+  }, [home, overlay, finding, active?.error, state.activeId, state.viewportRevision]);
   useEffect(() => {
     // Only acknowledge a committed ordinary UI. Native keeps capture protection
     // until WebView has also drawn it, and rejects acknowledgements from old tabs.
@@ -469,8 +494,27 @@ export default function App() {
         else setPanel(null);
         return;
       }
-      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.key === 'Escape' && finding && !overlayRef.current) {
+        event.preventDefault(); setFindPage(""); return;
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const key = event.key.toLowerCase();
+      if (key === 'f' && !event.shiftKey) {
+        event.preventDefault(); openFind(); return;
+      }
+      if (key === 't' && event.shiftKey) {
+        event.preventDefault();
+        if (!event.repeat && active) void invoke('reopenTab', { tabId: active.id }).then(result => {
+          if (result !== undefined) { setPanel(null); setDrawer(false); }
+        });
+        return;
+      }
+      if (active && !home && !active.error && ['+', '=', '-', '0'].includes(key)) {
+        event.preventDefault();
+        const zoom = key === '0' ? 100 : Math.max(50, Math.min(200, (active.zoom ?? 100) + (key === '-' ? -10 : 10)));
+        void invoke('setSiteZoom', { ...pageBinding(state, active), zoom });
+        return;
+      }
       if (!event.altKey && ((!event.shiftKey && key === 'h') || (event.shiftKey && key === 'o'))) {
         event.preventDefault();
         addressRef.current?.blur();
@@ -503,7 +547,9 @@ export default function App() {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [invoke, active, home]);
+  }, [invoke, active, home, finding, openFind, state]);
+  const showTab = () => { setPanel(null); setDrawer(false); };
+  const requestPrivate = () => state.privateAvailable ? void openPrivate() : openPanel('privacy');
   const openPrivate = async () => {
     if ((await invoke("newTab", { isPrivate: true })) !== undefined) {
       setPanel(null); setDrawer(false);
@@ -533,6 +579,8 @@ export default function App() {
     }
   };
   const titles: Record<NonNullable<Panel>, string> = {
+    tabs: "标签概览",
+    tools: "页面工具",
     downloads: "下载中心",
     proxy: "连接与订阅",
     bookmarks: "我的收藏",
@@ -581,64 +629,8 @@ export default function App() {
           </span>
           <ChevronRight size={14} />
         </button>
-        <div className="section-label">
-          WORKSPACE <span>{state.tabs.length.toString().padStart(2, "0")}</span>
-        </div>
-        <div className="tab-list" role="tablist" aria-label="浏览器标签页">
-          {state.tabs.map((tab) => (
-            <div
-              className={`tab-row ${tab.isPrivate ? "private-tab" : ""} ${tab.id === state.activeId && !panel ? "active" : ""}`}
-              key={tab.id}
-            >
-              <button
-                role="tab"
-                aria-selected={tab.id === state.activeId}
-                onClick={async () => {
-                  if (await invoke("switchTab", { id: tab.id }) === undefined) return;
-                  setPanel(null);
-                  setDrawer(false);
-                }}
-              >
-                <span className="tab-icon">
-                  {tab.isPrivate ? (
-                    <VenetianMask size={17} aria-label="无痕" />
-                  ) : tab.loading ? (
-                    <LoaderCircle size={16} className="spin" />
-                  ) : tab.url === "mica://newtab" ? (
-                    <MicaMark small />
-                  ) : (
-                    <Globe2 size={16} />
-                  )}
-                </span>
-                <span>{tab.title || "正在加载…"}</span>
-              </button>
-              <button
-                className="tab-close"
-                aria-label={`关闭 ${tab.title}`}
-                onClick={() => void invoke("closeTab", { id: tab.id })}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
-          <button
-            className="new-tab"
-            onClick={async () => {
-              if (await invoke("newTab", { isPrivate: false }) === undefined) return;
-              setPanel(null);
-              setDrawer(false);
-            }}
-          >
-            <Plus size={17} />
-            <span>{privateMode ? "新建普通标签页" : "新标签页"}</span>
-            {!privateMode && <kbd>Ctrl T</kbd>}
-          </button>
-          <button type="button" className="new-tab private-new" data-testid="new-private"
-            onClick={() => state.privateAvailable ? void openPrivate() : openPanel("privacy")}>
-            <VenetianMask size={17} /> 新建无痕页
-            {state.platform === "windows" && <kbd>Ctrl ⇧ N</kbd>}
-          </button>
-        </div>
+        <TabSidebar state={state} panelOpen={!!panel} invoke={invoke} onShowTab={showTab}
+          onPrivate={requestPrivate} onOverview={() => openPanel("tabs")} />
         <div className="sidebar-divider" />
         <div className="section-label">YOUR COLLECTIONS</div>
         <button
@@ -803,6 +795,9 @@ export default function App() {
             <IconButton label="下载中心" onClick={() => openPanel("downloads")}>
               <ArrowDownToLine size={18} />
             </IconButton>
+            {documentKey && <IconButton label="页面工具" className="page-tool-button" testId="open-page-tools" onClick={() => openPanel("tools")}>
+              <SlidersHorizontal size={18} />
+            </IconButton>}
             <IconButton label="偏好设置" onClick={() => openPanel("settings")}>
               <Ellipsis size={20} />
             </IconButton>
@@ -832,6 +827,8 @@ export default function App() {
           )}
         </header>
 
+        {finding && active && <FindBar key={documentKey} page={pageBinding(state, active)} inputRef={findRef}
+          close={() => setFindPage("")} />}
         <div className="page-area">
           {matchesOpen && <button type="button" aria-label="收起地址栏建议" tabIndex={-1} className="address-dismiss" onClick={() => addressRef.current?.blur()} />}
           <div
@@ -1063,6 +1060,9 @@ export default function App() {
                   <X size={20} />
                 </IconButton>
               </div>
+              {panel === "tabs" && <TabOverview state={state} invoke={invoke} onShowTab={showTab} onPrivate={requestPrivate} />}
+              {panel === "tools" && active && <PageTools key={documentKey} state={state} tab={active} invoke={invoke}
+                openFind={openFind} back={showTab} />}
               {panel === "privacy" && (
                 <PrivacyPanel key={state.activeId} state={state} host={site} openPrivate={openPrivate} invoke={invoke} back={() => setPanel(null)} />
               )}
@@ -1784,7 +1784,7 @@ export default function App() {
             <Star size={20} />
             <span>收藏</span>
           </button>
-          <button className="tabs-trigger" onClick={() => setDrawer(true)}>
+          <button className={`tabs-trigger${panel === 'tabs' ? ' active' : ''}`} data-testid="mobile-tabs" onClick={() => openPanel('tabs')}>
             <span>{state.tabs.length}</span>
             <small>标签页</small>
           </button>

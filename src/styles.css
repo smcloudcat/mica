@@ -115,6 +115,8 @@ button:active:not(:disabled) {
   flex-direction: column;
   padding: 30px 18px 16px;
   background: var(--sidebar);
+  overflow-y: auto;
+  scrollbar-width: thin;
   border-right: 1px solid rgba(255, 255, 255, 0.5);
   backdrop-filter: blur(40px);
   z-index: 20;

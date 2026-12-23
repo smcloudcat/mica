@@ -89,6 +89,21 @@ test("v2 roundtrip preserves home tabs and active identity with lowercase stable
   assert.equal(parseSession(session(expected.tabs, ID3)).activeId, ID3);
 });
 
+test('v2 preserves only explicit ordinary pins, stably partitions them, and retains the active id', () => {
+  const a = { ...tab(), pinned: 'true' };
+  const b = { ...tab(ID2), pinned: true };
+  const c = { ...tab(ID3), pinned: true };
+  const input = [a, b, c];
+  const result = serializeSession(input, ID1);
+  assert.deepEqual(result, session([b, c, tab()], ID1));
+  assert.deepEqual(parseSession(result), result);
+  assert.deepEqual(parseSession(session([a, {...b, isPrivate:true}, c])).tabs, [c,tab()]);
+  assert.equal(parseSession([b]).tabs[0].pinned, undefined);
+  assert.deepEqual(input.map(t => t.id), [ID1,ID2,ID3]);
+  Object.defineProperty(a, 'pinned', { get() { throw Error('getter invoked'); } });
+  assert.deepEqual(serializeSession([a],ID1).tabs,[tab()]);
+});
+
 test("v2 does not collapse tabs sharing a URL or repeated home pages", () => {
   const tabs = [tab(), tab(ID2), tab(ID3, "mica://newtab", "Home")];
   assert.deepEqual(parseSession(session(tabs, ID2)), session(tabs, ID2));

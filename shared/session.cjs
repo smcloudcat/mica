@@ -68,8 +68,13 @@ function parseSession(value, { maxTabs = MAX_SESSION_TABS } = {}) {
       continue;
     }
     ids.add(id);
-    result.tabs.push({ id, url, title: title.slice(0, MAX_TITLE_LENGTH) });
+    const entry = { id, url, title: title.slice(0, MAX_TITLE_LENGTH) };
+    if (!legacy && ownValue(record, "pinned") === true) entry.pinned = true;
+    result.tabs.push(entry);
   }
+  // Old schema-2 records have no pin flag. Stable partitioning also repairs
+  // interleaved records without changing relative order within either group.
+  result.tabs.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
   const activeId = legacy ? "" : tabId(ownValue(value, "activeId"));
   result.activeId = ids.has(activeId) ? activeId : result.tabs[0]?.id || "";
   return result;

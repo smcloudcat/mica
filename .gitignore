@@ -10,6 +10,7 @@ resources/mihomo/
 .env*
 !.env.example
 .workbuddy/
+*.miora
 android/.gradle/
 android/.kotlin/
 android/build/

@@ -39,6 +39,27 @@ public class SessionStateTest {
         }
         assertEquals(raw,SessionState.encode(state.tabs,state.activeId));
     }
+    @Test public void optionalPinIsStrictStableAndKeepsSelectedId() {
+        JsonObject home = tab(FIRST,SessionState.HOME,"New"); home.addProperty("pinned","true");
+        JsonObject pinned = tab(SECOND,"https://example.com/","Pinned"); pinned.addProperty("pinned",true);
+        JsonObject number = tab(THIRD,"https://example.com/","Number"); number.addProperty("pinned",1);
+        JsonObject another = tab(UUID.randomUUID().toString(),SessionState.HOME,"Pinned home"); another.addProperty("pinned",true);
+        SessionState.State state = decodeTabs(FIRST,home,pinned,number,another);
+        assertEquals(FIRST,state.activeId);
+        assertEquals(SECOND,state.tabs.get(0).id); assertTrue(state.tabs.get(0).pinned);
+        assertEquals(SessionState.HOME,state.tabs.get(1).url); assertTrue(state.tabs.get(1).pinned);
+        assertEquals(FIRST,state.tabs.get(2).id); assertFalse(state.tabs.get(2).pinned);
+        assertEquals(THIRD,state.tabs.get(3).id); assertFalse(state.tabs.get(3).pinned);
+        String raw = SessionState.encode(List.of(state.tabs.get(2),state.tabs.get(0),state.tabs.get(3),state.tabs.get(1)),FIRST);
+        JsonObject saved = JSON.fromJson(raw,JsonObject.class);
+        assertEquals(2,saved.get("schemaVersion").getAsInt());
+        assertTrue(saved.getAsJsonArray("tabs").get(0).getAsJsonObject().get("pinned").getAsBoolean());
+        assertFalse(saved.getAsJsonArray("tabs").get(2).getAsJsonObject().has("pinned"));
+        assertEquals(raw,SessionState.encode(state.tabs,FIRST));
+        assertEquals(FIRST,SessionState.decode(raw).activeId);
+        assertFalse(SessionState.decode("[{\"url\":\"https://a.example/\",\"pinned\":true}]").tabs.get(0).pinned);
+        assertTrue(SessionState.decode(SessionState.encode(List.of(new SessionState.Entry(FIRST,"https://private.example/","Private",true,true)),FIRST)).tabs.isEmpty());
+    }
     @Test public void legacyMigratesHttpOnlyWithoutInventingHomeOrOldIdentity() {
         JsonArray tabs = new JsonArray();
         tabs.add(tab(FIRST,"https://example.com/a","First copy")); tabs.add(tab(SECOND,"https://example.com/a","Second copy"));

@@ -49,7 +49,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private String liveSubscription;
     private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested;
-    private String upgradeStage, expectedUpgradeVersion = "0.4.0", expectedUpgradeVersionCode = "6";
+    private String upgradeStage, expectedUpgradeVersion = "0.5.0", expectedUpgradeVersionCode = "7";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
     private String sessionStage, sessionStep = "bootstrap";
     private static final String SESSION_RECORD = "mica-session-restart-test.json";
@@ -64,8 +64,8 @@ public final class MicaInstrumentation extends Instrumentation {
         upgradeRequested = arguments != null && arguments.containsKey("upgradeStage");
         upgradeStage = upgradeRequested ? arguments.getString("upgradeStage","") : null;
         if (upgradeRequested) {
-            expectedUpgradeVersion = arguments.getString("expectedVersion","0.4.0");
-            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","6");
+            expectedUpgradeVersion = arguments.getString("expectedVersion","0.5.0");
+            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","7");
         }
         sessionStage = arguments != null ? arguments.getString("sessionStage") : null;
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
@@ -264,7 +264,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private void runSessionRestart(JsonObject initial) throws Exception {
         require(List.of("prepare","verify","cleanup").contains(sessionStage),"explicit session restart stage");
         PackageInfo identity = upgradeIdentity();
-        require("0.4.0".equals(identity.versionName) && identity.getLongVersionCode() == 6,"current release identity");
+        require("0.5.0".equals(identity.versionName) && identity.getLongVersionCode() == 7,"current release identity");
         File file = new File(activity.getFilesDir(),SESSION_RECORD);
         sessionStep = "record";
         if ("prepare".equals(sessionStage)) {
@@ -293,7 +293,7 @@ public final class MicaInstrumentation extends Instrumentation {
             record.addProperty("expectedActiveId",state.get("activeId").getAsString());
             record.addProperty("tabsSha256",upgradeHash(sessionProjection(state)));
             record.addProperty("ready",true); writeSessionRecord(file,record);
-            note("SESSION_RESTART_PREPARED version=0.4.0 schema=2 fixtureTabs=4 network=none cleanupPending=true");
+            note("SESSION_RESTART_PREPARED version=0.5.0 schema=2 fixtureTabs=4 network=none cleanupPending=true");
             return;
         }
         require(file.isFile() && file.length() < 16384,"dedicated session fixture exists");
@@ -322,7 +322,7 @@ public final class MicaInstrumentation extends Instrumentation {
             SharedPreferences prefs = (SharedPreferences)privateField(activity,"preferences");
             JsonObject stored = SafeHttp.JSON.fromJson(prefs.getString("session","{}"),JsonObject.class);
             require(stored.get("schemaVersion").getAsInt() == 2,"native versioned session persisted");
-            note("SESSION_RESTART_VERIFIED version=0.4.0 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
+            note("SESSION_RESTART_VERIFIED version=0.5.0 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
             return;
         }
         sessionStep = "cleanup";

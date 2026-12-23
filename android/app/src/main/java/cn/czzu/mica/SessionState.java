@@ -30,10 +30,11 @@ final class SessionState {
 
     static final class Entry {
         final String id, url, title;
-        final boolean isPrivate;
+        final boolean isPrivate, pinned;
         Entry(String id, String url, String title) { this(id, url, title, false); }
-        Entry(String id, String url, String title, boolean isPrivate) {
-            this.id = id; this.url = url; this.title = title; this.isPrivate = isPrivate;
+        Entry(String id, String url, String title, boolean isPrivate) { this(id, url, title, isPrivate, false); }
+        Entry(String id, String url, String title, boolean isPrivate, boolean pinned) {
+            this.id = id; this.url = url; this.title = title; this.isPrivate = isPrivate; this.pinned = pinned && !isPrivate;
         }
     }
     static final class State {
@@ -75,7 +76,9 @@ final class SessionState {
                 if (!(legacy ? webUrl(url) : validUrl(url))) continue;
                 String id = legacy ? UUID.randomUUID().toString() : string(object, "id");
                 if (!validId(id) || !ids.add(id)) continue;
-                tabs.add(new Entry(id, url, cleanTitle(string(object, "title"), url)));
+                JsonElement pin = object.get("pinned");
+                boolean pinned = !legacy && pin != null && pin.isJsonPrimitive() && pin.getAsJsonPrimitive().isBoolean() && pin.getAsBoolean();
+                tabs.add(new Entry(id, url, cleanTitle(string(object, "title"), url), false, pinned));
             }
             return state(tabs, activeId);
         } catch (IOException | RuntimeException ignored) { return empty(); }
@@ -87,7 +90,7 @@ final class SessionState {
         if (source != null) for (Entry tab : source) {
             if (tabs.size() >= TAB_LIMIT) break;
             if (tab == null || tab.isPrivate || !validId(tab.id) || !validUrl(tab.url) || !ids.add(tab.id)) continue;
-            tabs.add(new Entry(tab.id, tab.url, cleanTitle(tab.title, tab.url)));
+            tabs.add(new Entry(tab.id, tab.url, cleanTitle(tab.title, tab.url), false, tab.pinned));
         }
         State saved = state(tabs, activeId);
         JsonObject root = new JsonObject();
@@ -97,6 +100,7 @@ final class SessionState {
         for (Entry tab : saved.tabs) {
             JsonObject value = new JsonObject();
             value.addProperty("id", tab.id); value.addProperty("url", tab.url); value.addProperty("title", tab.title);
+            if (tab.pinned) value.addProperty("pinned",true);
             values.add(value);
         }
         root.add("tabs", values);
@@ -136,6 +140,8 @@ final class SessionState {
 
     private static State empty() { return new State(List.of(), ""); }
     private static State state(List<Entry> tabs, String activeId) {
+        // Stable on both read and write, without changing the selected identity.
+        tabs.sort((a,b) -> Boolean.compare(b.pinned,a.pinned));
         for (Entry tab : tabs) if (tab.id.equals(activeId)) return new State(tabs, activeId);
         return new State(tabs, tabs.isEmpty() ? "" : tabs.get(0).id);
     }
