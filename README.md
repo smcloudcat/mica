@@ -39,7 +39,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.3.0-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.3.1-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -50,7 +50,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.3.0` 对应 `versionCode=4`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.3.1` 对应 `versionCode=5`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
@@ -66,11 +66,13 @@ node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-releas
 
 从 0.2.0 升级时只能迁移旧版实际保存的网页记录。旧版未保存的空白标签、原始标签 ID 和选中位置无法还原。Windows 同一配置目录重复启动会唤回已有窗口，不会自动打开第二个进程参数中的网址；正常退出会暂停未完成下载。
 
-## 隐私与广告拦截（0.3.0 预览）
+## 隐私与广告拦截（0.3.1 预览）
 
 点击地址栏盾牌或侧栏「隐私与广告拦截」。两端默认使用同一份离线广告域名表，匹配 HTTP(S) 网页子资源，不过滤主页面、浏览器更新和独立下载任务。自定义拦截支持域名及子域名，白名单仅按地址栏的精确主机名放行。每组最多 256 行，使用 ASCII 域名（国际化域名请用 Punycode），不支持通配符、路径、正则或完整 ABP 语法。更改后刷新网页。计数只表示本页被拦下的请求次数，不写入浏览历史。页面内嵌内容、部分重定向、Service Worker 等可能不经过过滤回调。
 
 从侧栏新建无痕页（Windows 另可按 Ctrl+Shift+N）。同一批无痕页共享独立会话，弹窗继承来源模式，最后一页关闭时清理，切回普通标签本身不会结束无痕会话。无痕网址、标题和选中状态不写入 Mica 历史或恢复列表；无痕页禁用用户脚本、网页调试、添加收藏、新建下载和永久规则编辑。可在当前无痕标签临时放行网站。Windows 使用不持久化的 Chromium 分区；Android 要求系统 WebView 支持 MULTI_PROFILE，不能隔离就不打开，不能和 WebView 调试同时启用。Android 独立配置可能暂时写入磁盘，删除可能异步或延迟到下次冷启动，异常退出后启动时重试。只清理 Mica 自建的临时配置，不清空普通 Cookie。
+
+关闭最后一个活动无痕页后，优先回到上次选中的普通标签。切换时，无痕页中的未提交订阅草稿、搜索词和标签提示不会带到普通页。Windows 正常退出会等待当前及之前无痕组清理，最多为此等待 5 秒。Android 在仍有无痕页时禁用窗口截图和界面自动填充，最后一页关闭后等普通界面完成绘制才恢复；切换到后台或再次打开无痕页会使旧的绘制确认失效。
 
 Android 测试 APK 的 `privacyTest=true` 是独立选用的离线仪器化分支：只创建临时无痕标签，验证独立 Cookie/站点存储、关闭后重新隔离、历史与会话排除、拦截与临时放行。请在空白测试环境单独运行；`MICA_PRIVACY_UNAVAILABLE` 表示只验证了不支持时的拒绝行为，不代表隔离测试通过。
 

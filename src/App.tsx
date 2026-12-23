@@ -67,7 +67,7 @@ type Panel =
   "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.3.0",
+  version: "0.3.1",
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   tabs: [],
@@ -286,7 +286,8 @@ export default function App() {
   const [state, setState] = useState<Snapshot>(initial);
   const [panel, setPanel] = useState<Panel>(null);
   const [drawer, setDrawer] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
+  const currentTabId = useRef("");
   const [address, setAddress] = useState("");
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
@@ -315,6 +316,8 @@ export default function App() {
     : state.settings.theme;
   const privateMode = active?.isPrivate === true;
   const hasPrivateTabs = state.tabs.some(t => t.isPrivate);
+  const privateDraftId = privateMode ? state.activeId : "";
+  const debugBlocked = hasPrivateTabs || !!state.privateExitPending;
   const site = (() => {
     if (!active || home) return "";
     try { return new URL(active.url).hostname.toLowerCase().replace(/\.$/, ""); } catch { return ""; }
@@ -324,13 +327,16 @@ export default function App() {
   const activeDownloads = state.downloads.filter(
     (d) => d.status === "downloading",
   ).length;
-  const notify = useCallback((message: string) => setToast(message), []);
+  const notify = useCallback((message: string, tabId: string | null = currentTabId.current) => {
+    if (tabId === null || tabId === currentTabId.current) setToast({ message, tabId });
+  }, []);
   const invoke = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
+      const origin = currentTabId.current;
       try {
         return await bridge.invoke(action, payload);
       } catch (error) {
-        notify(error instanceof Error ? error.message : "操作未完成，请重试");
+        notify(error instanceof Error ? error.message : "操作未完成，请重试", origin);
         return undefined;
       }
     },
@@ -338,17 +344,21 @@ export default function App() {
   );
   useEffect(() => {
     let alive = true;
+    let receivedSnapshot = false;
     bridge
       .invoke("snapshot")
       .then((data) => {
-        if (alive && data && typeof data === "object" && "tabs" in data)
+        if (alive && !receivedSnapshot && data && typeof data === "object" && "tabs" in data)
           setState(normalizeSnapshot(data as Snapshot));
       })
-      .catch((error) => notify(String(error)));
+      .catch((error) => { if (alive && !receivedSnapshot) notify(String(error)); });
     const unsubscribe = bridge.onEvent((event) => {
       if (!alive) return;
-      if (event.type === "snapshot") setState(normalizeSnapshot(event.data));
-      else if (event.type === "ui") {
+      if (event.type === "snapshot") {
+        // A late initial reply must not reinstate a tab that a newer push removed.
+        receivedSnapshot = true;
+        setState(normalizeSnapshot(event.data));
+      } else if (event.type === "ui") {
         if (event.command === "focusAddress") {
           addressRef.current?.focus();
           addressRef.current?.select();
@@ -359,7 +369,7 @@ export default function App() {
           setPanel(null);
           setDrawer(false);
         }
-      } else notify(event.message);
+      } else notify(event.message, event.global ? null : currentTabId.current);
     });
     return () => {
       alive = false;
@@ -368,16 +378,25 @@ export default function App() {
   }, [notify]);
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(""), 4200);
+    const t = setTimeout(() => setToast(null), 4200);
     return () => clearTimeout(t);
   }, [toast]);
   useLayoutEffect(() => {
     setAddress(home ? "" : (active?.url ?? ""));
   }, [state.activeId, active?.url, home]);
   useLayoutEffect(() => {
+    currentTabId.current = state.activeId;
+    setToast(previous => previous?.tabId === null ? previous : null);
     setSearch("");
     setDownloadUrl("");
+    setDeveloperConfirmation(null);
   }, [state.activeId]);
+  useLayoutEffect(() => {
+    // These drafts live above the panels, which can be closed during a tab switch.
+    setProfileName("我的订阅");
+    setProfileUrl("");
+    setProfileYaml("");
+  }, [privateDraftId]);
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => setSystemDark(mq.matches);
@@ -394,7 +413,7 @@ export default function App() {
   }, [panel, state.settings.developerMode, state.settings.webDebugging]);
   useEffect(() => {
     const node = viewport.current;
-    if (!node) return;
+    if (!node || !state.activeId) return;
     const send = () => {
       const r = node.getBoundingClientRect();
       void bridge
@@ -403,6 +422,8 @@ export default function App() {
           y: Math.round(r.y),
           width: Math.round(r.width),
           height: Math.round(r.height),
+          tabId: state.activeId,
+          viewportRevision: state.viewportRevision,
           visible: !home && !panel && !drawer,
           dpr: devicePixelRatio,
         })
@@ -416,7 +437,18 @@ export default function App() {
       observer.disconnect();
       window.removeEventListener("resize", send);
     };
-  }, [home, panel, drawer, state.activeId]);
+  }, [home, panel, drawer, state.activeId, state.viewportRevision]);
+  useEffect(() => {
+    // Only acknowledge a committed ordinary UI. Native keeps capture protection
+    // until WebView has also drawn it, and rejects acknowledgements from old tabs.
+    if (state.platform !== "android" || !state.privateExitPending || !active?.id || hasPrivateTabs) return;
+    const frame = requestAnimationFrame(() => {
+      void bridge.invoke("normalFrameReady", {
+        tabId: state.activeId, viewportRevision: state.viewportRevision,
+      }).catch(() => {});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [state.platform, state.privateExitPending, state.activeId, state.viewportRevision, hasPrivateTabs, active?.id]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return;
@@ -427,8 +459,9 @@ export default function App() {
       }
       if (event.key === "t") {
         event.preventDefault();
-        void invoke("newTab");
-        setPanel(null);
+        void invoke("newTab").then((result) => {
+          if (result !== undefined) setPanel(null);
+        });
       }
       if (event.key === "w") {
         event.preventDefault();
@@ -440,7 +473,7 @@ export default function App() {
       }
       if (event.key === "d") {
         event.preventDefault();
-        if (!home) void invoke("bookmark");
+        if (!home && active) void invoke("bookmark", { tabId: active.id });
       }
     };
     window.addEventListener("keydown", listener);
@@ -539,8 +572,8 @@ export default function App() {
               <button
                 role="tab"
                 aria-selected={tab.id === state.activeId}
-                onClick={() => {
-                  void invoke("switchTab", { id: tab.id });
+                onClick={async () => {
+                  if (await invoke("switchTab", { id: tab.id }) === undefined) return;
                   setPanel(null);
                   setDrawer(false);
                 }}
@@ -569,8 +602,8 @@ export default function App() {
           ))}
           <button
             className="new-tab"
-            onClick={() => {
-              void invoke("newTab", { isPrivate: false });
+            onClick={async () => {
+              if (await invoke("newTab", { isPrivate: false }) === undefined) return;
               setPanel(null);
               setDrawer(false);
             }}
@@ -1035,11 +1068,9 @@ export default function App() {
                     onSubmit={(event) => {
                       event.preventDefault();
                       void run("download", async () => {
-                        if (
-                          (await invoke("download", { url: downloadUrl })) !==
-                          undefined
-                        )
-                          setDownloadUrl("");
+                        const result = await invoke("download", { url: downloadUrl, tabId: state.activeId });
+                        if (result !== undefined && currentTabId.current === state.activeId)
+                          setDownloadUrl(current => current === downloadUrl ? "" : current);
                       });
                     }}
                   >
@@ -1228,17 +1259,20 @@ export default function App() {
                       </div>
                     </div>
                     <form
+                      key={privateDraftId || "normal-profile"}
+                      autoComplete="off" spellCheck={false}
                       onSubmit={(event) => {
                         event.preventDefault();
                         void run("profile", async () => {
                           const result = await invoke("importProfile", {
+                            tabId: state.activeId,
                             name: profileName,
                             url: profileUrl,
                             yaml: profileYaml,
                           });
-                          if (result !== undefined) {
-                            setProfileUrl("");
-                            setProfileYaml("");
+                          if (result !== undefined && currentTabId.current === state.activeId) {
+                            setProfileUrl(current => current === profileUrl ? "" : current);
+                            setProfileYaml(current => current === profileYaml ? "" : current);
                             const excluded = Number((result as { excludedUnsafeTls?: number })?.excludedUnsafeTls || 0);
                             notify(excluded > 0 ? `订阅已导入；已排除 ${excluded} 个要求关闭证书校验的节点` : "订阅已导入");
                           }
@@ -1480,9 +1514,10 @@ export default function App() {
               )}
               {panel === "scripts" && (
                 <UserScriptsPanel
+                  key={privateDraftId || "normal-scripts"}
                   scripts={state.scripts}
                   platform={state.platform}
-                  notify={notify}
+                  notify={message => notify(message, state.activeId)}
                 />
               )}
               {panel === "settings" && (
@@ -1659,8 +1694,8 @@ export default function App() {
                             aria-label="允许 USB WebView 调试（本次会话）"
                             data-testid="web-debugging-toggle"
                             className={`toggle ${state.settings.webDebugging ? "on" : ""}`}
-                            disabled={!!busy || !state.settings.developerMode || hasPrivateTabs}
-                            title={hasPrivateTabs ? "请先关闭全部无痕页" : undefined}
+                            disabled={!!busy || !state.settings.developerMode || debugBlocked}
+                            title={debugBlocked ? "请等待无痕页完全关闭" : undefined}
                             onClick={() => {
                               if (state.settings.webDebugging) {
                                 setDeveloperConfirmation(null);
@@ -1796,8 +1831,8 @@ export default function App() {
         <nav className="mobile-bottom" aria-label="底部导航">
           <button
             className={!panel ? "active" : ""}
-            onClick={() => {
-              void invoke("newTab");
+            onClick={async () => {
+              if (await invoke("newTab") === undefined) return;
               setPanel(null);
             }}
           >
@@ -1834,8 +1869,8 @@ export default function App() {
       {toast && (
         <div className="toast" role="status">
           <CircleHelp size={17} />
-          <span>{toast}</span>
-          <button aria-label="关闭提示" onClick={() => setToast("")}>
+          <span>{toast.message}</span>
+          <button aria-label="关闭提示" onClick={() => setToast(null)}>
             <X size={14} />
           </button>
         </div>

@@ -55,6 +55,57 @@ public class PrivacyTest {
             assertFalse(PrivateSession.owned(name));
         assertFalse(PrivateSession.owned(null));
     }
+    @Test public void lateViewportIsIgnoredEvenAfterReturningToTheSameNormalTab() {
+        MainActivity.ViewportState state = new MainActivity.ViewportState();
+        JsonObject bounds = new JsonObject();
+        bounds.addProperty("tabId", "normal");
+        assertFalse(state.matches(bounds, "normal"));
+        bounds.addProperty("viewportRevision", state.revision);
+        assertTrue(state.matches(bounds, "normal"));
+        assertFalse(state.matches(bounds, "other"));
+        state.invalidate(); // enter private
+        state.invalidate(); // return to normal, before the UI saw the private snapshot
+        assertFalse(state.matches(bounds, "normal"));
+        bounds.addProperty("viewportRevision", Long.toString(state.revision));
+        assertFalse(state.matches(bounds, "normal"));
+        bounds.addProperty("viewportRevision", state.revision);
+        assertTrue(state.matches(bounds, "normal"));
+    }
+    @Test public void protectionWaitsForAcknowledgementAndTheMatchingNormalFrame() {
+        MainActivity.ViewportState state = new MainActivity.ViewportState();
+        assertFalse(state.acknowledge(true, false));
+        state.protectedWindow = true;
+        state.invalidate();
+        assertFalse(state.acknowledge(true, true));
+        assertFalse(state.acknowledge(false, false));
+        assertFalse(state.canReveal(state.revision, true, false));
+        assertTrue(state.acknowledge(true, false));
+        assertFalse(state.acknowledge(true, false));
+        long first = state.revision;
+        assertFalse(state.canReveal(first, false, false));
+        assertFalse(state.canReveal(first, true, true));
+        state.invalidate(); // reopen and close a different private group
+        state.invalidate();
+        assertFalse(state.canReveal(first, true, false));
+        assertTrue(state.acknowledge(true, false));
+        assertFalse(state.canReveal(first, true, false));
+        assertTrue(state.canReveal(state.revision, true, false));
+        state.protectedWindow = false;
+        assertFalse(state.canReveal(state.revision, true, false));
+    }
+    @Test public void backgroundingInvalidatesPendingVisualCallbacksUntilResume() {
+        MainActivity.ViewportState state = new MainActivity.ViewportState();
+        state.protectedWindow = true;
+        assertTrue(state.acknowledge(true, false));
+        long previous = state.revision;
+        state.invalidate();
+        assertFalse(state.acknowledge(false, false));
+        state.invalidate();
+        assertFalse(state.canReveal(previous, true, false));
+        assertFalse(state.canReveal(state.revision, true, false));
+        assertTrue(state.acknowledge(true, false));
+        assertTrue(state.canReveal(state.revision, true, false));
+    }
     @Test public void privateDataNeverEntersSessionOrLegacyRestore() {
         String id = UUID.randomUUID().toString(), normal = UUID.randomUUID().toString();
         SessionState.Entry secret = new SessionState.Entry(id,"https://private.example/","Private",true);

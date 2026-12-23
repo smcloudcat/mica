@@ -114,18 +114,22 @@ let coreCfgFile = null;
 let lastTelemetry = Date.now();
 let historiesByUrl = new Map();
 let historyWriteTimer = null;
+let viewportRevision = 0;
+const PRIVATE_CLEANUP_TIMEOUT_MS = 5000;
+const privateCleanupTasks = new Set();
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || min));
 function send(data) {
   if (mainWindow && !mainWindow.isDestroyed())
     mainWindow.webContents.send("mica:event", data);
 }
-function notify(message) {
-  send({ type: "toast", message: String(message).slice(0, 500) });
+function notify(message, global = false) {
+  send({ type: "toast", message: String(message).slice(0, 500), global });
 }
 function snapshot() {
   return {
     platform: "windows",
     version: app.getVersion(),
+    viewportRevision,
     ...state,
     privateAvailable: true,
     adBlock: { ...adFilter.settings, builtIn: adFilter.builtIn },
@@ -761,13 +765,58 @@ function retirePrivateGroup() {
   if (!privateGroup || state.tabs.some(t => t.isPrivate)) return;
   const ses = privateGroup.session;
   privateGroup = null;
-  // Rotate before starting async cleanup. A fast reopen cannot race an old wipe.
-  ses.webRequest.onBeforeRequest((_details, reply) => reply({ cancel: true }));
-  lastPrivateCleanup = Promise.allSettled([ses.clearData(), ses.clearAuthCache(), ses.closeAllConnections()]).then(results => {
+  // Rotate first. A synchronous failure in one operation must not skip the others.
+  const cleanup = Promise.allSettled([
+    async () => ses.webRequest.onBeforeRequest((_details, reply) => reply({ cancel: true })),
+    async () => ses.clearData(),
+    async () => ses.clearAuthCache(),
+    async () => ses.closeAllConnections(),
+  ].map(run => run())).then(results => {
     const ok = results.every(r => r.status === "fulfilled");
-    if (!ok) notify("无痕会话已隔离，请退出浏览器以释放剩余内存");
+    if (!ok) {
+      if (shutdownPhase === "running") notify("无痕会话已隔离，请退出浏览器以释放剩余内存", true);
+      else console.error("MICA_PRIVATE_CLEANUP_FAILED");
+    }
     return ok;
   });
+  lastPrivateCleanup = cleanup;
+  privateCleanupTasks.add(cleanup);
+  const done = () => privateCleanupTasks.delete(cleanup);
+  void cleanup.then(done, done);
+}
+function disposeTabView(tab) {
+  const wc = tab.view?.webContents;
+  if (windowViews.delete(tab.id) && mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.contentView.removeChildView(tab.view); } catch { /* Window already detached. */ }
+  }
+  if (wc && !wc.isDestroyed()) wc.close({ waitForBeforeUnload: false });
+}
+async function drainPrivateSessions() {
+  // Menu Quit runs before the window closes. Window-first shutdown has already
+  // retired the group. Neither path should activate a lazy tab or create a home.
+  const removed = state.tabs.filter(t => t.isPrivate);
+  if (removed.length) {
+    state.tabs = state.tabs.filter(t => !t.isPrivate);
+    if (!activeTab()) state.activeId = (state.tabs.find(t => t.id === lastNormalId) || state.tabs[0])?.id || "";
+    for (const tab of removed) {
+      try { disposeTabView(tab); } catch { console.error("MICA_PRIVATE_VIEW_CLOSE_FAILED"); }
+    }
+  }
+  retirePrivateGroup();
+  if (!privateCleanupTasks.size) return;
+  // No new sessions can start in the closing phase. Include earlier rotations.
+  let timer;
+  try {
+    await Promise.race([
+      Promise.allSettled([...privateCleanupTasks]),
+      new Promise(resolve => {
+        timer = setTimeout(() => {
+          console.error("MICA_PRIVATE_CLEANUP_TIMEOUT");
+          resolve();
+        }, PRIVATE_CLEANUP_TIMEOUT_MS);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
 }
 async function initializePartition() {
   partition = session.fromPartition(WEB_PARTITION, { cache: true });
@@ -1025,6 +1074,7 @@ async function newTab(url, isPrivate = false) {
   };
   state.tabs.push(tab);
   state.activeId = tab.id;
+  viewportRevision++;
   if (isPrivate && !url) mainWindow.webContents.focus();
   // Home is rendered by the trusted UI; create a native view only on HTTP(S) navigation.
   positionViews();
@@ -1039,7 +1089,10 @@ function switchTab(id) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) throw new Error("标签页不存在");
   state.activeId = id;
-  state.tabs.forEach((t) => (t.visible = t.id === id));
+  // Old bounds may belong to a page hidden behind a panel. Require a fresh
+  // viewport even if rapid A -> B -> A selection coalesces in React.
+  viewportRevision++;
+  tab.visible = false;
   if (tab.restored && tab.url !== "mica://newtab") {
     tab.restored = false;
     void navigateTab(tab, tab.url);
@@ -1047,21 +1100,17 @@ function switchTab(id) {
   positionViews();
   saveSessionState();
   emitSnapshot();
+  return null;
 }
 function closeTab(id, allPrivate = false) {
   const i = state.tabs.findIndex((t) => allPrivate ? t.isPrivate : t.id === id);
   if (i < 0) return null;
   const removed = allPrivate ? state.tabs.filter(t => t.isPrivate) : [state.tabs[i]];
   state.tabs = state.tabs.filter(t => !removed.includes(t));
-  for (const tab of removed) {
-    if (windowViews.has(tab.id)) {
-      mainWindow.contentView.removeChildView(tab.view);
-      windowViews.delete(tab.id);
-    }
-    tab.view?.webContents?.close({ waitForBeforeUnload: false });
-  }
+  for (const tab of removed) disposeTabView(tab);
   retirePrivateGroup();
   if (!state.tabs.length) {
+    viewportRevision++;
     const fallback = {
       id: crypto.randomUUID(),
       title: "新标签页",
@@ -1073,15 +1122,11 @@ function closeTab(id, allPrivate = false) {
     state.tabs.push(fallback);
     state.activeId = fallback.id;
   } else if (!activeTab()) {
-    const previous = allPrivate && state.tabs.find(t => t.id === lastNormalId);
-    state.activeId = (previous || state.tabs[Math.max(0, i - 1)]).id;
+    const ended = removed[0].isPrivate && !state.tabs.some(t => t.isPrivate);
+    const previous = ended && state.tabs.find(t => t.id === lastNormalId);
+    return switchTab((previous || state.tabs[Math.max(0, i - 1)]).id);
   }
-  state.tabs.forEach((t) => (t.visible = t.id === state.activeId));
-  const selected = activeTab();
-  if (selected?.restored && selected.url !== "mica://newtab") {
-    selected.restored = false;
-    void navigateTab(selected, selected.url);
-  }
+  // A background close must not reveal the current page under an open panel.
   positionViews();
   saveSessionState();
   emitSnapshot();
@@ -1520,6 +1565,8 @@ async function getUpdate() {
 async function dispatch(action, payload = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload))
     payload = {};
+  if (action === "viewport" && (shutdownPhase !== "running" || payload.tabId !== state.activeId ||
+      payload.viewportRevision !== viewportRevision)) return null;
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
   if (activeTab()?.isPrivate && ["bookmark", "download", "setAdBlock"].includes(action))
@@ -2052,6 +2099,7 @@ app.on("before-quit", (event) => {
   shutdownPromise = (async () => {
     try {
       const results = await Promise.allSettled([
+        drainPrivateSessions(),
         downloadManager?.shutdown(),
         saveProfiles(),
       ]);
@@ -2084,8 +2132,8 @@ ipcMain.handle("mica:invoke", async (event, action, payload) => {
   try {
     return await dispatch(action, clean);
   } catch (error) {
-    const message = String(error?.message || "操作失败").slice(0, 300);
-    notify(message);
-    throw new Error(message);
+    // The renderer reports invocation failures in their originating tab. A
+    // second, unscoped toast could arrive after the user left private mode.
+    throw new Error(String(error?.message || "操作失败").slice(0, 300));
   }
 });

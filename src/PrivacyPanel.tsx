@@ -42,6 +42,7 @@ export default function PrivacyPanel({ state, host, openPrivate, invoke, back }:
   };
   const toggleSite = async () => {
     if (isPrivate) {
+      setMessage("");
       if (await invoke("pausePrivateSite", { tabId: state.activeId, host, paused: !paused }) === undefined) return;
       setMessage("只对这个无痕标签生效。刷新网页后查看效果。");
     } else await save({ allow: siteAllowed ? ad.allow.filter(x => x !== host) : [...ad.allow, host] });
@@ -57,9 +58,9 @@ export default function PrivacyPanel({ state, host, openPrivate, invoke, back }:
           : state.platform === "android" && <p className="privacy-hint">Android 临时数据可能写入磁盘，清理可能延迟到下次启动。</p>}
         <div className="privacy-actions">
           <button className="primary private-action" data-testid="privacy-start" disabled={!state.privateAvailable || state.settings.webDebugging} onClick={() => void openPrivate()}><VenetianMask size={16} />新建无痕页</button>
-          {count > 0 && (!closing ? <button className="subtle" onClick={() => setClosing(true)}>关闭全部无痕页（{count}）</button> : <>
+          {count > 0 && (!closing ? <button className="subtle" data-testid="privacy-end-prompt" onClick={() => setClosing(true)}>关闭全部无痕页（{count}）</button> : <>
             <button className="subtle" onClick={() => setClosing(false)}>取消</button>
-            <button className="primary" data-testid="privacy-end" onClick={async () => { if (await invoke("closePrivateTabs") !== undefined) back(); }}>确认关闭 {count} 页</button>
+            <button className="primary" data-testid="privacy-end" onClick={async () => { if (await invoke("closePrivateTabs", { tabId: state.activeId }) !== undefined) back(); }}>确认关闭 {count} 页</button>
           </>)}
         </div>
       </section>

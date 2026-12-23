@@ -11,7 +11,7 @@ const mainFile = path.resolve(__dirname, '../desktop/main.cjs');
 const mainRequire = createRequire(mainFile);
 
 // Run production lifecycle functions without Electron, real profiles or network.
-function desktopHarness(t, { ownsProfile = true } = {}) {
+function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTimeout }, logger = console } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-lifecycle-unit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   let startup, createdViews = 0;
@@ -23,8 +23,23 @@ function desktopHarness(t, { ownsProfile = true } = {}) {
   app.getPath = () => { app.pathReads++; return dir; };
   app.getVersion = () => '0.2.1';
   app.whenReady = () => ({ then(fn) { startup = fn; } });
+  const sessions = [];
+  const session = {
+    fromPartition() {
+      const calls = [];
+      const group = Object.assign(new EventEmitter(), {
+        calls, isPersistent: () => false, setPermissionCheckHandler() {}, setPermissionRequestHandler() {},
+        webRequest: { onBeforeRequest() {} }, setProxy() {},
+        clearData() { calls.push('data'); }, clearAuthCache() { calls.push('auth'); },
+        closeAllConnections() { calls.push('connections'); },
+      });
+      sessions.push(group);
+      return group;
+    },
+  };
   class FakeContents extends EventEmitter {
     constructor() { super(); this.url = ''; this.closed = false; }
+    focus() {}
     setWindowOpenHandler() {}
     isDestroyed() { return this.closed; }
     getURL() { return this.url; }
@@ -42,17 +57,18 @@ function desktopHarness(t, { ownsProfile = true } = {}) {
   }
   const context = {
     require(name) {
-      if (name === 'electron') return { app, WebContentsView: FakeView,
+      if (name === 'electron') return { app, session, WebContentsView: FakeView,
         nativeTheme: { shouldUseDarkColors: false }, ipcMain: { handle() {} } };
       return mainRequire(name);
     },
-    __dirname: path.dirname(mainFile), Buffer, TextDecoder, URL, console,
+    __dirname: path.dirname(mainFile), Buffer, TextDecoder, URL, console: logger,
     process: { argv: ['node', 'test'], env: {}, pid: process.pid, platform: 'win32' },
-    setTimeout, clearTimeout,
+    ...timers,
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(mainFile, 'utf8') + `\nglobalThis.lifecycle = {
-    newTab, closeTab, switchTab, navigateTab, initializeTabs, saveSessionState,
+    newTab, closeTab, switchTab, navigateTab, initializeTabs, saveSessionState, dispatch, snapshot,
+    cleanup() { return lastPrivateCleanup; }, shutdown() { return shutdownPromise; },
     tabs() { return state.tabs; }, activeId() { return state.activeId; },
     setWindow(window) { mainWindow = window; },
   };`, context);
@@ -63,7 +79,7 @@ function desktopHarness(t, { ownsProfile = true } = {}) {
     contentView: { addChildView() {}, removeChildView() {} },
   };
   context.lifecycle.setWindow(window);
-  return { api: context.lifecycle, app, window, dir, createdViews: () => createdViews, startup: () => startup() };
+  return { api: context.lifecycle, app, window, dir, sessions, createdViews: () => createdViews, startup: () => startup() };
 }
 
 test('new and last-closed home tabs do not allocate an uninitialized native page', async (t) => {
@@ -165,6 +181,107 @@ test('non-owning second process exits without initializing or persisting a profi
   assert.equal(h.app.pathReads, 0);
   assert.equal(h.createdViews(), 0);
   assert.deepEqual(fs.readdirSync(h.dir), []);
+});
+
+test('closing the last private page returns to the last regular tab and waits for current bounds', async (t) => {
+  const { api } = desktopHarness(t);
+  const a = await api.newTab('https://one.example/');
+  const b = await api.newTab('https://two.example/');
+  assert.equal(await api.dispatch('switchTab', { id: a }), null);
+  const viewport = () => ({ tabId: api.activeId(), viewportRevision: api.snapshot().viewportRevision,
+    visible: true, x: 10, y: 20, width: 360, height: 480 });
+  const stale = viewport();
+  const page = api.tabs()[0];
+  await api.dispatch('viewport', stale);
+  assert.equal(page.visible, true);
+  const secret = await api.newTab(undefined, true);
+  const privateViewport = viewport();
+  api.closeTab(secret);
+  assert.equal(api.activeId(), a, 'not the adjacent regular tab');
+  assert.equal(page.visible, false);
+  await api.dispatch('viewport', privateViewport);
+  await api.dispatch('viewport', stale);
+  assert.equal(page.visible, false, 'no A -> private -> A stale viewport');
+  await api.dispatch('viewport', viewport());
+  assert.equal(page.visible, true);
+  await api.dispatch('viewport', { ...viewport(), visible: false });
+  api.closeTab(b);
+  assert.equal(page.visible, false, 'a background close must not uncover a panel');
+  assert.equal(await api.cleanup(), true);
+});
+
+test('menu quit waits for all rotations without opening a lazy page, even on repeated quit', async (t) => {
+  const h = desktopHarness(t);
+  const { api, app, sessions } = h;
+  const normal = await api.newTab();
+  const first = await api.newTab(undefined, true);
+  const old = Promise.withResolvers(), current = Promise.withResolvers();
+  sessions[0].clearData = () => old.promise;
+  api.closeTab(first);
+  await api.newTab('https://private.example/', true);
+  const wc = api.tabs()[1].view.webContents;
+  sessions[1].closeAllConnections = () => current.promise;
+  Object.assign(api.tabs()[0], { restored: true, url: 'https://lazy.example/' });
+  let prevented = 0;
+  const event = { preventDefault() { prevented++; } };
+  app.emit('before-quit', event);
+  app.emit('before-quit', event);
+  assert.equal(prevented, 2);
+  assert.equal(wc.closed, true);
+  assert.equal(api.activeId(), normal);
+  assert.equal(api.tabs()[0].view, null);
+  assert.equal(api.tabs().length, 1);
+  assert.deepEqual(sessions[1].calls, ['data', 'auth']);
+  await assert.rejects(api.newTab(undefined, true), /退出/);
+  current.resolve();
+  await api.cleanup();
+  assert.equal(app.quitCalls, 0, 'the older wipe is still pending');
+  old.resolve();
+  await api.shutdown();
+  assert.equal(app.quitCalls, 1);
+  assert.deepEqual(sessions[0].calls, ['auth', 'connections']);
+  assert.doesNotMatch(fs.readFileSync(path.join(h.dir, 'session.json'), 'utf8'), /private\.example/);
+});
+
+test('window-first quit waits for a retired group and one throwing cleanup does not skip the rest', async (t) => {
+  const errors = [];
+  const { api, app, sessions } = desktopHarness(t, { logger: { error: message => errors.push(message) } });
+  await api.newTab();
+  const id = await api.newTab(undefined, true);
+  const pending = Promise.withResolvers();
+  sessions[0].clearData = () => { throw new Error('fixture'); };
+  sessions[0].closeAllConnections = () => pending.promise;
+  api.closeTab(id);
+  api.setWindow(null);
+  api.tabs().length = 0;
+  app.emit('before-quit', { preventDefault() {} });
+  assert.deepEqual(sessions[0].calls, ['auth']);
+  assert.equal(app.quitCalls, 0);
+  pending.resolve();
+  assert.equal(await api.cleanup(), false);
+  await api.shutdown();
+  assert.deepEqual(errors, ['MICA_PRIVATE_CLEANUP_FAILED']);
+  assert.equal(app.quitCalls, 1);
+});
+
+test('a hung private cleanup has a five-second quit bound and does not invent a normal tab', async (t) => {
+  const errors = [];
+  let deadline;
+  const { api, app, sessions, dir } = desktopHarness(t, {
+    logger: { error: message => errors.push(message) },
+    timers: { setTimeout(run, ms) { deadline = { run, ms }; return deadline; }, clearTimeout() {} },
+  });
+  await api.newTab(undefined, true);
+  sessions[0].clearAuthCache = () => new Promise(() => {});
+  app.emit('before-quit', { preventDefault() {} });
+  assert.equal(deadline.ms, 5000);
+  assert.equal(api.tabs().length, 0);
+  assert.equal(app.quitCalls, 0);
+  deadline.run();
+  await api.shutdown();
+  assert.equal(app.quitCalls, 1);
+  assert.deepEqual(errors, ['MICA_PRIVATE_CLEANUP_TIMEOUT']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'session.json'), 'utf8')).tabs, []);
 });
 
 test('download shutdown is idempotent, pauses queued work and rejects new or resumed jobs', async (t) => {

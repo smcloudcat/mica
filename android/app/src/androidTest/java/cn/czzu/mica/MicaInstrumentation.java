@@ -49,7 +49,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private String liveSubscription;
     private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested;
-    private String upgradeStage, expectedUpgradeVersion = "0.3.0", expectedUpgradeVersionCode = "4";
+    private String upgradeStage, expectedUpgradeVersion = "0.3.1", expectedUpgradeVersionCode = "5";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
     private String sessionStage, sessionStep = "bootstrap";
     private static final String SESSION_RECORD = "mica-session-restart-test.json";
@@ -64,8 +64,8 @@ public final class MicaInstrumentation extends Instrumentation {
         upgradeRequested = arguments != null && arguments.containsKey("upgradeStage");
         upgradeStage = upgradeRequested ? arguments.getString("upgradeStage","") : null;
         if (upgradeRequested) {
-            expectedUpgradeVersion = arguments.getString("expectedVersion","0.3.0");
-            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","4");
+            expectedUpgradeVersion = arguments.getString("expectedVersion","0.3.1");
+            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","5");
         }
         sessionStage = arguments != null ? arguments.getString("sessionStage") : null;
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
@@ -127,9 +127,14 @@ public final class MicaInstrumentation extends Instrumentation {
             require(evaluate(page,"typeof window.MicaAndroid").equals("\"undefined\""),"untrusted website has no native bridge");
             require(evaluate(page,"document.body.innerText.length>50").equals("true"),"real website DOM rendered");
             require(onMainVisible(page),"native website visible over UI"); screenshot("website");
-            invoke("viewport","{\"visible\":false,\"x\":0,\"y\":0,\"width\":300,\"height\":400,\"dpr\":1}"); require(!onMainVisible(page),"panel hides native website strictly");
-            invoke("viewport","{\"visible\":\"true\",\"x\":0,\"y\":0,\"width\":300,\"height\":400,\"dpr\":1}"); require(!onMainVisible(page),"non-boolean visible does not reveal page");
-            evaluate(chrome,"(()=>{const r=document.querySelector('#web-viewport').getBoundingClientRect();mica.invoke('viewport',{x:r.x,y:r.y,width:r.width,height:r.height,dpr:devicePixelRatio,visible:true})})()");
+            JsonObject bounds = SafeHttp.JSON.fromJson("{\"visible\":false,\"x\":0,\"y\":0,\"width\":300,\"height\":400,\"dpr\":1}", JsonObject.class);
+            bounds.addProperty("tabId",activeId); bounds.add("viewportRevision",state.get("viewportRevision"));
+            invoke("viewport",bounds.toString()); require(!onMainVisible(page),"panel hides native website strictly");
+            bounds.addProperty("visible","true");
+            invoke("viewport",bounds.toString()); require(!onMainVisible(page),"non-boolean visible does not reveal page");
+            bounds.addProperty("visible",true); bounds.addProperty("viewportRevision",-1);
+            invoke("viewport",bounds.toString()); require(!onMainVisible(page),"stale bounds cannot reveal page");
+            evaluate(chrome,"(()=>{const r=document.querySelector('#web-viewport').getBoundingClientRect();mica.invoke('viewport',{tabId:'" + activeId + "',viewportRevision:" + state.get("viewportRevision").getAsLong() + ",x:r.x,y:r.y,width:r.width,height:r.height,dpr:devicePixelRatio,visible:true})})()");
             awaitVisible(page);
             invoke("bookmark","{}"); state = invoke("snapshot","{}").getAsJsonObject(); require(state.getAsJsonArray("bookmarks").size()>0,"bookmarks persist in native snapshot");
             invoke("removeBookmark","{}");
@@ -183,6 +188,17 @@ public final class MicaInstrumentation extends Instrumentation {
         } finally { liveSubscription = null; }
     }
 
+    private void requireCaptureProtection(boolean expected) {
+        AtomicBoolean secure = new AtomicBoolean(), autofillExcluded = new AtomicBoolean();
+        runOnMainSync(() -> {
+            int flags = activity.getWindow().getAttributes().flags;
+            secure.set((flags & android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            autofillExcluded.set(chrome.getImportantForAutofill() == View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        });
+        require(secure.get() == expected, "task capture protection");
+        require(autofillExcluded.get() == expected, "chrome autofill protection");
+    }
+
     /** Opt-in, offline. Only disposable private tabs are navigated; never overwrite saved rules. */
     private void runPrivacy(JsonObject initial) throws Exception {
         if (!initial.get("privateAvailable").getAsBoolean()) {
@@ -201,6 +217,7 @@ public final class MicaInstrumentation extends Instrumentation {
             for (int pass=0; pass<3; pass++) {
                 String id = invoke("newTab",pass == 1 ? "{}" : "{\"isPrivate\":true}").getAsString();
                 require(testId(id),"fixture private tab id");
+                requireCaptureProtection(true);
                 JsonObject selected = upgradeFind(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("tabs"),"id",id);
                 require(selected != null && selected.get("isPrivate").getAsBoolean(),"private mode inherited");
                 installFeatureFixture(id);
@@ -224,8 +241,11 @@ public final class MicaInstrumentation extends Instrumentation {
                     reject("bookmark","{}"); reject("setAdBlock",rules.toString());
                     invoke("pausePrivateSite","{\"host\":\"feature.mica.example\",\"paused\":true}");
                     invoke("reload","{}"); awaitPage(page,"window.micaAdLoaded===true",10000);
-                } else invoke("closePrivateTabs","{}");
+                } else if (pass == 1) invoke("closePrivateTabs","{}");
+                else invoke("closeTab","{\"id\":\"" + id + "\"}");
             }
+            await("normal chrome drawn after private close", "window.__lastNativeSnapshot?.privateExitPending===false && !window.__lastNativeSnapshot.tabs.some(t=>t.isPrivate) && !document.querySelector('.private-tab,.private-badge') && !document.querySelector('.address-bar input').value.includes('" + marker + "')",10000);
+            requireCaptureProtection(false);
             JsonObject after = invoke("snapshot","{}").getAsJsonObject();
             require(after.getAsJsonObject("adBlock").equals(rules),"no persistent changes from temporary allowance");
             require(after.get("activeId").getAsString().equals(previous),"previous normal tab preserved");
@@ -240,7 +260,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private void runSessionRestart(JsonObject initial) throws Exception {
         require(List.of("prepare","verify","cleanup").contains(sessionStage),"explicit session restart stage");
         PackageInfo identity = upgradeIdentity();
-        require("0.3.0".equals(identity.versionName) && identity.getLongVersionCode() == 4,"current release identity");
+        require("0.3.1".equals(identity.versionName) && identity.getLongVersionCode() == 5,"current release identity");
         File file = new File(activity.getFilesDir(),SESSION_RECORD);
         sessionStep = "record";
         if ("prepare".equals(sessionStage)) {
@@ -269,7 +289,7 @@ public final class MicaInstrumentation extends Instrumentation {
             record.addProperty("expectedActiveId",state.get("activeId").getAsString());
             record.addProperty("tabsSha256",upgradeHash(sessionProjection(state)));
             record.addProperty("ready",true); writeSessionRecord(file,record);
-            note("SESSION_RESTART_PREPARED version=0.3.0 schema=2 fixtureTabs=4 network=none cleanupPending=true");
+            note("SESSION_RESTART_PREPARED version=0.3.1 schema=2 fixtureTabs=4 network=none cleanupPending=true");
             return;
         }
         require(file.isFile() && file.length() < 16384,"dedicated session fixture exists");
@@ -298,7 +318,7 @@ public final class MicaInstrumentation extends Instrumentation {
             SharedPreferences prefs = (SharedPreferences)privateField(activity,"preferences");
             JsonObject stored = SafeHttp.JSON.fromJson(prefs.getString("session","{}"),JsonObject.class);
             require(stored.get("schemaVersion").getAsInt() == 2,"native versioned session persisted");
-            note("SESSION_RESTART_VERIFIED version=0.3.0 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
+            note("SESSION_RESTART_VERIFIED version=0.3.1 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
             return;
         }
         sessionStep = "cleanup";

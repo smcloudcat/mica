@@ -49,6 +49,8 @@ export type Snapshot = {
   adBlock: { enabled: boolean; custom: string[]; allow: string[]; builtIn: number };
   tabs: Tab[];
   activeId: string;
+  viewportRevision?: number;
+  privateExitPending?: boolean;
   bookmarks: Bookmark[];
   history: Bookmark[];
   downloads: Download[];
@@ -72,7 +74,7 @@ export type Snapshot = {
 };
 export type NativeEvent =
   | { type: "snapshot"; data: Snapshot }
-  | { type: "toast"; message: string }
+  | { type: "toast"; message: string; global?: boolean }
   | { type: "ui"; command: "focusAddress" | "downloads" | "scripts" | "escape" | "showTab" };
 export interface NativeBridge {
   invoke(action: string, payload?: Record<string, unknown>): Promise<unknown>;

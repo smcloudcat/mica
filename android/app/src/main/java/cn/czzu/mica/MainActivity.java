@@ -21,6 +21,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
@@ -88,6 +89,7 @@ public final class MainActivity extends Activity {
     private volatile AdBlock adFilter;
     private String lastNormalId = "";
     private final PrivateSession privateSession = new PrivateSession();
+    private final ViewportState viewportState = new ViewportState();
     private AlertDialog pendingInstall, pendingDebugging;
     private String activeId;
     private boolean ready, destroyed, foreground, changeQueued, viewportVisible, webDebuggingEnabled;
@@ -96,6 +98,28 @@ public final class MainActivity extends Activity {
     private int requestedNightMode = Integer.MIN_VALUE;
     private int viewportX, viewportY, viewportWidth, viewportHeight;
     private int connectionCount = 8;
+    // Main-thread only. A tab ID alone cannot distinguish A -> private -> A,
+    // including when WebView batches both changes into a single snapshot.
+    static final class ViewportState {
+        long revision;
+        boolean protectedWindow;
+        private long acknowledged = -1;
+        void invalidate() { revision++; acknowledged = -1; }
+        boolean matches(JsonObject payload, String activeId) {
+            JsonElement value = payload.get("viewportRevision");
+            return activeId != null && activeId.equals(string(payload,"tabId","")) && value != null
+                && value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()
+                && Long.toString(revision).equals(value.getAsString());
+        }
+        boolean acknowledge(boolean foreground, boolean hasPrivate) {
+            if (!protectedWindow || !foreground || hasPrivate || acknowledged == revision) return false;
+            acknowledged = revision;
+            return true;
+        }
+        boolean canReveal(long frame, boolean foreground, boolean hasPrivate) {
+            return protectedWindow && foreground && !hasPrivate && frame == revision && frame == acknowledged;
+        }
+    }
     private static final class Tab {
         String id = UUID.randomUUID().toString(), title = "新标签页", url = HOME, error = "";
         boolean loading, loaded, scriptBlocked, titleReady, isPrivate;
@@ -275,10 +299,11 @@ public final class MainActivity extends Activity {
             try { attach(tab); }
             catch (RuntimeException failure) { if (!hasPrivateTabs()) privateSession.end(); throw failure; }
             tab.title = "无痕标签页";
+            viewportState.protectedWindow = true;
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             ui.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         }
-        tabs.add(tab); activeId = tab.id; viewportVisible = false; positionPages(); saveSession(); changed(); return tab;
+        tabs.add(tab); activeId = tab.id; viewportState.invalidate(); viewportVisible = false; positionPages(); saveSession(); changed(); return tab;
     }
     private void navigate(Tab tab, String input) {
         String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine"))); tab.url = url; tab.error = ""; tab.titleReady = false; tab.scriptBlocked = false;
@@ -293,37 +318,69 @@ public final class MainActivity extends Activity {
         tab.topHost = AdBlock.domain(Uri.parse(tab.url).getHost());
         attach(tab); tab.loaded = true; tab.loading = true; tab.titleReady = false; tab.scriptBlocked = false; tab.error = ""; tab.view.loadUrl(tab.url);
     }
-    private void switchTab(String id) { Tab tab = tabById(id); activeId = id; viewportVisible = false; loadExisting(tab); positionPages(); changed(); saveSession(); }
+    private void switchTab(String id) {
+        Tab tab = tabById(id); activeId = id; viewportState.invalidate(); viewportVisible = false;
+        loadExisting(tab); positionPages(); changed(); saveSession();
+    }
     private void retirePrivateSession() {
-        if (!privateSession.end()) toast("部分无痕数据将在下次启动时重试清理");
-        // Do not allow task snapshots until the private title/address has left the UI.
-        main.postDelayed(() -> {
-            if (!destroyed && !hasPrivateTabs() && ui != null) ui.postVisualStateCallback(0, new WebView.VisualStateCallback() {
-                @Override public void onComplete(long requestId) {
-                    if (destroyed || hasPrivateTabs()) return;
-                    ui.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_AUTO);
-                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                }
-            });
-        }, 250);
+        // The last private tab can be in the background: still require a new
+        // committed UI without its title, even when the active ID did not change.
+        viewportState.invalidate();
+        if (!privateSession.end()) send(Map.of("type","toast","global",true,"message","部分无痕数据将在下次启动时重试清理"));
+    }
+    private boolean canReveal(WebView chrome, long frame) {
+        return !destroyed && ui == chrome && viewportState.canReveal(frame, foreground, hasPrivateTabs());
+    }
+    private void normalFrameReady() {
+        if (!viewportState.acknowledge(foreground, hasPrivateTabs())) return;
+        WebView chrome = ui;
+        chrome.postVisualStateCallback(viewportState.revision, new WebView.VisualStateCallback() {
+            @Override public void onComplete(long frame) {
+                if (!canReveal(chrome, frame)) return;
+                // The visual callback guarantees the *next* draw contains the
+                // committed DOM. Keep FLAG_SECURE through that draw as well.
+                chrome.getViewTreeObserver().addOnDrawListener(new ViewTreeObserver.OnDrawListener() {
+                    private boolean posted;
+                    @Override public void onDraw() {
+                        if (posted) return;
+                        posted = true;
+                        main.post(() -> {
+                            ViewTreeObserver observer = chrome.getViewTreeObserver();
+                            if (observer.isAlive()) observer.removeOnDrawListener(this);
+                            if (!canReveal(chrome, frame)) return;
+                            chrome.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_AUTO);
+                            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                            viewportState.protectedWindow = false;
+                            changed();
+                        });
+                    }
+                });
+                chrome.invalidate();
+            }
+        });
+    }
+    private Tab lastNormalOr(Tab fallback) {
+        for (Tab tab : tabs) if (!tab.isPrivate && tab.id.equals(lastNormalId)) return tab;
+        return fallback;
     }
     private void closeTab(String id) {
         Tab tab = tabById(id); int index = tabs.indexOf(tab); tabs.remove(tab);
         disposePage(tab);
-        if (tab.isPrivate && !hasPrivateTabs()) retirePrivateSession();
-        if (tabs.isEmpty()) newTab(false); else if (id.equals(activeId)) switchTab(tabs.get(Math.max(0,index - 1)).id);
-        positionPages(); saveSession(); changed();
+        boolean ended = tab.isPrivate && !hasPrivateTabs();
+        if (ended) retirePrivateSession();
+        if (tabs.isEmpty()) newTab(false);
+        else if (id.equals(activeId)) {
+            Tab adjacent = tabs.get(Math.max(0,index - 1));
+            switchTab((ended ? lastNormalOr(adjacent) : adjacent).id);
+        } else { positionPages(); saveSession(); changed(); }
     }
     private void closePrivateTabs() {
         if (!hasPrivateTabs()) return;
         for (Tab tab : new ArrayList<>(tabs)) if (tab.isPrivate) { tabs.remove(tab); disposePage(tab); }
         retirePrivateSession();
         if (tabs.isEmpty()) newTab(false);
-        else {
-            Tab selected = tabs.get(0);
-            for (Tab t : tabs) if (t.id.equals(lastNormalId)) selected = t;
-            switchTab(selected.id);
-        }
+        else if (active() == null) switchTab(lastNormalOr(tabs.get(0)).id);
+        else { positionPages(); saveSession(); changed(); }
     }
     private void viewport(JsonObject payload) {
         double ratio = number(payload, "dpr", getResources().getDisplayMetrics().density); if (!Double.isFinite(ratio) || ratio < 0.5 || ratio > 6) ratio = getResources().getDisplayMetrics().density;
@@ -371,6 +428,8 @@ public final class MainActivity extends Activity {
     private Map<String,Object> snapshot() {
         Map<String,Object> result = new LinkedHashMap<>(); result.put("platform","android"); result.put("version",BuildConfig.VERSION_NAME);
         result.put("privateAvailable", privateSession.available()); result.put("adBlock",adFilter.snapshot());
+        result.put("viewportRevision", viewportState.revision);
+        result.put("privateExitPending", viewportState.protectedWindow && !hasPrivateTabs());
         List<Map<String,Object>> values = new ArrayList<>();
         for (Tab tab : tabs) {
             Map<String,Object> value = new LinkedHashMap<>();
@@ -394,11 +453,14 @@ public final class MainActivity extends Activity {
                     JsonObject message = SafeHttp.JSON.fromJson(raw, JsonObject.class); requestId = string(message,"requestId",""); String action = string(message,"action","");
                     if (!requestId.matches("r[0-9]{1,12}") || action.length() > 40) throw new IllegalArgumentException("请求格式无效");
                     JsonObject payload = message.has("payload") && message.get("payload").isJsonObject() ? message.getAsJsonObject("payload") : new JsonObject(); final String id = requestId;
+                    if ((action.equals("viewport") || action.equals("normalFrameReady")) && !viewportState.matches(payload, activeId)) {
+                        reply(id,null,null); return; // Drop late layout messages without a user-visible error.
+                    }
                     if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new IllegalStateException("标签页已切换，请重新操作");
                     if (active().isPrivate && List.of("bookmark","download","setAdBlock").contains(action))
                         throw new IllegalStateException("无痕页不写入收藏、下载或过滤规则，请切换到普通标签页");
-                    if (action.equals("settings") && hasPrivateTabs() && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
-                        throw new IllegalStateException("请先关闭所有无痕页再启用 WebView 调试");
+                    if (action.equals("settings") && viewportState.protectedWindow && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
+                        throw new IllegalStateException("请等待无痕页完全关闭后再启用 WebView 调试");
                     if (action.equals("installUserScript")) {
                         confirmUserScriptInstall(string(payload,"source",""),id);
                     } else if (action.equals("settings") && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean()) {
@@ -416,6 +478,7 @@ public final class MainActivity extends Activity {
         switch (action) {
             case "snapshot": return snapshot();
             case "viewport": viewport(payload); return null;
+            case "normalFrameReady": normalFrameReady(); return null;
             case "newTab":
                 if (payload.has("isPrivate") && !hasBoolean(payload,"isPrivate")) throw new IllegalArgumentException("无痕标记无效");
                 return newTab(payload.has("isPrivate") ? payload.get("isPrivate").getAsBoolean() : active().isPrivate).id;
@@ -512,14 +575,14 @@ public final class MainActivity extends Activity {
         applyNativeTheme(); saveLocal(); saveSession(); changed();
     }
     private void setWebDebugging(boolean enabled) {
-        boolean allowed = enabled && !hasPrivateTabs() && foreground && Boolean.TRUE.equals(settings.get("developerMode"));
+        boolean allowed = enabled && !viewportState.protectedWindow && foreground && Boolean.TRUE.equals(settings.get("developerMode"));
         settings.put("webDebugging",allowed); webDebuggingEnabled = allowed;
         WebView.setWebContentsDebuggingEnabled(allowed);
     }
     private void confirmWebDebugging(String requestId) {
         if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) throw new IllegalStateException("请在浏览器前台确认调试");
         if (!Boolean.TRUE.equals(settings.get("developerMode"))) throw new IllegalStateException("请先开启开发者模式");
-        if (hasPrivateTabs()) throw new IllegalStateException("请先关闭所有无痕页再启用 WebView 调试");
+        if (viewportState.protectedWindow) throw new IllegalStateException("请等待无痕页完全关闭后再启用 WebView 调试");
         if (webDebuggingEnabled) { reply(requestId,null,null); return; }
         if (pendingDebugging != null || pendingInstall != null) throw new IllegalStateException("请先处理当前原生确认框");
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("临时开启全部 WebView 调试？")
@@ -705,8 +768,18 @@ public final class MainActivity extends Activity {
         String left = x.group(4), right = y.group(4); if (java.util.Objects.equals(left,right)) return 0; if (left == null) return 1; if (right == null) return -1;
         String[] ls = left.split("\\.",-1), rs = right.split("\\.",-1); for (int i = 0; i < Math.max(ls.length,rs.length); i++) { if (i >= ls.length) return -1; if (i >= rs.length) return 1; if (ls[i].equals(rs[i])) continue; boolean ln = ls[i].matches("[0-9]+"), rn = rs[i].matches("[0-9]+"); if (ln && rn) return new BigInteger(ls[i]).compareTo(new BigInteger(rs[i])); if (ln != rn) return ln ? -1 : 1; return ls[i].compareTo(rs[i]); } return 0;
     }
-    @Override protected void onResume() { super.onResume(); foreground = true; applyNativeTheme(); if (ui != null) ui.onResume(); for (Tab tab : tabs) if (tab.view != null) tab.view.onResume(); positionPages(); }
-    @Override protected void onPause() { foreground = false; setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); changed(); positionPages(); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume(); foreground = true; applyNativeTheme();
+        if (ui != null) ui.onResume();
+        for (Tab tab : tabs) if (tab.view != null) tab.view.onResume();
+        if (viewportState.protectedWindow && !hasPrivateTabs()) { viewportState.invalidate(); changed(); }
+        positionPages();
+    }
+    @Override protected void onPause() {
+        foreground = false;
+        if (viewportState.protectedWindow) viewportState.invalidate();
+        setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); changed(); positionPages(); super.onPause();
+    }
     @Override public void onBackPressed() { Tab tab = active(); if (tab != null && tab.view != null && viewportVisible && tab.view.canGoBack()) { tab.error = ""; tab.view.goBack(); } else if (tab != null && viewportVisible && !HOME.equals(tab.url)) navigate(tab,HOME); else super.onBackPressed(); }
     @Override protected void onDestroy() {
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel();
