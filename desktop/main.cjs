@@ -29,13 +29,21 @@ if (explicitProfile) {
 const liveProxyTest = process.argv.includes("--live-proxy-test");
 const privacyTestEnabled = process.argv.includes("--privacy-test");
 const featureTestEnabled = process.argv.includes("--feature-test");
+const mediaTestEnabled = process.argv.includes("--media-test");
 let liveSubscription = liveProxyTest ? process.env.MICA_TEST_SUBSCRIPTION : null;
 if (liveProxyTest) delete process.env.MICA_TEST_SUBSCRIPTION;
-if (process.argv.includes("--smoke-test") || liveProxyTest || featureTestEnabled || privacyTestEnabled)
+if (process.argv.includes("--smoke-test") || liveProxyTest || featureTestEnabled || privacyTestEnabled || mediaTestEnabled)
   app.setPath(
     "userData",
     path.join(app.getPath("temp"), `mica-smoke-${crypto.randomUUID()}`),
   );
+// The media acceptance test downloads into its disposable profile, never the
+// user's real Downloads folder. Normal runs keep the platform download path.
+if (mediaTestEnabled) {
+  const downloads = path.join(app.getPath("userData"), "downloads");
+  fs.mkdirSync(downloads, { recursive: true });
+  app.setPath("downloads", downloads);
+}
 // Own the profile before any settings, partition or download state is loaded.
 // The second process only asks the owner to focus; its arguments are never executed.
 const ownsProfile = typeof app.requestSingleInstanceLock !== "function" || app.requestSingleInstanceLock();
@@ -1106,6 +1114,25 @@ function positionViews() {
     }
   }
 }
+// Browser panels detach the active page view while covering it, but CDP
+// screenshots only render attached views. Re-attach the view for the capture
+// and let positionViews() restore the panel layout right afterwards.
+function attachViewForCapture(tab) {
+  if (!mainWindow || mainWindow.isDestroyed() || !tab?.view || windowViews.has(tab.id))
+    return () => {};
+  try {
+    mainWindow.contentView.addChildView(tab.view);
+    windowViews.set(tab.id, true);
+    const b = tab.bounds;
+    if (b && b.width > 0 && b.height > 0)
+      tab.view.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+  } catch {
+    return () => {};
+  }
+  return () => {
+    if (mainWindow && !mainWindow.isDestroyed()) positionViews();
+  };
+}
 async function navigateTab(tab, input) {
   if (!tab) throw new Error("没有活动标签页");
   const url = normalizeUrl(
@@ -1808,7 +1835,7 @@ async function dispatch(action, payload = {}) {
         } catch { return false; }
       };
       if (action === 'videoControl') return videoControl(wc, payload, isCurrent);
-      if (action === 'savePage') return require('./page-save.cjs').savePage(wc,mainWindow,dialog,payload.format,isCurrent);
+      if (action === 'savePage') return require('./page-save.cjs').savePage(wc,mainWindow,dialog,payload.format,isCurrent,() => attachViewForCapture(tab));
       if (action === 'readArticle') return readArticle(wc, isCurrent);
       if (action === 'setSiteMedia') return sites.set(tab, payload.mode);
       if (action === 'clearSiteData') return sites.clear(tab, partition, isCurrent);
@@ -2305,7 +2332,12 @@ app.whenReady().then(async () => {
         app.once("will-quit", () => powerSaveBlocker.stop(id));
       } catch {}
     }
-    if (privacyTestEnabled) {
+    if (mediaTestEnabled) {
+      await require("./media-test.cjs").run({
+        dispatch, activeTab, snapshot, partition, window: mainWindow, dataPath, dialog, state,
+      });
+      app.quit();
+    } else if (privacyTestEnabled) {
       await require("./privacy-test.cjs").run({
         dispatch, activeTab, snapshot, partition, window: mainWindow, dataPath, dialog,
         privateSession: () => privateGroup?.session, cleanup: () => lastPrivateCleanup,
@@ -2323,6 +2355,11 @@ app.whenReady().then(async () => {
       app.quit();
     } else if (process.argv.includes("--smoke-test")) await smokeTest();
   } catch (error) {
+    if (mediaTestEnabled) {
+      console.error("MICA_MEDIA_FAILED", String(error?.stack || error?.message || "Unknown").slice(0, 750));
+      app.exit(1);
+      return;
+    }
     if (privacyTestEnabled) {
       console.error("MICA_PRIVACY_FAILED", String(error?.stack || error?.message || "Unknown").slice(0, 750));
       app.exit(1);

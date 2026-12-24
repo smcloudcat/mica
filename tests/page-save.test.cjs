@@ -235,6 +235,62 @@ test("PNG saves reject incomplete or detached captures and always detach the deb
   assert.equal(devtoolsWc.debugger.attachCalls, 0);
 });
 
+test("PNG capture re-attaches the page view before attaching and releases it afterwards", async (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "attached.png");
+  const events = [];
+  const dbg = fakeDebugger();
+  const attach = dbg.attach;
+  const detach = dbg.detach;
+  dbg.attach = () => { events.push("debugger:attach"); attach(); };
+  dbg.detach = () => { events.push("debugger:detach"); detach(); };
+  const ok = await savePage(fakeWc({ debugger: dbg }), {}, dialogReturning({ canceled: false, filePath: target }), "png", () => true, () => {
+    events.push("view:attach");
+    return () => events.push("view:release");
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(events, ["view:attach", "debugger:attach", "debugger:detach", "view:release"]);
+
+  const failed = [];
+  const broken = fakeDebugger({ shot: { data: pngBuffer(400, 100).toString("base64") } });
+  await assert.rejects(
+    savePage(fakeWc({ debugger: broken }), {}, dialogReturning({ canceled: false, filePath: target }), "png", () => true, () => {
+      failed.push("attach");
+      return () => failed.push("release");
+    }),
+    /网页截图不完整/,
+  );
+  assert.deepEqual(failed, ["attach", "release"]);
+
+  const busy = fakeDebugger();
+  busy.attached = true;
+  let touched = 0;
+  await assert.rejects(
+    savePage(fakeWc({ debugger: busy }), {}, dialogReturning({ canceled: false, filePath: target }), "png", () => true, () => {
+      touched += 1;
+      return () => {};
+    }),
+    /结束当前网页调试/,
+  );
+  assert.equal(touched, 0);
+
+  let pdfTouched = 0;
+  await savePage(fakeWc(), {}, dialogReturning({ canceled: false, filePath: path.join(dir, "plain.pdf") }), "pdf", () => true, () => {
+    pdfTouched += 1;
+    return () => {};
+  });
+  assert.equal(pdfTouched, 0);
+
+  const releaseThrows = path.join(dir, "release-throws.png");
+  assert.equal(
+    await savePage(fakeWc(), {}, dialogReturning({ canceled: false, filePath: releaseThrows }), "png", () => true, () => () => {
+      throw new Error("release failed");
+    }),
+    true,
+  );
+  assert.ok(fs.existsSync(releaseThrows));
+});
+
 test("PNG capture times out after 20 seconds and still detaches the debugger", async (t) => {
   const dir = tempDir(t);
   const target = path.join(dir, "slow.png");

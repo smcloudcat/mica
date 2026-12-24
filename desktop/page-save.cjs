@@ -9,16 +9,19 @@ function bounds(size) {
     throw new Error('网页太长或过宽，请缩小页面或改用 PDF');
   return {x:0,y:0,width,height,scale:1};
 }
-async function png(wc,current) {
+async function png(wc,current,attach) {
   const debuggerClient=wc.debugger;
   if (wc.isDevToolsOpened() || debuggerClient.isAttached()) throw new Error('请先结束当前网页调试再保存长截图');
-  // This in-process client only measures and captures this exact view. Do not
-  // create a remote endpoint, navigate, change emulation, or control existing tools.
-  debuggerClient.attach();
-  let owned=true, timer;
+  // Browser panels detach the page view from the window. CDP screenshots only
+  // render an attached view, so re-attach it just for this capture and let the
+  // caller restore the panel layout afterwards.
+  const release=typeof attach==='function'?attach():()=>{};
+  let owned=false, timer;
   const detached=()=>{owned=false;};
-  debuggerClient.once('detach',detached);
   try {
+    debuggerClient.attach();
+    owned=true;
+    debuggerClient.once('detach',detached);
     return await Promise.race([(async()=>{
       const {cssContentSize}=await debuggerClient.sendCommand('Page.getLayoutMetrics');
       if (!owned || !current()) throw new Error('网页已变化');
@@ -33,9 +36,10 @@ async function png(wc,current) {
   } finally {
     clearTimeout(timer); debuggerClient.removeListener('detach',detached);
     if (owned && !wc.isDestroyed() && debuggerClient.isAttached()) debuggerClient.detach();
+    try { release(); } catch {}
   }
 }
-async function savePage(wc,win,dialog,format,current) {
+async function savePage(wc,win,dialog,format,current,attach) {
   if (!['png','pdf'].includes(format) || !current()) throw new Error('网页或格式无效');
   if (pending.has(win)) throw new Error('请先完成当前保存');
   pending.add(win);
@@ -45,7 +49,7 @@ async function savePage(wc,win,dialog,format,current) {
       defaultPath:`Mica-${Date.now()}.${format}`,filters:[{name:format.toUpperCase(),extensions:[format]}],properties:['showOverwriteConfirmation']});
     if (choice.canceled || !choice.filePath) return false;
     if (!current() || path.extname(choice.filePath).toLowerCase()!=='.'+format) throw new Error('页面已切换或文件扩展名不正确');
-    const data=format==='png'?await png(wc,current):await wc.printToPDF({printBackground:true,pageSize:'A4'});
+    const data=format==='png'?await png(wc,current,attach):await wc.printToPDF({printBackground:true,pageSize:'A4'});
     if (!current() || !data?.length || data.length>MAX_BYTES || (format==='pdf' && data.toString('ascii',0,5)!=='%PDF-')) throw new Error('网页已变化或文件超过 64 MiB');
     tmp=path.join(path.dirname(choice.filePath),'.mica-'+randomUUID()+'.tmp');
     const file=await fs.open(tmp,'wx',0o600); staged=true;

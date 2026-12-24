@@ -19,6 +19,9 @@ npm test
 npm run test:desktop
 # Windows：隐私与广告拦截离线测试，使用独立临时配置和本地回环 HTTP 页面
 npm run build && node scripts/launch-desktop.cjs --privacy-test
+# Windows：0.7.0 视频、下载、长截图/PDF、自定义搜索与标签休眠离线验收
+# 独立临时配置，仅访问 127.0.0.1 回环页面，替换保存对话框，下载写入临时目录
+npm run build && node scripts/launch-desktop.cjs --media-test
 ```
 
 `npm run dev` 预览统一 UI；Electron 应用是 Windows 桌面版入口，需要完整安装 Electron Windows Chromium 二进制。
