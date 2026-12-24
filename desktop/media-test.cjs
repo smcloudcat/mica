@@ -200,6 +200,11 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     await goto('/page');
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('[data-testid="save-png"]')`);
+    const pageBox = await activeTab().view.webContents.executeJavaScript(`({
+      width: document.documentElement.clientWidth,
+      height: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
+      dpr: devicePixelRatio,
+    })`);
     const pngPath = dataPath('long-shot.png');
     const pdfPath = dataPath('page.pdf');
     const nativeSave = dialog.showSaveDialog;
@@ -214,7 +219,13 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
       const png = fs.readFileSync(pngPath);
       assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
       const pngWidth = png.readUInt32BE(16), pngHeight = png.readUInt32BE(20);
-      assert.ok(pngWidth >= 800 && pngHeight >= 2000, `long screenshot ${pngWidth}x${pngHeight}`);
+      assert.ok(pngWidth >= 600 && pngHeight >= 2000, `long screenshot ${pngWidth}x${pngHeight}`);
+      // Capture pixels follow the runner DPI and window width, so compare the
+      // full-page aspect ratio with the page's own layout instead of fixed sizes.
+      const expectedRatio = pageBox.height / pageBox.width;
+      const actualRatio = pngHeight / pngWidth;
+      assert.ok(Math.abs(actualRatio - expectedRatio) / expectedRatio < 0.08,
+        `long screenshot ${pngWidth}x${pngHeight} ratio ${actualRatio.toFixed(3)} vs page ${pageBox.width}x${pageBox.height}@${pageBox.dpr} ratio ${expectedRatio.toFixed(3)}`);
       assert.ok(await evaluate(`!!document.querySelector('[data-testid="save-png"]') && document.querySelector('.panel-page')?.scrollWidth <= innerWidth + 1`), 'page tools panel restored after capture');
       await click('[data-testid="save-pdf"]');
       await waitState(() => fs.existsSync(pdfPath) && fs.statSync(pdfPath).size > 500, 'pdf written', 30000);
