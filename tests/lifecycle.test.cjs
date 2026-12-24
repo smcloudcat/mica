@@ -64,7 +64,7 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
   const context = {
     require(name) {
       if (name === 'electron') return { app, session, clipboard, WebContentsView: FakeView,
-        nativeTheme: { shouldUseDarkColors: false }, ipcMain: { handle() {} } };
+        nativeTheme: { shouldUseDarkColors: false }, ipcMain: { handle() {}, on() {} } };
       return mainRequire(name);
     },
     __dirname: path.dirname(mainFile), Buffer, TextDecoder, URL, console: logger,

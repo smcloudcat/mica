@@ -96,6 +96,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
   const [reading,setReading] = useState<Article | null>(null);
   const [readMessage,setReadMessage] = useState('');
   const [saveMessage,setSaveMessage]=useState('');
+  const [commandMessage,setCommandMessage]=useState('');
   const [siteMessage, setSiteMessage] = useState('');
   const [showQR, setShowQR] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -128,6 +129,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         else setReadMessage(value === undefined ? '读取失败，请稍后再试。' : '未找到足够的正文，请在文章页试试。');
       }
       if (action === 'savePage') setSaveMessage(value===true ? (android && (payload as {format:string}).format==='pdf' ? '已打开系统打印，请选择“另存为 PDF”。':'已保存到所选位置。') : value===false ? '已取消保存。' : '保存未完成。');
+      if (action === 'runUserScriptCommand') setCommandMessage(value === true ? '已执行脚本命令。' : value === false ? '命令未执行，请刷新网页后重试。' : '命令未执行。');
       if (action === 'copyScreenshot') setSaveMessage(value === true ? '已复制可见区域截图到剪贴板。' : value === undefined ? '' : '复制未完成。');
       if (value === undefined) return;
       if (action === 'videoControl' && value===true) back();
@@ -182,6 +184,15 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         </figure>}
       </>}
     </div>
+    {!tab.isPrivate && !!tab.scriptCommands?.length && <div className="tool-card" data-testid="script-commands">
+      <strong>用户脚本命令</strong>
+      {tab.scriptCommands.map(command => (
+        <button key={command.id} className="tool-action" data-testid="script-command" disabled={busy}
+          onClick={() => void change('runUserScriptCommand', { commandId: command.id })}>{command.caption}</button>
+      ))}
+      <p>由当前页面的用户脚本注册，重新加载网页后需重新注册。</p>
+      {commandMessage && <p role="status" data-testid="script-command-message">{commandMessage}</p>}
+    </div>}
     {!tab.isPrivate && <div className="tool-card" data-testid="export-tools">
       <strong>视频与保存</strong>
       {android ? <p>点网页播放器的全屏按钮，再从上方选择横竖屏、画中画或双击跳转。关闭无痕标签后可用。</p> :

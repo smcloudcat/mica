@@ -74,8 +74,16 @@ const {
   parseUserScript,
   matchesUserScript,
   buildUserScriptInjection,
+  buildDocumentStartInjection,
+  buildRuntimePoll,
+  buildRuntimeInvoke,
+  parsePollResult,
+  applyScriptValueChanges,
+  validateUserScriptValueRecords,
   MAX_USER_SCRIPTS,
   MAX_USER_SCRIPT_STORAGE_BYTES,
+  MAX_USER_SCRIPT_VALUES_BYTES,
+  MAX_USER_SCRIPT_VALUE_BYTES,
   USER_SCRIPT_ID,
 } = require("../shared/userscripts.cjs");
 const { DownloadManager } = require("./downloads.cjs");
@@ -137,6 +145,13 @@ const { limits: DOWNLOAD_LIMITS } = require("./rate.cjs");
 // Code is kept separately from the public state/snapshot and from browser settings.
 let userScripts = [];
 let userScriptStorageBlocked = false;
+let userScriptValues = new Map();
+let userScriptValuesBlocked = false;
+let userScriptValuesWarned = false;
+const userScriptNonces = new Map();
+const userScriptCommands = new Map();
+const userScriptPolling = new Set();
+let lastBackgroundUserScriptPoll = 0;
 const {videoControl,sleepTab} = require('./playback.cjs');
 const { SiteControls } = require('./sites.cjs');
 const { readArticle, requestIcon, pickWallpaper, translationUrl } = require('./comfort.cjs');
@@ -192,6 +207,7 @@ function snapshot() {
       canGoBack: view?.webContents?.navigationHistory?.canGoBack() || false,
       canGoForward:
         view?.webContents?.navigationHistory?.canGoForward() || false,
+      scriptCommands: userScriptCommands.get(tab.id) || [],
     })),
     bookmarks: state.bookmarks.slice(0, 2000),
     history: state.history.slice(0, 5000),
@@ -223,6 +239,8 @@ function userScriptMetadata(script) {
     description: script.description,
     matches: [...script.matches],
     excludeMatches: [...script.excludeMatches],
+    grants: [...(script.grants || [])],
+    runAt: script.runAt || "document-end",
   };
 }
 function userScriptSummary(script) {
@@ -286,6 +304,80 @@ function userScriptById(id) {
   if (!script) throw new Error("用户脚本不存在");
   return script;
 }
+function loadUserScriptValues() {
+  let fd;
+  try {
+    fd = fs.openSync(dataPath("userscript-values.json"), "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_USER_SCRIPT_VALUES_BYTES)
+      throw new Error("用户脚本数据超过大小限制");
+    const bytes = Buffer.alloc(MAX_USER_SCRIPT_VALUES_BYTES + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    if (size > MAX_USER_SCRIPT_VALUES_BYTES) throw new Error("用户脚本数据超过大小限制");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+    const records = validateUserScriptValueRecords(JSON.parse(text));
+    userScriptValues = new Map(records.map((record) => [record.id, new Map(record.values)]));
+    userScriptValuesBlocked = false;
+  } catch (error) {
+    userScriptValues = new Map();
+    userScriptValuesBlocked = error.code !== "ENOENT";
+    if (userScriptValuesBlocked) console.warn("User script data was not loaded; original file preserved.");
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+function saveUserScriptValues(next = userScriptValues) {
+  if (userScriptValuesBlocked)
+    throw new Error("用户脚本数据文件损坏或超限，已暂停保存；请先备份并修复 userscript-values.json");
+  const records = [];
+  for (const [id, values] of next) {
+    if (!values.size) continue;
+    records.push({ id, values: [...values.entries()] });
+  }
+  const text = JSON.stringify(records);
+  if (Buffer.byteLength(text, "utf8") > MAX_USER_SCRIPT_VALUES_BYTES)
+    throw new Error("用户脚本数据超过 8 MiB 总上限");
+  validateUserScriptValueRecords(records);
+  atomicJson(dataPath("userscript-values.json"), records, 0);
+}
+function valuesForScript(scriptId) {
+  const values = userScriptValues.get(scriptId);
+  return values ? [...values.entries()] : [];
+}
+function tabUserScriptNonces(tab) {
+  let nonces = userScriptNonces.get(tab.id);
+  if (!nonces) { nonces = new Map(); userScriptNonces.set(tab.id, nonces); }
+  return nonces;
+}
+function userScriptNonce(tab, scriptId) {
+  const nonces = tabUserScriptNonces(tab);
+  let nonce = nonces.get(scriptId);
+  if (!nonce) { nonce = crypto.randomUUID(); nonces.set(scriptId, nonce); }
+  return nonce;
+}
+function forgetUserScriptRuntime(scriptId) {
+  let changed = false;
+  for (const [tabId, nonces] of userScriptNonces) if (nonces.delete(scriptId)) changed = true;
+  for (const [tabId, commands] of userScriptCommands) {
+    const kept = commands.filter((command) => !command.id.startsWith(`${scriptId}:`));
+    if (kept.length !== commands.length) {
+      changed = true;
+      if (kept.length) userScriptCommands.set(tabId, kept);
+      else userScriptCommands.delete(tabId);
+    }
+  }
+  if (changed) publishSnapshotSoon();
+}
+function warnUserScriptValuesOnce() {
+  if (userScriptValuesWarned) return;
+  userScriptValuesWarned = true;
+  notify("用户脚本数据未能保存；请检查本地存储文件或 8 MiB 上限。");
+}
 async function installUserScript(source) {
   const parsed = parseUserScript(source);
   if (userScriptStorageBlocked) throw new Error("用户脚本存储未通过校验，请先修复原文件");
@@ -296,8 +388,11 @@ async function installUserScript(source) {
     message: `是否安装用户脚本“${parsed.name}”？`,
     detail: [
       "此脚本可以读取、修改和发送匹配网站的数据，并非与网站隔离的沙箱；只应安装您已审阅且信任的代码。",
-      "它使用网站主世界的普通网页权限，不提供 Node、预加载、GM 或原生 API；这不是 Chrome 扩展。",
-      "安装后默认关闭。所有脚本仅在顶层 HTTP／HTTPS 网页加载完成后执行；仅做主机语法及字面 IP 检查，不保证域名解析为公网地址。",
+      "它使用网站主世界的普通网页权限，不提供 Node、预加载或原生 API；这不是 Chrome 扩展。",
+      parsed.grants.length
+        ? `声明的 GM 能力：${parsed.grants.join("、")}（仅限这些接口；数据只保存在本机，每脚本最多 256 KiB）。`
+        : "未声明 GM 能力（@grant none 或省略）。",
+      `执行时机：@run-at ${parsed.runAt}${parsed.runAt === "document-start" ? "（尽早执行；Android 取决于系统 WebView 支持）" : ""}。所有脚本仅在顶层 HTTP／HTTPS 网页运行；仅做主机语法及字面 IP 检查，不保证域名解析为公网地址。`,
       "启用、关闭或移除后都需要重新加载网页；不能撤销当前页面中已执行的 JavaScript。",
       "",
       "匹配网站／路径：", ...parsed.matches,
@@ -330,7 +425,10 @@ async function injectUserScripts(tab) {
     // Changes take effect on the next document, never by executing in response to a UI toggle.
     if (!userScripts.some((item) => item.id === script.id && item.enabled)) continue;
     try {
-      const code = buildUserScriptInjection(script, expectedUrl);
+      const code = buildUserScriptInjection(script, expectedUrl, {
+        nonce: userScriptNonce(tab, script.id),
+        values: valuesForScript(script.id),
+      });
       if (!code) continue;
       const result = await frame.executeJavaScript(code, false);
       if (result === "failed") notify("有用户脚本未能执行；请检查脚本兼容性后重新加载网页。");
@@ -339,6 +437,94 @@ async function injectUserScripts(tab) {
         notify("有用户脚本未能执行；请检查脚本兼容性后重新加载网页。");
     }
   }
+  void flushUserScriptTab(tab);
+}
+async function flushUserScriptTab(tab) {
+  if (!tab || tab.isPrivate || !state.tabs.includes(tab) || shutdownPhase === "complete" || userScriptPolling.has(tab.id)) return;
+  const wc = tab.view?.webContents;
+  if (!wc || wc.isDestroyed() || tab.url === "mica://newtab" || tab.error || wc.isLoadingMainFrame()) return;
+  const nonces = userScriptNonces.get(tab.id);
+  if (!nonces || !nonces.size) return;
+  const code = buildRuntimePoll([...nonces.values()]);
+  if (!code) return;
+  const url = wc.getURL();
+  const revision = tab.documentRevision ?? 0;
+  userScriptPolling.add(tab.id);
+  try {
+    const raw = await wc.mainFrame.executeJavaScript(code, false);
+    if (typeof raw !== "string" || !raw || raw.length > 2 * 1024 * 1024) return;
+    if (!state.tabs.includes(tab) || tab.view?.webContents !== wc || wc.isDestroyed() ||
+        wc.getURL() !== url || wc.isLoadingMainFrame() || (tab.documentRevision ?? 0) !== revision) return;
+    let list;
+    try { list = JSON.parse(raw); } catch { return; }
+    if (!Array.isArray(list) || list.length > nonces.size) return;
+    const reverse = new Map([...nonces.entries()].map(([scriptId, nonce]) => [nonce, scriptId]));
+    const candidate = new Map(userScriptValues);
+    let valuesChanged = false;
+    const commandUpdates = new Map();
+    for (const item of list) {
+      if (!Array.isArray(item) || item.length !== 2) continue;
+      const [nonce, payload] = item;
+      const scriptId = reverse.get(nonce);
+      if (!scriptId || typeof payload !== "string") continue;
+      const script = userScripts.find((entry) => entry.id === scriptId && entry.enabled);
+      if (!script) continue;
+      let parsed;
+      try { parsed = parsePollResult(payload); } catch { continue; }
+      if (parsed.sets.length || parsed.deletes.length) {
+        const current = candidate.get(scriptId) || new Map();
+        const applied = applyScriptValueChanges(current, parsed);
+        if (applied.changed) { candidate.set(scriptId, applied.values); valuesChanged = true; }
+      }
+      if (parsed.hasCommands) commandUpdates.set(scriptId, parsed.commands);
+    }
+    if (valuesChanged) {
+      if (userScriptValuesBlocked) warnUserScriptValuesOnce();
+      else {
+        try { saveUserScriptValues(candidate); userScriptValues = candidate; }
+        catch { warnUserScriptValuesOnce(); }
+      }
+    }
+    if (commandUpdates.size) {
+      const previous = userScriptCommands.get(tab.id) || [];
+      const next = [];
+      for (const script of userScripts) {
+        if (!script.enabled) continue;
+        const commands = commandUpdates.has(script.id)
+          ? commandUpdates.get(script.id)
+          : previous
+              .filter((command) => command.id.startsWith(`${script.id}:`))
+              .map((command) => ({ id: command.id.slice(script.id.length + 1), caption: command.caption }));
+        for (const command of commands) next.push({ id: `${script.id}:${command.id}`, caption: command.caption });
+      }
+      if (JSON.stringify(previous) !== JSON.stringify(next)) {
+        if (next.length) userScriptCommands.set(tab.id, next);
+        else userScriptCommands.delete(tab.id);
+        if (tab.id === state.activeId) publishSnapshotSoon();
+      }
+    }
+  } catch {
+    // A navigating or closing page can reject evaluation; the next poll or load retries.
+  } finally {
+    userScriptPolling.delete(tab.id);
+  }
+}
+function startUserScriptPolling() {
+  const timer = setInterval(() => {
+    if (shutdownPhase !== "running" || !userScripts.some((script) => script.enabled)) return;
+    const current = activeTab();
+    if (current && !current.isPrivate) void flushUserScriptTab(current);
+    const now = Date.now();
+    if (now - lastBackgroundUserScriptPoll >= 15000) {
+      lastBackgroundUserScriptPoll = now;
+      for (const tab of state.tabs) if (tab !== current && !tab.isPrivate) void flushUserScriptTab(tab);
+    }
+  }, 1500);
+  if (typeof timer.unref === "function") timer.unref();
+}
+async function flushAllUserScripts() {
+  const tabs = state.tabs.filter((tab) => !tab.isPrivate && tab.view && !tab.restored);
+  await Promise.allSettled(tabs.map((tab) => flushUserScriptTab(tab)));
 }
 function validExternal(value, { httpsOnly = false } = {}) {
   try {
@@ -846,6 +1032,9 @@ function retirePrivateGroup() {
 }
 function disposeTabView(tab) {
   pageFind.stop(tab);
+  userScriptNonces.delete(tab.id);
+  userScriptCommands.delete(tab.id);
+  userScriptPolling.delete(tab.id);
   const wc = tab.view?.webContents;
   if (windowViews.delete(tab.id) && mainWindow && !mainWindow.isDestroyed()) {
     try { mainWindow.contentView.removeChildView(tab.view); } catch { /* Window already detached. */ }
@@ -889,7 +1078,7 @@ function attachView(tab) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const wv = new WebContentsView({
     webPreferences: {
-      ...(tab.isPrivate ? { session: privateGroup.session, devTools: false } : { partition: WEB_PARTITION }),
+      ...(tab.isPrivate ? { session: privateGroup.session, devTools: false } : { partition: WEB_PARTITION, preload: path.join(__dirname, "page-preload.cjs") }),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -924,6 +1113,7 @@ function attachView(tab) {
     if (!details.isSameDocument) {
       tab.documentRevision = (tab.documentRevision ?? 0) + 1;
       tab.blockedCount = 0;
+      userScriptCommands.delete(tab.id);
       if (activeTab() === tab) publishSnapshotSoon();
     }
   });
@@ -1081,14 +1271,17 @@ function attachView(tab) {
     }
     if ((input.control || input.meta) && input.key.toLowerCase() === "r") {
       event.preventDefault();
+      void flushUserScriptTab(tab);
       wc.reload();
     }
     if (input.alt && input.key === "ArrowLeft") {
       event.preventDefault();
+      void flushUserScriptTab(tab);
       wc.navigationHistory.goBack();
     }
     if (input.alt && input.key === "ArrowRight") {
       event.preventDefault();
+      void flushUserScriptTab(tab);
       wc.navigationHistory.goForward();
     }
   });
@@ -1174,6 +1367,9 @@ function attachViewForCapture(tab) {
 }
 async function navigateTab(tab, input) {
   if (!tab) throw new Error("没有活动标签页");
+  if (!tab.isPrivate && tab.view && tab.url !== "mica://newtab" && userScriptNonces.get(tab.id)?.size) {
+    try { await flushUserScriptTab(tab); } catch {}
+  }
   const url = normalizeUrl(
     input,
     state.settings.searchEngine,
@@ -1257,7 +1453,10 @@ function switchTab(id) {
   if (!tab) throw new Error("标签页不存在");
   pageFind.stop(activeTab());
   const previous = activeTab();
-  if (previous && previous.id !== id) previous.lastActiveAt = Date.now();
+  if (previous && previous.id !== id) {
+    previous.lastActiveAt = Date.now();
+    void flushUserScriptTab(previous);
+  }
   state.activeId = id;
   // Old bounds may belong to a page hidden behind a panel. Require a fresh
   // viewport even if rapid A -> B -> A selection coalesces in React.
@@ -1325,7 +1524,7 @@ function closeTab(id, allPrivate = false) {
     }
   }
   state.tabs = state.tabs.filter(t => !removed.includes(t));
-  for (const tab of removed) disposeTabView(tab);
+  for (const tab of removed) { void flushUserScriptTab(tab); disposeTabView(tab); }
   retirePrivateGroup();
   if (!state.tabs.length) {
     viewportRevision++;
@@ -1370,6 +1569,7 @@ async function runAutoSleep() {
         expectedUrl: tab.url,
       };
       try {
+        await flushUserScriptTab(tab);
         await sleepTab(tab, payload, () => shutdownPhase === "running" && viewportRevision === payload.viewportRevision ? activeTab() : null, disposeTabView);
         positionViews(); saveSessionState(); emitSnapshot();
       } catch {
@@ -1654,6 +1854,7 @@ function initializeState() {
   state.history = dedupeHistory(loadJson(dataPath("history.json"), [])).slice(0,5000)
     .map(({url,title,time}) => ({ url, title: typeof title === 'string' ? title : hostLabel(url), time: Number.isFinite(time) ? time : 0 }));
   loadUserScripts();
+  loadUserScriptValues();
   loadProfiles();
   createDownloadManager();
 }
@@ -1894,6 +2095,7 @@ async function dispatch(action, payload = {}) {
     case 'sleepTab': {
       if (payload.viewportRevision !== viewportRevision || activeTab()?.isPrivate) throw new Error('当前页面已变化或为无痕页');
       const tab = state.tabs.find(t=>t.id===payload.id);
+      try { await flushUserScriptTab(tab); } catch {}
       await sleepTab(tab,payload,()=>viewportRevision===payload.viewportRevision && shutdownPhase==='running' ? activeTab() : null,disposeTabView);
       positionViews();
       saveSessionState(); emitSnapshot(); return true;
@@ -2049,6 +2251,7 @@ async function dispatch(action, payload = {}) {
       const script = userScriptById(payload.id);
       if (typeof payload.enabled !== "boolean") throw new Error("用户脚本启用状态必须为布尔值");
       saveUserScripts(userScripts.map((item) => item.id === script.id ? { ...item, enabled: payload.enabled } : item));
+      if (!payload.enabled) forgetUserScriptRuntime(script.id);
       emitSnapshot();
       notify(payload.enabled ? "用户脚本已启用；请重新加载网页以运行。" : "用户脚本已关闭；已运行的代码需重新加载网页才会消失。");
       return null;
@@ -2056,9 +2259,27 @@ async function dispatch(action, payload = {}) {
     case "removeUserScript": {
       const script = userScriptById(payload.id);
       saveUserScripts(userScripts.filter((item) => item.id !== script.id));
+      if (userScriptValues.delete(script.id)) {
+        try { saveUserScriptValues(); } catch { warnUserScriptValuesOnce(); }
+      }
+      forgetUserScriptRuntime(script.id);
       emitSnapshot();
       notify("用户脚本已移除；已运行的代码需重新加载网页才会消失。");
       return null;
+    }
+    case "runUserScriptCommand": {
+      const tab = activeTab();
+      const wc = currentPage(tab, viewportRevision, payload);
+      if (tab.isPrivate) throw new Error("无痕浏览不提供此项操作");
+      const match = /^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}):(c[0-9]{1,3})$/.exec(String(payload.commandId || ""));
+      if (!match) throw new Error("脚本命令无效");
+      const script = userScripts.find((item) => item.id === match[1] && item.enabled);
+      const nonce = script ? userScriptNonces.get(tab.id)?.get(script.id) : null;
+      if (!script || !nonce) return false;
+      const code = buildRuntimeInvoke(nonce, match[2]);
+      const result = await wc.mainFrame.executeJavaScript(code, false);
+      if (shutdownPhase !== "running" || activeTab() !== tab || tab.view?.webContents !== wc) return false;
+      return result === true;
     }
     case "openDevTools":
       return openPageDevTools();
@@ -2246,7 +2467,7 @@ async function featureTest() {
   const assert = require("node:assert/strict");
   let featureUrl = "https://feature.mica.example/demo?mode=local#test";
   let featureDocument = 0;
-  const page = "<!doctype html><meta charset=utf-8><title>Mica local feature fixture</title><body><h1>Local fixture</h1><script>window.__micaPageMarker='main-world';</script></body>";
+  const page = "<!doctype html><meta charset=utf-8><title>Mica local feature fixture</title><body><h1>Local fixture</h1><script>window.__micaPageMarker='main-world';window.__micaPageSawEarly=window.__micaEarly?window.__micaEarly.ready:'none';</script></body>";
   // No DNS, subscriptions, release API or external servers are used by this opt-in test.
   const respond = (request) => {
     const url = new URL(request.url);
@@ -2312,7 +2533,7 @@ async function featureTest() {
       "document.body.dataset.micaFeature=window.__micaPageMarker;",
     ].join("\n");
     const preview = await dispatch("previewUserScript", { source });
-    assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "matches", "name", "version"]);
+    assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "grants", "matches", "name", "runAt", "version"]);
     assert.equal(await dispatch("installUserScript", { source }), null);
     assert.equal(snapshot().scripts.length, 0);
     confirmInstall = true;
@@ -2345,6 +2566,49 @@ async function featureTest() {
     await loadFixture();
     assert.equal(await wc.executeJavaScript("window.__micaFeatureRuns||0"), 0, "FEATURE_SCRIPT_UNEXPECTEDLY_ACTIVE");
     assert.equal(snapshot().scripts.length, 0);
+    const earlySource = [
+      "// ==UserScript==", "// @name Mica early feature fixture", "// @version 1.0.0",
+      "// @match https://feature.mica.example/*", "// @grant GM_getValue", "// @grant GM_setValue",
+      "// @grant GM_registerMenuCommand", "// @run-at document-start",
+      "// ==/UserScript==", "window.__micaEarly={ready:document.readyState,href:location.href};",
+      "GM_setValue('early', { at: window.__micaEarly.ready });",
+      "GM_registerMenuCommand('执行测试命令', function () { window.__micaCommand=(window.__micaCommand||0)+1; });",
+    ].join("\n");
+    const earlyPreview = await dispatch("previewUserScript", { source: earlySource });
+    assert.deepEqual(earlyPreview.grants, ["GM_getValue", "GM_setValue", "GM_registerMenuCommand"]);
+    assert.equal(earlyPreview.runAt, "document-start");
+    confirmInstall = true;
+    const earlyScript = await dispatch("installUserScript", { source: earlySource });
+    assert.equal(earlyScript.enabled, false);
+    await dispatch("setUserScriptEnabled", { id: earlyScript.id, enabled: true });
+    await loadFixture();
+    await waitFor(wc, "window.__micaPageSawEarly==='loading'", "document-start-script");
+    assert.equal(await wc.executeJavaScript("window.__micaEarly.href"), wc.getURL());
+    assert.equal(await wc.executeJavaScript("window.__micaCommand||0"), 0);
+    const waitUntil = async (check, label) => {
+      const end = Date.now() + 8000;
+      while (Date.now() < end) {
+        if (await check()) return;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error(`FEATURE_WAIT_TIMEOUT_${label}`);
+    };
+    await waitUntil(() => {
+      const row = snapshot().tabs.find((item) => item.id === tab.id);
+      return row && row.scriptCommands && row.scriptCommands.length === 1 && row.scriptCommands[0].caption === "执行测试命令";
+    }, "script-command");
+    await waitUntil(() => {
+      try { return fs.readFileSync(dataPath("userscript-values.json"), "utf8").includes('"early"'); }
+      catch { return false; }
+    }, "script-values");
+    const earlyCommand = snapshot().tabs.find((item) => item.id === tab.id).scriptCommands[0];
+    const earlyBinding = { tabId: tab.id, expectedUrl: wc.getURL(), viewportRevision: snapshot().viewportRevision,
+      documentRevision: tab.documentRevision, commandId: earlyCommand.id };
+    assert.equal(await dispatch("runUserScriptCommand", earlyBinding), true);
+    assert.equal(await wc.executeJavaScript("window.__micaCommand"), 1);
+    assert.equal(await wc.executeJavaScript("window.__micaEarly.ready"), "loading");
+    await dispatch("removeUserScript", { id: earlyScript.id });
+    assert.equal(fs.readFileSync(dataPath("userscript-values.json"), "utf8").includes('"early"'), false);
     await dispatch("settings", { developerMode: true });
     await eventAfter(wc, "devtools-opened", () => { void dispatch("openDevTools"); });
     assert.equal(wc.isDevToolsOpened(), true);
@@ -2471,6 +2735,7 @@ app.whenReady().then(async () => {
     createWindow();
     await initializeTabs();
     setInterval(() => { void runAutoSleep(); }, 30000);
+    startUserScriptPolling();
     state.proxy.coreAvailable = fs.existsSync(coreExecutable());
     emitSnapshot();
     if (powerSaveBlocker) {
@@ -2546,6 +2811,7 @@ app.on("before-quit", (event) => {
     try {
       const results = await Promise.allSettled([
         drainPrivateSessions(),
+        flushAllUserScripts(),
         downloadManager?.shutdown(),
         saveProfiles(),
       ]);
@@ -2558,6 +2824,27 @@ app.on("before-quit", (event) => {
       app.quit();
     }
   })();
+});
+ipcMain.on("mica:userscript-start", (event, url) => {
+  let code = "";
+  try {
+    if (shutdownPhase === "running" && typeof url === "string") {
+      const tab = state.tabs.find((item) => item.view?.webContents === event.sender);
+      if (tab && !tab.isPrivate && !tab.restored && event.senderFrame && event.senderFrame === event.sender.mainFrame) {
+        const nonces = tabUserScriptNonces(tab);
+        const values = new Map();
+        for (const script of userScripts) {
+          if (!script.enabled || script.runAt !== "document-start") continue;
+          userScriptNonce(tab, script.id);
+          values.set(script.id, valuesForScript(script.id));
+        }
+        code = buildDocumentStartInjection(userScripts, url, { nonces, values });
+      }
+    }
+  } catch {
+    code = "";
+  }
+  event.returnValue = code;
 });
 ipcMain.handle("mica:invoke", async (event, action, payload) => {
   if (

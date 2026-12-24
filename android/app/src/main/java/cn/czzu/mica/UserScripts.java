@@ -2,6 +2,9 @@ package cn.czzu.mica;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -19,18 +22,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import okhttp3.HttpUrl;
 
-/** A deliberately small, unprivileged userscript subset. No bridge or network capability is added. */
+/** A deliberately small userscript subset: page privileges, limited GM helpers and local storage. */
 final class UserScripts {
     static final int SOURCE_LIMIT = 256 * 1024;
     static final int METADATA_LIMIT = 16 * 1024;
@@ -38,25 +44,36 @@ final class UserScripts {
     static final int SCRIPT_LIMIT = 50;
     static final int PATTERN_LIMIT = 64;
     static final int PATTERN_LENGTH = 512;
+    static final int VALUE_LIMIT = 256 * 1024;
+    static final int VALUES_LIMIT = 8 * 1024 * 1024;
+    static final int VALUE_KEYS = 256;
+    static final int VALUE_KEY_LENGTH = 128;
+    static final int COMMAND_LIMIT = 20;
+    static final List<String> GRANTS = List.of("GM_getValue", "GM_setValue", "GM_deleteValue", "GM_addStyle", "GM_addElement", "GM_registerMenuCommand");
+    private static final List<String> RUN_AT = List.of("document-start", "document-end", "document-idle");
     private static final String START = "// ==UserScript==", END = "// ==/UserScript==";
     private static final Pattern ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
+    private static final Pattern RUNTIME_ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Pattern DIRECTIVE = Pattern.compile("^@([A-Za-z][A-Za-z0-9-]*)(?:[ \\t]+(.*))?$");
     private static final Pattern MATCH = Pattern.compile("^(http|https|\\*)://([^/]+)(/.*)$");
     private static final Pattern LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().setStrictness(Strictness.STRICT).create();
     private static final String STORE_ERROR = "用户脚本私有存储未通过安全校验；已停止加载且未覆盖原文件";
-    private final File directory, file;
+    private static final String VALUES_ERROR = "用户脚本数据未通过安全校验；已停止加载且未覆盖原文件";
+    private final File directory, file, valuesFile;
+    private final String runtime;
     private List<Script> scripts = new ArrayList<>();
-    private boolean loadFailed;
+    private Map<String, LinkedHashMap<String, JsonElement>> values = new LinkedHashMap<>();
+    private boolean loadFailed, valuesFailed;
 
     static final class Parsed {
         final String name, version, description, source, runAt;
-        final List<String> matches, excludeMatches;
+        final List<String> matches, excludeMatches, grants;
         private final List<MatchPattern> includeRules, excludeRules;
         private Parsed(String name, String version, String description, String source, String runAt,
-                       List<String> matches, List<String> excludes) {
+                       List<String> matches, List<String> excludes, List<String> grants) {
             this.name = name; this.version = version; this.description = description; this.source = source; this.runAt = runAt;
-            this.matches = List.copyOf(matches); this.excludeMatches = List.copyOf(excludes);
+            this.matches = List.copyOf(matches); this.excludeMatches = List.copyOf(excludes); this.grants = List.copyOf(grants);
             includeRules = new ArrayList<>(); excludeRules = new ArrayList<>();
             for (String pattern : matches) includeRules.add(parsePattern(pattern));
             for (String pattern : excludes) excludeRules.add(parsePattern(pattern));
@@ -65,6 +82,7 @@ final class UserScripts {
             Map<String,Object> value = new LinkedHashMap<>();
             value.put("name",name); value.put("version",version); value.put("description",description);
             value.put("matches",new ArrayList<>(matches)); value.put("excludeMatches",new ArrayList<>(excludeMatches));
+            value.put("grants",new ArrayList<>(grants)); value.put("runAt",runAt);
             return value;
         }
         boolean matches(String raw) {
@@ -84,6 +102,19 @@ final class UserScripts {
         }
         private Map<String,Object> stored() { return Map.of("id",id,"enabled",enabled,"source",parsed.source); }
     }
+    static final class StartScript {
+        final String scriptId;
+        final Set<String> origins;
+        final String program;
+        StartScript(String scriptId, Set<String> origins, String program) { this.scriptId = scriptId; this.origins = Set.copyOf(origins); this.program = program; }
+    }
+    static final class PollResult {
+        final boolean changed, commandsPresent;
+        final List<Map<String,String>> commands;
+        PollResult(boolean changed, boolean commandsPresent, List<Map<String,String>> commands) {
+            this.changed = changed; this.commandsPresent = commandsPresent; this.commands = List.copyOf(commands);
+        }
+    }
     private static final class MatchPattern {
         final String scheme, host, path;
         MatchPattern(String scheme, String host, String path) { this.scheme = scheme; this.host = host; this.path = path; }
@@ -101,12 +132,21 @@ final class UserScripts {
         }
     }
 
-    UserScripts(File privateFiles) {
-        directory = privateFiles; file = new File(privateFiles,"userscripts.json");
+    UserScripts(File privateFiles, String runtimeProgram) {
+        directory = privateFiles; file = new File(privateFiles,"userscripts.json"); valuesFile = new File(privateFiles,"userscript-values.json");
+        runtime = runtimeProgram == null ? "" : runtimeProgram;
         try { scripts = load(); }
         catch (Exception ignored) { loadFailed = true; scripts.clear(); }
+        try { values = loadValues(); }
+        catch (Exception ignored) { valuesFailed = true; values.clear(); }
     }
     boolean loadFailed() { return loadFailed; }
+    boolean valuesFailed() { return valuesFailed; }
+    synchronized boolean enabled(String id) {
+        if (!validId(id)) return false;
+        for (Script script : scripts) if (script.id.equals(id)) return script.enabled;
+        return false;
+    }
     synchronized List<Map<String,Object>> snapshot() {
         List<Map<String,Object>> result = new ArrayList<>(); for (Script script : scripts) result.add(script.summary()); return result;
     }
@@ -124,6 +164,10 @@ final class UserScripts {
     }
     synchronized void remove(String id) throws IOException {
         requireWritable(); int index = index(id); List<Script> next = new ArrayList<>(scripts); next.remove(index); persist(next); scripts = next;
+        if (values.remove(id) != null && !valuesFailed) {
+            try { persistValues(values); }
+            catch (IOException error) { valuesFailed = true; }
+        }
     }
     private void requireWritable() { if (loadFailed) throw new IllegalStateException(STORE_ERROR); }
     private int index(String id) {
@@ -131,34 +175,179 @@ final class UserScripts {
         throw new IllegalArgumentException("用户脚本不存在");
     }
     static boolean validId(String value) { return value != null && ID.matcher(value).matches(); }
+    static boolean validNonce(String value) { return value != null && RUNTIME_ID.matcher(value).matches(); }
+    static boolean validValueKey(String key) { return key != null && !key.isEmpty() && key.length() <= VALUE_KEY_LENGTH; }
+    private static long valueBytes(JsonElement value) { return JSON.toJson(value).getBytes(StandardCharsets.UTF_8).length; }
+
+    private List<List<Object>> valuePairs(String scriptId) {
+        List<List<Object>> pairs = new ArrayList<>();
+        Map<String,JsonElement> stored = values.get(scriptId);
+        if (stored != null) for (Map.Entry<String,JsonElement> entry : stored.entrySet()) {
+            List<Object> pair = new ArrayList<>(); pair.add(entry.getKey()); pair.add(entry.getValue()); pairs.add(pair);
+        }
+        return pairs;
+    }
+    private Map<String,Object> entry(Script script, String nonce, boolean start) {
+        Map<String,Object> entry = new LinkedHashMap<>();
+        entry.put("id",script.id); entry.put("nonce",nonce); entry.put("source",script.parsed.source);
+        entry.put("grants",new ArrayList<>(script.parsed.grants)); entry.put("values",valuePairs(script.id));
+        if (start) {
+            entry.put("patterns",new ArrayList<>(script.parsed.matches)); entry.put("excludeMatches",new ArrayList<>(script.parsed.excludeMatches));
+            entry.put("runAt","start");
+        } else entry.put("runAt",script.parsed.runAt);
+        return entry;
+    }
+    private static String nonceFor(Map<String,String> nonces, String scriptId) {
+        String nonce = nonces.get(scriptId);
+        if (!validNonce(nonce)) { nonce = UUID.randomUUID().toString(); nonces.put(scriptId, nonce); }
+        return nonce;
+    }
 
     /** The returned program is sent only to a native website WebView, never to the trusted UI. */
-    synchronized String injection(String expectedUrl) {
-        if (safeTarget(expectedUrl) == null) return "";
-        List<Script> matching = new ArrayList<>();
-        for (Script script : scripts) if (script.enabled && script.parsed.matches(expectedUrl)) matching.add(script);
-        return runner(matching,expectedUrl);
-    }
-    static String runner(List<Script> scripts, String expectedUrl) {
-        if (safeTarget(expectedUrl) == null || scripts.isEmpty()) return "";
-        StringBuilder program = new StringBuilder("(()=>{try{if(window.top!==window.self||window.location.href!==");
-        program.append(js(expectedUrl)).append("||document.readyState!=='complete')return;");
-        // The marker is per Document and script. It is not a privileged interface or an isolation guarantee.
-        for (Script script : scripts) {
-            if (!script.enabled || !validId(script.id) || !script.parsed.matches(expectedUrl)) continue;
-            program.append("if(window.top!==window.self||window.location.href!==").append(js(expectedUrl)).append(")return;");
-            program.append("{const key=").append(js("__mica_userscript_" + script.id)).append(";if(!Object.prototype.hasOwnProperty.call(document,key)){Object.defineProperty(document,key,{value:true,enumerable:false,writable:false,configurable:false});try{");
-            // Source stays a JSON string until guards pass. It cannot close this wrapper or inherit its lexical scope.
-            program.append("const result=(new Function(").append(js(script.parsed.source)).append(")).call(window);if(result&&typeof result.then==='function')Promise.resolve(result).catch(()=>{});");
-            program.append("}catch(_){}}}\n");
+    synchronized String injection(String expectedUrl, Map<String,String> nonces) {
+        if (runtime.isEmpty() || nonces == null || safeTarget(expectedUrl) == null) return "";
+        List<Map<String,Object>> entries = new ArrayList<>();
+        for (Script script : scripts) if (script.enabled && script.parsed.matches(expectedUrl)) {
+            entries.add(entry(script, nonceFor(nonces, script.id), false));
+            if (entries.size() >= SCRIPT_LIMIT) break;
         }
-        return program.append("}catch(_){}})();").toString();
+        if (entries.isEmpty()) return "";
+        Map<String,Object> config = new LinkedHashMap<>();
+        config.put("stage","end"); config.put("url",expectedUrl); config.put("scripts",entries);
+        return "(" + runtime + ")(" + rawJson(JSON.toJson(config)) + ")";
+    }
+    synchronized List<StartScript> startScripts(Map<String,String> nonces) {
+        List<StartScript> result = new ArrayList<>();
+        if (runtime.isEmpty() || nonces == null) return result;
+        for (Script script : scripts) {
+            if (!script.enabled || !"document-start".equals(script.parsed.runAt)) continue;
+            Set<String> origins = originRules(script.parsed.matches);
+            if (origins.isEmpty()) continue;
+            Map<String,Object> config = new LinkedHashMap<>();
+            config.put("stage","start"); config.put("scripts", List.of(entry(script, nonceFor(nonces, script.id), true)));
+            result.add(new StartScript(script.id, origins, "(" + runtime + ")(" + rawJson(JSON.toJson(config)) + ")"));
+            if (result.size() >= SCRIPT_LIMIT) break;
+        }
+        return result;
+    }
+    static Set<String> originRules(List<String> matches) {
+        Set<String> rules = new LinkedHashSet<>();
+        for (String pattern : matches) {
+            MatchPattern parsed = parsePattern(pattern);
+            if (parsed.host.equals("*")) { Set<String> all = new LinkedHashSet<>(); all.add("*"); return all; }
+            List<String> schemes = parsed.scheme.equals("*") ? List.of("http","https") : List.of(parsed.scheme);
+            for (String scheme : schemes) {
+                if (parsed.host.startsWith("*.")) {
+                    String suffix = parsed.host.substring(2);
+                    rules.add(scheme + "://" + suffix);
+                    rules.add(scheme + "://*." + suffix);
+                } else rules.add(scheme + "://" + parsed.host);
+            }
+        }
+        return rules;
+    }
+    static String pollProgram(Collection<String> nonces) {
+        if (nonces == null || nonces.isEmpty()) return "";
+        List<List<String>> pairs = new ArrayList<>();
+        for (String nonce : nonces) if (validNonce(nonce)) pairs.add(List.of(nonce, "__mica_userscript_rt_" + nonce));
+        if (pairs.isEmpty()) return "";
+        return "(()=>{try{const out=[];const pairs=" + rawJson(JSON.toJson(pairs)) + ";for(let i=0;i<pairs.length;i++){const f=document[pairs[i][1]];if(typeof f==='function'){try{const r=f('poll');if(typeof r==='string'&&r)out.push([pairs[i][0],r]);}catch(e){}}}return JSON.stringify(out);}catch(e){return '[]';}})()";
+    }
+    static String invokeProgram(String nonce, String commandId) {
+        if (!validNonce(nonce) || commandId == null || !commandId.matches("c[0-9]{1,3}")) throw new IllegalArgumentException("脚本命令无效");
+        return "(()=>{try{const f=document[" + js("__mica_userscript_rt_" + nonce) + "];if(typeof f!=='function')return false;return f('invoke'," + js(commandId) + ")==='1';}catch(e){return false;}})()";
+    }
+    private static JsonElement strictElement(String text) throws IOException {
+        try (JsonReader reader = new JsonReader(new StringReader(text))) {
+            reader.setStrictness(Strictness.STRICT);
+            JsonElement value = JSON.getAdapter(JsonElement.class).read(reader);
+            if (reader.peek() != JsonToken.END_DOCUMENT) throw new IOException(VALUES_ERROR);
+            return value;
+        } catch (IOException error) { throw error; }
+        catch (RuntimeException error) { throw new IOException(VALUES_ERROR); }
+    }
+    private static final PollResult EMPTY_POLL = new PollResult(false,false,List.of());
+    synchronized PollResult applyPoll(String scriptId, String raw) throws IOException {
+        if (!validId(scriptId) || raw == null || raw.isEmpty() || raw.length() > 2 * 1024 * 1024) return EMPTY_POLL;
+        JsonElement root;
+        try { root = strictElement(raw); } catch (Exception invalid) { return EMPTY_POLL; }
+        if (root == null || !root.isJsonObject()) return EMPTY_POLL;
+        JsonObject data = root.getAsJsonObject();
+        for (String key : data.keySet()) if (!List.of("v","d","c").contains(key)) return EMPTY_POLL;
+        LinkedHashMap<String,JsonElement> current = values.get(scriptId);
+        LinkedHashMap<String,JsonElement> next = current == null ? new LinkedHashMap<>() : new LinkedHashMap<>(current);
+        boolean changed = false;
+        if (data.has("v")) {
+            JsonElement element = data.get("v");
+            if (!element.isJsonArray() || element.getAsJsonArray().size() > VALUE_KEYS) return EMPTY_POLL;
+            for (JsonElement pairElement : element.getAsJsonArray()) {
+                if (!pairElement.isJsonArray() || pairElement.getAsJsonArray().size() != 2) continue;
+                JsonArray pair = pairElement.getAsJsonArray();
+                JsonElement keyElement = pair.get(0);
+                if (keyElement == null || !keyElement.isJsonPrimitive() || !keyElement.getAsJsonPrimitive().isString()) continue;
+                String key = keyElement.getAsString();
+                if (!validValueKey(key)) continue;
+                JsonElement value = pair.get(1);
+                long bytes;
+                try { bytes = valueBytes(value); } catch (RuntimeException invalid) { continue; }
+                if (bytes > VALUE_LIMIT) continue;
+                long used = 0;
+                try {
+                    for (Map.Entry<String,JsonElement> item : next.entrySet()) used += utf8Size(item.getKey()) + valueBytes(item.getValue());
+                    if (next.containsKey(key)) used -= utf8Size(key) + valueBytes(next.get(key));
+                } catch (RuntimeException invalid) { continue; }
+                if (!next.containsKey(key) && next.size() >= VALUE_KEYS) continue;
+                if (used + utf8Size(key) + bytes > VALUE_LIMIT) continue;
+                if (!Objects.equals(next.get(key), value)) { next.put(key, value); changed = true; }
+            }
+        }
+        if (data.has("d")) {
+            JsonElement element = data.get("d");
+            if (!element.isJsonArray() || element.getAsJsonArray().size() > VALUE_KEYS) return EMPTY_POLL;
+            for (JsonElement keyElement : element.getAsJsonArray()) {
+                if (keyElement == null || !keyElement.isJsonPrimitive() || !keyElement.getAsJsonPrimitive().isString()) continue;
+                String key = keyElement.getAsString();
+                if (!validValueKey(key)) continue;
+                if (next.remove(key) != null) changed = true;
+            }
+        }
+        boolean commandsPresent = false;
+        List<Map<String,String>> commands = new ArrayList<>();
+        if (data.has("c")) {
+            JsonElement element = data.get("c");
+            if (element.isJsonArray() && element.getAsJsonArray().size() <= COMMAND_LIMIT) {
+                boolean valid = true;
+                Set<String> seen = new HashSet<>();
+                List<Map<String,String>> parsed = new ArrayList<>();
+                for (JsonElement pairElement : element.getAsJsonArray()) {
+                    if (!pairElement.isJsonArray() || pairElement.getAsJsonArray().size() != 2) { valid = false; break; }
+                    JsonArray pair = pairElement.getAsJsonArray();
+                    JsonElement idElement = pair.get(0), captionElement = pair.get(1);
+                    if (idElement == null || captionElement == null || !idElement.isJsonPrimitive() || !idElement.getAsJsonPrimitive().isString()
+                            || !captionElement.isJsonPrimitive() || !captionElement.getAsJsonPrimitive().isString()) { valid = false; break; }
+                    String localId = idElement.getAsString(), caption = trim(captionElement.getAsString());
+                    if (!localId.matches("c[0-9]{1,3}") || !seen.add(localId) || caption.isEmpty() || caption.length() > 60) { valid = false; break; }
+                    Map<String,String> command = new LinkedHashMap<>(); command.put("id",localId); command.put("caption",caption); parsed.add(command);
+                }
+                if (valid) { commandsPresent = true; commands = parsed; }
+            }
+        }
+        if (changed) {
+            values.put(scriptId, next);
+            if (!valuesFailed) {
+                try { persistValues(values); }
+                catch (IOException error) { valuesFailed = true; throw error; }
+            }
+        }
+        return new PollResult(changed, commandsPresent, commands);
     }
     private static String js(String value) { return JSON.toJson(value).replace("<","\\u003c").replace("\u2028","\\u2028").replace("\u2029","\\u2029"); }
+    private static String rawJson(String json) { return json.replace("<","\\u003c").replace("\u2028","\\u2028").replace("\u2029","\\u2029"); }
 
     static Parsed parse(String source) {
         if (source == null || utf8Size(source) > SOURCE_LIMIT) throw new IllegalArgumentException("用户脚本限 256 KiB UTF-8 文本");
         Map<String,String> singles = new LinkedHashMap<>(); List<String> matches = new ArrayList<>(), excludes = new ArrayList<>();
+        List<String> grants = new ArrayList<>(); Set<String> seenGrants = new HashSet<>(); boolean grantNone = false;
         int offset = source.startsWith("\ufeff") ? 1 : 0, metadataBytes = offset == 1 ? 3 : 0; boolean started = false, ended = false;
         while (offset <= source.length()) {
             int end = offset;
@@ -185,6 +374,11 @@ final class UserScripts {
                         List<String> target = key.equals("match") ? matches : excludes;
                         if (target.size() >= PATTERN_LIMIT) throw new IllegalArgumentException("每类匹配规则最多 64 条");
                         parsePattern(value); target.add(value);
+                    } else if (key.equals("grant")) {
+                        if (value.length() > 64) throw new IllegalArgumentException("用户脚本元数据字段过长");
+                        if (!value.equals("none") && !GRANTS.contains(value)) throw new IllegalArgumentException("不支持该 @grant；仅支持有限的 GM_* 子集");
+                        if (!seenGrants.add(value)) throw new IllegalArgumentException("用户脚本元数据 @grant 不能重复");
+                        if (value.equals("none")) grantNone = true; else grants.add(value);
                     } else {
                         int maximum;
                         switch (key) {
@@ -192,15 +386,14 @@ final class UserScripts {
                             case "version": maximum = 64; break;
                             case "description": maximum = 500; break;
                             case "namespace": maximum = 200; break;
-                            case "grant": case "run-at": maximum = 64; break;
+                            case "run-at": maximum = 64; break;
                             case "noframes": maximum = 0; break;
                             default: throw new IllegalArgumentException("用户脚本包含不支持的元数据或权限");
                         }
                         if (singles.containsKey(key)) throw new IllegalArgumentException("用户脚本元数据单值字段重复");
                         if (value.length() > maximum) throw new IllegalArgumentException("用户脚本元数据字段过长");
                         if ((key.equals("name") || key.equals("version")) && value.isEmpty()) throw new IllegalArgumentException("用户脚本名称与版本不能为空");
-                        if (key.equals("grant") && !value.equals("none")) throw new IllegalArgumentException("用户脚本仅支持 @grant none；不提供 GM_* 权限");
-                        if (key.equals("run-at") && !(value.equals("document-end") || value.equals("document-idle"))) throw new IllegalArgumentException("用户脚本仅支持 document-end 或 document-idle");
+                        if (key.equals("run-at") && !RUN_AT.contains(value)) throw new IllegalArgumentException("用户脚本仅支持 document-start、document-end 或 document-idle");
                         singles.put(key,value);
                     }
                 }
@@ -211,8 +404,9 @@ final class UserScripts {
         }
         if (!started || !ended) throw new IllegalArgumentException("用户脚本缺少完整元数据标记");
         if (!singles.containsKey("name") || matches.isEmpty()) throw new IllegalArgumentException("用户脚本必须有一个 @name 及至少一个 @match");
+        if (grantNone && !grants.isEmpty()) throw new IllegalArgumentException("@grant none 不能与 GM_* 权限同时声明");
         return new Parsed(singles.get("name"),singles.getOrDefault("version","1.0"),singles.getOrDefault("description",""),source,
-            singles.getOrDefault("run-at","document-end"),matches,excludes);
+            singles.getOrDefault("run-at","document-end"),matches,excludes,grants);
     }
 
     private static MatchPattern parsePattern(String value) {
@@ -306,15 +500,7 @@ final class UserScripts {
     private List<Script> load() throws IOException {
         List<Script> values = new ArrayList<>(); if (!file.exists()) return values;
         if (!file.isFile() || file.length() > STORAGE_LIMIT) throw new IOException(STORE_ERROR);
-        byte[] bytes;
-        try (FileInputStream input = new FileInputStream(file); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[16384]; int read;
-            while ((read = input.read(buffer)) != -1) { if (output.size() + read > STORAGE_LIMIT) throw new IOException(STORE_ERROR); output.write(buffer,0,read); }
-            bytes = output.toByteArray();
-        }
-        String text;
-        try { text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString(); }
-        catch (CharacterCodingException error) { throw new IOException(STORE_ERROR); }
+        String text = readText(file, STORAGE_LIMIT, STORE_ERROR);
         Set<String> ids = new HashSet<>();
         try (JsonReader reader = new JsonReader(new StringReader(text))) {
             reader.setStrictness(Strictness.STRICT); reader.beginArray();
@@ -338,6 +524,53 @@ final class UserScripts {
         } catch (IllegalArgumentException | IllegalStateException error) { throw new IOException(STORE_ERROR); }
         return values;
     }
+    private Map<String, LinkedHashMap<String, JsonElement>> loadValues() throws IOException {
+        Map<String, LinkedHashMap<String, JsonElement>> result = new LinkedHashMap<>();
+        if (!valuesFile.exists()) return result;
+        if (!valuesFile.isFile() || valuesFile.length() > VALUES_LIMIT) throw new IOException(VALUES_ERROR);
+        String text = readText(valuesFile, VALUES_LIMIT, VALUES_ERROR);
+        JsonElement root = strictElement(text);
+        if (root == null || !root.isJsonArray() || root.getAsJsonArray().size() > SCRIPT_LIMIT) throw new IOException(VALUES_ERROR);
+        for (JsonElement entryElement : root.getAsJsonArray()) {
+            if (!entryElement.isJsonObject()) throw new IOException(VALUES_ERROR);
+            JsonObject entry = entryElement.getAsJsonObject();
+            if (entry.size() != 2 || !entry.has("id") || !entry.has("values")) throw new IOException(VALUES_ERROR);
+            JsonElement idElement = entry.get("id"), pairsElement = entry.get("values");
+            if (idElement == null || !idElement.isJsonPrimitive() || !idElement.getAsJsonPrimitive().isString()) throw new IOException(VALUES_ERROR);
+            String id = idElement.getAsString();
+            if (!validId(id) || result.containsKey(id)) throw new IOException(VALUES_ERROR);
+            if (pairsElement == null || !pairsElement.isJsonArray() || pairsElement.getAsJsonArray().size() > VALUE_KEYS) throw new IOException(VALUES_ERROR);
+            LinkedHashMap<String, JsonElement> map = new LinkedHashMap<>();
+            long used = 0;
+            for (JsonElement pairElement : pairsElement.getAsJsonArray()) {
+                if (!pairElement.isJsonArray() || pairElement.getAsJsonArray().size() != 2) throw new IOException(VALUES_ERROR);
+                JsonArray pair = pairElement.getAsJsonArray();
+                JsonElement keyElement = pair.get(0);
+                if (keyElement == null || !keyElement.isJsonPrimitive() || !keyElement.getAsJsonPrimitive().isString()) throw new IOException(VALUES_ERROR);
+                String key = keyElement.getAsString();
+                if (!validValueKey(key) || map.containsKey(key)) throw new IOException(VALUES_ERROR);
+                JsonElement value = pair.get(1);
+                long bytes;
+                try { bytes = valueBytes(value) + utf8Size(key); } catch (RuntimeException invalid) { throw new IOException(VALUES_ERROR); }
+                if (bytes > VALUE_LIMIT) throw new IOException(VALUES_ERROR);
+                used += bytes;
+                if (used > VALUE_LIMIT) throw new IOException(VALUES_ERROR);
+                map.put(key, value);
+            }
+            result.put(id, map);
+        }
+        return result;
+    }
+    private static String readText(File source, int limit, String error) throws IOException {
+        byte[] bytes;
+        try (FileInputStream input = new FileInputStream(source); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16384]; int read;
+            while ((read = input.read(buffer)) != -1) { if (output.size() + read > limit) throw new IOException(error); output.write(buffer,0,read); }
+            bytes = output.toByteArray();
+        }
+        try { return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString(); }
+        catch (CharacterCodingException invalid) { throw new IOException(error); }
+    }
     private void persist(List<Script> values) throws IOException {
         List<Map<String,Object>> data = new ArrayList<>(); for (Script value : values) data.add(value.stored());
         byte[] bytes = JSON.toJson(data).getBytes(StandardCharsets.UTF_8);
@@ -348,6 +581,27 @@ final class UserScripts {
             try (FileOutputStream output = new FileOutputStream(temp)) { output.write(bytes); output.getFD().sync(); }
             Files.move(temp.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException error) { throw new IOException("用户脚本无法安全保存"); }
+        finally { if (temp.exists()) temp.delete(); }
+    }
+    private void persistValues(Map<String, LinkedHashMap<String, JsonElement>> data) throws IOException {
+        JsonArray entries = new JsonArray();
+        for (Map.Entry<String, LinkedHashMap<String, JsonElement>> item : data.entrySet()) {
+            if (item.getValue().isEmpty()) continue;
+            JsonObject entry = new JsonObject(); entry.addProperty("id", item.getKey());
+            JsonArray pairs = new JsonArray();
+            for (Map.Entry<String, JsonElement> value : item.getValue().entrySet()) {
+                JsonArray pair = new JsonArray(); pair.add(value.getKey()); pair.add(value.getValue()); pairs.add(pair);
+            }
+            entry.add("values", pairs); entries.add(entry);
+        }
+        byte[] bytes = JSON.toJson(entries).getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > VALUES_LIMIT) throw new IOException("用户脚本数据超过 8 MiB 上限");
+        if (!directory.isDirectory()) throw new IOException("用户脚本私有目录不可用");
+        File temp = new File(directory,"userscript-values.json.tmp");
+        try {
+            try (FileOutputStream output = new FileOutputStream(temp)) { output.write(bytes); output.getFD().sync(); }
+            Files.move(temp.toPath(),valuesFile.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException error) { throw new IOException("用户脚本数据无法保存"); }
         finally { if (temp.exists()) temp.delete(); }
     }
 }

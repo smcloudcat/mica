@@ -7,9 +7,13 @@ const path = require("node:path");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
 const {
-  parseUserScript, matchesUserScript, buildUserScriptInjection,
+  parseUserScript, matchesUserScript, buildUserScriptInjection, buildDocumentStartInjection,
+  buildUserScriptStartHandler, buildRuntimePoll, buildRuntimeInvoke, parsePollResult,
+  applyScriptValueChanges, validateUserScriptValueRecords,
   MAX_USER_SCRIPTS, MAX_USER_SCRIPT_BYTES, MAX_USER_SCRIPT_METADATA_BYTES,
   MAX_USER_SCRIPT_STORAGE_BYTES, MAX_USER_SCRIPT_PATTERNS, MAX_USER_SCRIPT_PATTERN_LENGTH,
+  MAX_USER_SCRIPT_VALUE_BYTES, MAX_USER_SCRIPT_VALUES_BYTES, MAX_USER_SCRIPT_VALUE_KEYS,
+  MAX_USER_SCRIPT_VALUE_KEY_LENGTH, SUPPORTED_GRANTS,
 } = require("../shared/userscripts.cjs");
 
 function sourceFor(lines = [], body = "window.runs = (window.runs || 0) + 1;") {
@@ -19,8 +23,10 @@ function installed(source = sourceFor(), fields = {}) {
   return { ...parseUserScript(source), id: crypto.randomUUID(), enabled: true, ...fields };
 }
 function pageContext(url = "https://example.com/demo?x=1#part", readyState = "complete") {
+  const parsed = new URL(url);
   const document = { readyState };
-  const context = { document, URL, location: { href: url }, runs: 0 };
+  const location = { href: url, protocol: parsed.protocol, hostname: parsed.hostname, pathname: parsed.pathname, search: parsed.search };
+  const context = { document, URL, location, runs: 0 };
   context.window = context;
   context.top = context;
   context.self = context;
@@ -35,7 +41,7 @@ test("userscript limits and minimal metadata are explicit and source is never ev
   const source = sourceFor([], "throw new Error('not evaluated');");
   assert.deepEqual(parseUserScript(source), {
     name: "Safe example", version: "1.0", description: "",
-    matches: ["https://example.com/*"], excludeMatches: [], source,
+    matches: ["https://example.com/*"], excludeMatches: [], grants: [], runAt: "document-end", source,
   });
 });
 
@@ -92,11 +98,20 @@ test("privileged, unsupported and unknown metadata are rejected rather than sile
     "author", "license", "homepageURL", "icon", "unwrap", "inject-into", "unknown"]) {
     assert.throws(() => parseUserScript(sourceFor([`// @${key} https://example.org/a`])), /不支持/);
   }
-  for (const line of ["@grant GM_xmlhttpRequest", "@grant", "@grant none other", "@run-at document-start",
-    "@run-at", "@run-at DOMContentLoaded", "@noframes true"]) {
+  for (const line of ["@grant GM_xmlhttpRequest", "@grant GM_notification", "@grant", "@grant none other", "@run-at",
+    "@run-at DOMContentLoaded", "@noframes true"]) {
     assert.throws(() => parseUserScript(sourceFor([`// ${line}`])));
   }
   parseUserScript(sourceFor(["// @grant none", "// @run-at document-end", "// @noframes"]));
+  assert.throws(() => parseUserScript(sourceFor(["// @grant none", "// @grant GM_addStyle"])));
+  assert.throws(() => parseUserScript(sourceFor(["// @grant GM_addStyle", "// @grant GM_addStyle"])));
+  const enhanced = parseUserScript(sourceFor([
+    "// @grant GM_addStyle", "// @grant GM_getValue", "// @grant GM_registerMenuCommand",
+    "// @run-at document-start",
+  ]));
+  assert.deepEqual(enhanced.grants, ["GM_addStyle", "GM_getValue", "GM_registerMenuCommand"]);
+  assert.equal(enhanced.runAt, "document-start");
+  parseUserScript(sourceFor(["// @run-at document-idle"]));
 });
 
 test("match pattern syntax is a small bounded HTTP(S) subset", () => {
@@ -238,7 +253,7 @@ function desktopHarness(t) {
   const desktopRequire = require("node:module").createRequire(mainPath);
   const context = {
     require(name) {
-      if (name === "electron") return { app, dialog, nativeTheme, Menu, ipcMain: { handle() {} } };
+      if (name === "electron") return { app, dialog, nativeTheme, Menu, ipcMain: { handle() {}, on() {} } };
       if (name === "./downloads.cjs") return {};
       return desktopRequire(name);
     },
@@ -251,9 +266,13 @@ function desktopHarness(t) {
   const main = fs.readFileSync(mainPath, "utf8");
   vm.runInContext(main + `\nglobalThis.mainTest = {
     dispatch, snapshot, loadUserScripts, saveUserScripts, createMicaMenu, developerShortcut, injectUserScripts,
+    loadUserScriptValues, saveUserScriptValues, flushUserScriptTab,
     setTabs(tabs) { state.tabs = tabs; state.activeId = tabs[0]?.id || ''; },
     setWindow(win) { mainWindow = win; },
     scripts() { return userScripts; },
+    values() { return userScriptValues; },
+    nonces() { return userScriptNonces; },
+    commands() { return userScriptCommands; },
   };`, context);
   return { api: context.mainTest, dir, dialog, nativeTheme, Menu };
 }
@@ -262,7 +281,7 @@ test("desktop actions use native cancel-default confirmation, default-off isolat
   const { api, dir, dialog } = desktopHarness(t);
   const source = sourceFor();
   const preview = await api.dispatch("previewUserScript", { source });
-  assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "matches", "name", "version"]);
+  assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "grants", "matches", "name", "runAt", "version"]);
   assert.equal(await api.dispatch("installUserScript", { source }), null);
   assert.equal(api.snapshot().scripts.length, 0);
   assert.equal(fs.existsSync(path.join(dir, "userscripts.json")), false);

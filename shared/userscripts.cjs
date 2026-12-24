@@ -1,3 +1,6 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
 const net = require("node:net");
 const { publicAddress, publicHostname } = require("./core.cjs");
 
@@ -7,7 +10,17 @@ const MAX_USER_SCRIPT_METADATA_BYTES = 16 * 1024;
 const MAX_USER_SCRIPT_STORAGE_BYTES = 16 * 1024 * 1024;
 const MAX_USER_SCRIPT_PATTERNS = 64;
 const MAX_USER_SCRIPT_PATTERN_LENGTH = 512;
+const MAX_USER_SCRIPT_VALUE_BYTES = 256 * 1024;
+const MAX_USER_SCRIPT_VALUES_BYTES = 8 * 1024 * 1024;
+const MAX_USER_SCRIPT_VALUE_KEYS = 256;
+const MAX_USER_SCRIPT_VALUE_KEY_LENGTH = 128;
 const USER_SCRIPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const RUNTIME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SUPPORTED_GRANTS = [
+  "GM_getValue", "GM_setValue", "GM_deleteValue",
+  "GM_addStyle", "GM_addElement", "GM_registerMenuCommand",
+];
+const RUN_AT = ["document-start", "document-end", "document-idle"];
 const METADATA_KEYS = new Set([
   "name", "version", "description", "namespace", "match", "exclude-match",
   "grant", "run-at", "noframes",
@@ -18,6 +31,7 @@ const LOCAL_SUFFIXES = [
 ];
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const BIDI_CONTROL = /[\u202a-\u202e\u2066-\u2069]/;
+const RUNTIME_SOURCE = fs.readFileSync(path.join(__dirname, "userscript-runtime.js"), "utf8").trim();
 
 function dnsHostname(host) {
   return (
@@ -53,6 +67,9 @@ function parseUserScript(source) {
   const metadata = Object.create(null);
   const matches = [];
   const excludeMatches = [];
+  const grants = [];
+  const seenGrants = new Set();
+  let grantNone = false;
   let started = false;
   let ended = false;
   let bytes = 0;
@@ -94,8 +111,17 @@ function parseUserScript(source) {
               throw new Error("@match 和 @exclude-match 各最多 64 条");
             parseMatchPattern(value);
             list.push(value);
+          } else if (key === "grant") {
+            if (value !== "none" && !SUPPORTED_GRANTS.includes(value))
+              throw new Error("不支持该 @grant；仅支持 none、GM_getValue、GM_setValue、GM_deleteValue、GM_addStyle、GM_addElement、GM_registerMenuCommand");
+            if (seenGrants.has(value)) throw new Error("用户脚本元数据 @grant 不能重复");
+            seenGrants.add(value);
+            if (value === "none") grantNone = true;
+            else grants.push(value);
           } else {
             if (Object.hasOwn(metadata, key)) throw new Error(`用户脚本元数据 @${key} 不能重复`);
+            if (key === "run-at" && !RUN_AT.includes(value))
+              throw new Error("@run-at 仅支持 document-start、document-end 或 document-idle");
             metadata[key] = value;
           }
         }
@@ -111,10 +137,8 @@ function parseUserScript(source) {
   if ((metadata.description || "").length > 500) throw new Error("@description 最多 500 字符");
   if ((metadata.namespace || "").length > 200) throw new Error("@namespace 最多 200 字符");
   if (!matches.length) throw new Error("用户脚本必须包含 1–64 条 @match");
-  if (Object.hasOwn(metadata, "grant") && metadata.grant !== "none")
-    throw new Error("仅支持无特权脚本：@grant 必须为 none 或省略");
-  if (Object.hasOwn(metadata, "run-at") && !["document-end", "document-idle"].includes(metadata["run-at"]))
-    throw new Error("@run-at 仅支持 document-end 或 document-idle，均在页面加载后执行");
+  if (grantNone && grants.length)
+    throw new Error("@grant none 不能与 GM_* 权限同时声明");
   if (Object.hasOwn(metadata, "noframes") && metadata.noframes !== "")
     throw new Error("@noframes 不能带值；所有用户脚本均只在顶层网页运行");
   return {
@@ -123,6 +147,8 @@ function parseUserScript(source) {
     description: metadata.description || "",
     matches,
     excludeMatches,
+    grants,
+    runAt: metadata["run-at"] || "document-end",
     source,
   };
 }
@@ -186,37 +212,236 @@ function scriptJson(value) {
   );
 }
 
-function buildUserScriptInjection(script, value) {
-  if (!script || typeof script.id !== "string" || !USER_SCRIPT_ID.test(script.id))
+function validValueKey(key) {
+  return typeof key === "string" && key.length >= 1 && key.length <= MAX_USER_SCRIPT_VALUE_KEY_LENGTH;
+}
+
+function valueBytes(value) {
+  const text = JSON.stringify(value);
+  if (typeof text !== "string") throw new Error("值无法序列化为 JSON");
+  return Buffer.byteLength(text, "utf8");
+}
+
+function normalizeValues(values) {
+  if (!Array.isArray(values)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const pair of values) {
+    if (out.length >= MAX_USER_SCRIPT_VALUE_KEYS) break;
+    if (!Array.isArray(pair) || pair.length !== 2 || !validValueKey(pair[0]) || seen.has(pair[0])) continue;
+    try {
+      if (valueBytes(pair[1]) > MAX_USER_SCRIPT_VALUE_BYTES) continue;
+    } catch { continue; }
+    seen.add(pair[0]);
+    out.push([pair[0], pair[1]]);
+  }
+  return out;
+}
+
+function validateUserScriptValueRecords(records) {
+  if (!Array.isArray(records) || records.length > MAX_USER_SCRIPTS)
+    throw new Error("用户脚本数据格式无效");
+  const ids = new Set();
+  const result = [];
+  for (const record of records) {
+    if (!record || typeof record !== "object" || Array.isArray(record) ||
+        typeof record.id !== "string" || !USER_SCRIPT_ID.test(record.id) ||
+        ids.has(record.id) || !Array.isArray(record.values) ||
+        record.values.length > MAX_USER_SCRIPT_VALUE_KEYS)
+      throw new Error("用户脚本数据记录无效");
+    ids.add(record.id);
+    const seen = new Set();
+    const pairs = [];
+    let used = 0;
+    for (const pair of record.values) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !validValueKey(pair[0]) || seen.has(pair[0]))
+        throw new Error("用户脚本数据键无效");
+      seen.add(pair[0]);
+      const bytes = valueBytes(pair[1]);
+      if (bytes > MAX_USER_SCRIPT_VALUE_BYTES) throw new Error("用户脚本数据过大");
+      used += Buffer.byteLength(pair[0], "utf8") + bytes;
+      if (used > MAX_USER_SCRIPT_VALUE_BYTES) throw new Error("用户脚本数据过大");
+      pairs.push([pair[0], pair[1]]);
+    }
+    result.push({ id: record.id, values: pairs });
+  }
+  return result;
+}
+
+function parsePollResult(raw) {
+  if (typeof raw !== "string" || !raw || raw.length > 2 * 1024 * 1024)
+    throw new Error("无效的脚本回报");
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new Error("无效的脚本回报"); }
+  if (!data || typeof data !== "object" || Array.isArray(data) || !Object.keys(data).length)
+    throw new Error("无效的脚本回报");
+  for (const key of Object.keys(data))
+    if (!["v", "d", "c"].includes(key)) throw new Error("无效的脚本回报");
+  const sets = [], deletes = [], commands = [];
+  let hasCommands = false;
+  if (Object.hasOwn(data, "v")) {
+    if (!Array.isArray(data.v) || data.v.length > MAX_USER_SCRIPT_VALUE_KEYS)
+      throw new Error("无效的脚本回报");
+    for (const pair of data.v) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !validValueKey(pair[0]))
+        throw new Error("无效的脚本回报");
+      if (valueBytes(pair[1]) > MAX_USER_SCRIPT_VALUE_BYTES)
+        throw new Error("无效的脚本回报");
+      sets.push([pair[0], pair[1]]);
+    }
+  }
+  if (Object.hasOwn(data, "d")) {
+    if (!Array.isArray(data.d) || data.d.length > MAX_USER_SCRIPT_VALUE_KEYS)
+      throw new Error("无效的脚本回报");
+    for (const key of data.d) {
+      if (!validValueKey(key)) throw new Error("无效的脚本回报");
+      deletes.push(key);
+    }
+  }
+  if (Object.hasOwn(data, "c")) {
+    if (!Array.isArray(data.c) || data.c.length > 20)
+      throw new Error("无效的脚本回报");
+    hasCommands = true;
+    const seen = new Set();
+    for (const pair of data.c) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" ||
+          !/^c[0-9]{1,3}$/.test(pair[0]) || seen.has(pair[0]) || typeof pair[1] !== "string")
+        throw new Error("无效的脚本回报");
+      const caption = pair[1].trim();
+      if (!caption || caption.length > 60) throw new Error("无效的脚本回报");
+      seen.add(pair[0]);
+      commands.push({ id: pair[0], caption });
+    }
+  }
+  return { sets, deletes, commands, hasCommands };
+}
+
+function applyScriptValueChanges(current, changes) {
+  const next = new Map(current);
+  let changed = false;
+  for (const [key, value] of changes.sets) {
+    const bytes = valueBytes(value);
+    let used = 0;
+    next.forEach((existing, name) => { used += Buffer.byteLength(name, "utf8") + valueBytes(existing); });
+    if (next.has(key)) used -= Buffer.byteLength(key, "utf8") + valueBytes(next.get(key));
+    else if (next.size >= MAX_USER_SCRIPT_VALUE_KEYS) continue;
+    if (used + Buffer.byteLength(key, "utf8") + bytes > MAX_USER_SCRIPT_VALUE_BYTES) continue;
+    if (next.has(key) && JSON.stringify(next.get(key)) === JSON.stringify(value)) continue;
+    next.set(key, value);
+    changed = true;
+  }
+  for (const key of changes.deletes) if (next.delete(key)) changed = true;
+  return { changed, values: next };
+}
+
+function nonceValue(value) {
+  if (value === undefined) return crypto.randomUUID();
+  if (typeof value !== "string" || !RUNTIME_ID.test(value)) throw new Error("脚本运行时标识无效");
+  return value;
+}
+
+function readOption(collection, key) {
+  if (!collection) return undefined;
+  if (typeof collection.get === "function") return collection.get(key);
+  return Object.hasOwn(collection, key) ? collection[key] : undefined;
+}
+
+function parsedScript(script) {
+  if (!script || typeof script !== "object" || typeof script.id !== "string" || !USER_SCRIPT_ID.test(script.id))
     throw new Error("用户脚本 ID 必须为随机 UUIDv4");
-  const parsed = parseUserScript(script.source);
+  return parseUserScript(script.source);
+}
+
+function buildUserScriptInjection(script, value, options = {}) {
+  const parsed = parsedScript(script);
   const url = userScriptUrl(value);
   if (script.enabled !== true || !url || !matchesUserScript(parsed, url.href)) return "";
-  const key = `__mica_userscript_${script.id}`;
+  const nonce = nonceValue(options.nonce);
+  const entry = {
+    id: script.id, nonce, source: parsed.source, grants: parsed.grants,
+    values: normalizeValues(options.values), runAt: parsed.runAt,
+  };
   // Source stays inside a JSON string until all guards pass. A malformed/hostile source cannot
   // close the runner's lexical wrapper or acquire any native/preload closure.
-  return `(() => { try {
-    if (window.top !== window.self || window.location.href !== ${scriptJson(url.href)} || document.readyState !== "complete") return "skipped";
-    const key = ${scriptJson(key)};
-    if (Object.prototype.hasOwnProperty.call(document, key)) return "skipped";
-    Object.defineProperty(document, key, { value: true, enumerable: false, writable: false, configurable: false });
-    try {
-      const result = (new Function(${scriptJson(parsed.source)})).call(window);
-      if (result && typeof result.then === "function") Promise.resolve(result).catch(() => {});
-      return "executed";
-    } catch { return "failed"; }
-  } catch { return "skipped"; } })()`;
+  return `(${RUNTIME_SOURCE})(${scriptJson({ stage: "end", url: url.href, scripts: [entry] })})`;
+}
+
+function buildDocumentStartInjection(scripts, value, options = {}) {
+  const url = userScriptUrl(value);
+  if (!url || !Array.isArray(scripts)) return "";
+  const entries = [];
+  for (const script of scripts) {
+    if (!script || script.enabled !== true) continue;
+    if (typeof script.id !== "string" || !USER_SCRIPT_ID.test(script.id)) continue;
+    let parsed;
+    try { parsed = parseUserScript(script.source); } catch { continue; }
+    if (parsed.runAt !== "document-start" || !matchesUserScript(parsed, url.href)) continue;
+    entries.push({
+      id: script.id,
+      nonce: nonceValue(readOption(options.nonces, script.id)),
+      source: parsed.source,
+      grants: parsed.grants,
+      values: normalizeValues(readOption(options.values, script.id)),
+      runAt: parsed.runAt,
+    });
+    if (entries.length >= MAX_USER_SCRIPTS) break;
+  }
+  if (!entries.length) return "";
+  return `(${RUNTIME_SOURCE})(${scriptJson({ stage: "start", url: url.href, scripts: entries })})`;
+}
+
+function buildUserScriptStartHandler(script, options = {}) {
+  const parsed = parsedScript(script);
+  if (script.enabled !== true || parsed.runAt !== "document-start") return "";
+  const entry = {
+    id: script.id,
+    nonce: nonceValue(options.nonce),
+    source: parsed.source,
+    grants: parsed.grants,
+    values: normalizeValues(options.values),
+    patterns: [...parsed.matches],
+    excludeMatches: [...parsed.excludeMatches],
+    runAt: "start",
+  };
+  return `(${RUNTIME_SOURCE})(${scriptJson({ stage: "start", scripts: [entry] })})`;
+}
+
+function buildRuntimePoll(nonces) {
+  if (!Array.isArray(nonces)) return "";
+  const list = nonces.filter((nonce) => typeof nonce === "string" && RUNTIME_ID.test(nonce));
+  if (!list.length) return "";
+  const pairs = list.map((nonce) => [nonce, `__mica_userscript_rt_${nonce}`]);
+  return `(()=>{try{const out=[];const pairs=${scriptJson(pairs)};for(let i=0;i<pairs.length;i++){const f=document[pairs[i][1]];if(typeof f==='function'){try{const r=f('poll');if(typeof r==='string'&&r)out.push([pairs[i][0],r]);}catch(e){}}}return JSON.stringify(out);}catch(e){return '[]';}})()`;
+}
+
+function buildRuntimeInvoke(nonce, commandId) {
+  if (typeof nonce !== "string" || !RUNTIME_ID.test(nonce) ||
+      typeof commandId !== "string" || !/^c[0-9]{1,3}$/.test(commandId))
+    throw new Error("脚本命令无效");
+  return `(()=>{try{const f=document[${scriptJson(`__mica_userscript_rt_${nonce}`)}];if(typeof f!=='function')return false;return f('invoke',${scriptJson(commandId)})==='1';}catch(e){return false;}})()`;
 }
 
 module.exports = {
   parseUserScript,
   matchesUserScript,
   buildUserScriptInjection,
+  buildDocumentStartInjection,
+  buildUserScriptStartHandler,
+  buildRuntimePoll,
+  buildRuntimeInvoke,
+  parsePollResult,
+  applyScriptValueChanges,
+  validateUserScriptValueRecords,
   MAX_USER_SCRIPTS,
   MAX_USER_SCRIPT_BYTES,
   MAX_USER_SCRIPT_METADATA_BYTES,
   MAX_USER_SCRIPT_STORAGE_BYTES,
   MAX_USER_SCRIPT_PATTERNS,
   MAX_USER_SCRIPT_PATTERN_LENGTH,
+  MAX_USER_SCRIPT_VALUE_BYTES,
+  MAX_USER_SCRIPT_VALUES_BYTES,
+  MAX_USER_SCRIPT_VALUE_KEYS,
+  MAX_USER_SCRIPT_VALUE_KEY_LENGTH,
+  SUPPORTED_GRANTS,
   USER_SCRIPT_ID,
 };

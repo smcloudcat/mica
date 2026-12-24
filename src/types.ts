@@ -16,6 +16,7 @@ export type Tab = {
   pausedHost?: string;
   canGoBack?: boolean;
   canGoForward?: boolean;
+  scriptCommands?: { id: string; caption: string }[];
   error?: string;
 };
 export type Download = {
@@ -46,6 +47,8 @@ export type UserScriptMetadata = {
   description: string;
   matches: string[];
   excludeMatches: string[];
+  grants: string[];
+  runAt: string;
 };
 export type UserScriptSummary = UserScriptMetadata & {
   id: string;

@@ -43,9 +43,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import androidx.core.content.FileProvider;
+import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebStorageCompat;
+import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -105,7 +107,8 @@ public final class MainActivity extends Activity {
     private PageSave pageSave;
     private VideoRoom videoRoom;
     private String videoProgram, videoRequest, sleepRequest;
-    private boolean autoSleepBusy;
+    private boolean autoSleepBusy, scriptValuesWarned;
+    private long lastBackgroundScriptPoll;
     private String selectionRequest;
     private boolean pipCover;
     private String activeId;
@@ -150,6 +153,9 @@ public final class MainActivity extends Activity {
         volatile String topHost = "", pausedHost = "";
         final java.util.concurrent.atomic.AtomicInteger blockedCount = new java.util.concurrent.atomic.AtomicInteger();
         Map<String,Object> lastVisit;
+        final Map<String,String> scriptNonces = new LinkedHashMap<>();
+        final Map<String,List<Map<String,Object>>> scriptCommands = new LinkedHashMap<>();
+        final List<ScriptHandler> startHandlers = new ArrayList<>();
         WebView view, popup;
     }
     @Override public void onCreate(Bundle saved) {
@@ -163,7 +169,7 @@ public final class MainActivity extends Activity {
         } catch (IOException missing) { throw new IllegalStateException("缺少内置过滤规则", missing); }
         try { adFilter = adFilter.updated(SafeHttp.JSON.fromJson(preferences.getString("adBlock","{}"),JsonObject.class)); }
         catch (RuntimeException ignored) { /* Use the built-in policy for old or invalid preferences. */ }
-        loadState(); userScripts = new UserScripts(getFilesDir()); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
+        loadState(); userScripts = new UserScripts(getFilesDir(), loadUserscriptRuntime()); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
         downloads.setRateLimit(downloadLimit());
         applyNativeTheme();
         root = new FrameLayout(this); setContentView(root);
@@ -195,6 +201,7 @@ public final class MainActivity extends Activity {
         });
         root.addView(ui, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         restoreTabs(); ui.loadUrl(UI_URL);
+        scheduleUserScriptPoll();
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if (r-l != or-ol || b-t != ob-ot) positionPages(); });
         operations.execute(this::loadProfiles);
     }
@@ -245,6 +252,7 @@ public final class MainActivity extends Activity {
                 if (HOME.equals(tab.url) || web != tab.view) return;
                 leavePage(tab); clearFind(tab); tab.documentRevision++; tab.loadedIcon = false;
                 tab.blockedCount.set(0); tab.titleReady = false;
+                if (!tab.scriptCommands.isEmpty()) { tab.scriptCommands.clear(); if (tab == active()) changed(); }
                 if (!SafeHttp.webUrl(url)) { web.stopLoading(); tab.loading = false; tab.error = "已阻止不安全网页地址"; changed(); return; }
                 tab.topHost = AdBlock.domain(Uri.parse(url).getHost());
                 tab.url = url; applyZoom(tab); tab.loading = true; tab.error = ""; tab.scriptBlocked = false; changed(); positionPages();
@@ -334,6 +342,7 @@ public final class MainActivity extends Activity {
             requestNotifications(); operations.execute(() -> { try { downloads.add(url); toast("下载已添加；离开应用会暂停"); } catch (Exception e) { toast(SafeHttp.error(e)); } });
         });
         root.addView(view, new FrameLayout.LayoutParams(1,1));
+        refreshStartScripts(tab);
     }
     private boolean visiblePage(Tab tab, WebView web) {
         return !destroyed && foreground && tab.id.equals(activeId) && tab.view == web && web.isShown()
@@ -735,11 +744,150 @@ public final class MainActivity extends Activity {
     private void invalidateViewport() {
         leavePage(active()); clearFind(active()); chromeFinding = false; viewportState.invalidate();
     }
+    private String loadUserscriptRuntime() {
+        try (InputStream input = getAssets().open("userscript-runtime.js")) {
+            return SafeHttp.text(SafeHttp.limited(input,65536));
+        } catch (IOException missing) { return ""; }
+    }
     private void injectUserScripts(Tab tab, WebView web, String url) {
         if (tab.isPrivate || destroyed || userScripts == null || tab.view != web || HOME.equals(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked
             || !url.equals(tab.url) || !url.equals(web.getUrl()) || UserScripts.safeTarget(url) == null) return;
-        String program = userScripts.injection(url);
+        String program = userScripts.injection(url, tab.scriptNonces);
         if (!program.isEmpty()) web.evaluateJavascript(program,null);
+        main.postDelayed(() -> pollUserScripts(tab, false), 600);
+    }
+    private void scheduleUserScriptPoll() {
+        main.postDelayed(() -> {
+            if (destroyed) return;
+            if (userScripts != null && foreground) {
+                Tab current = active();
+                if (current != null && !current.isPrivate) pollUserScripts(current, true);
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - lastBackgroundScriptPoll >= 15000) {
+                    lastBackgroundScriptPoll = now;
+                    for (Tab tab : new ArrayList<>(tabs)) if (tab != current && !tab.isPrivate) pollUserScripts(tab, false);
+                }
+            }
+            scheduleUserScriptPoll();
+        }, 1000);
+    }
+    private void pollUserScripts(Tab tab, boolean foregroundOnly) {
+        if (destroyed || tab == null || tab.isPrivate || tab.view == null || tab.scriptNonces.isEmpty() || userScripts == null) return;
+        if (foregroundOnly && (!foreground || tab != active())) return;
+        if (tab.loading) return;
+        WebView web = tab.view;
+        long revision = tab.documentRevision;
+        String url = tab.url;
+        Map<String,String> reverse = new LinkedHashMap<>();
+        for (Map.Entry<String,String> entry : tab.scriptNonces.entrySet()) reverse.put(entry.getValue(), entry.getKey());
+        String program = UserScripts.pollProgram(tab.scriptNonces.values());
+        if (program.isEmpty()) return;
+        try {
+            web.evaluateJavascript(program, raw -> {
+                if (destroyed || raw == null || raw.length() > 3 * 1024 * 1024 || tab.view != web
+                        || tab.documentRevision != revision || !tab.url.equals(url)) return;
+                String decoded;
+                try { decoded = SafeHttp.JSON.fromJson(raw, String.class); }
+                catch (RuntimeException invalid) { return; }
+                if (decoded == null || decoded.isEmpty() || decoded.equals("[]") || decoded.length() > 2 * 1024 * 1024) return;
+                JsonElement parsed;
+                try { parsed = SafeHttp.JSON.fromJson(decoded, JsonElement.class); }
+                catch (RuntimeException invalid) { return; }
+                if (parsed == null || !parsed.isJsonArray()) return;
+                JsonArray list = parsed.getAsJsonArray();
+                if (list.size() > reverse.size()) return;
+                boolean commandsChanged = false, valuesChanged = false;
+                for (JsonElement item : list) {
+                    if (!item.isJsonArray() || item.getAsJsonArray().size() != 2) continue;
+                    JsonArray pair = item.getAsJsonArray();
+                    if (!pair.get(0).isJsonPrimitive() || !pair.get(0).getAsJsonPrimitive().isString()
+                            || !pair.get(1).isJsonPrimitive() || !pair.get(1).getAsJsonPrimitive().isString()) continue;
+                    String nonce = pair.get(0).getAsString(), payload = pair.get(1).getAsString();
+                    String scriptId = reverse.get(nonce);
+                    if (scriptId == null || !userScripts.enabled(scriptId)) continue;
+                    UserScripts.PollResult result;
+                    try { result = userScripts.applyPoll(scriptId, payload); }
+                    catch (IOException storageError) {
+                        if (!scriptValuesWarned) { scriptValuesWarned = true; toast("用户脚本数据未能保存；请检查本地存储或 8 MiB 上限"); }
+                        continue;
+                    }
+                    if (result.changed) {
+                        valuesChanged = true;
+                        if (userScripts.valuesFailed() && !scriptValuesWarned) { scriptValuesWarned = true; toast("用户脚本数据未能保存；请检查本地存储或 8 MiB 上限"); }
+                    }
+                    if (result.commandsPresent) {
+                        List<Map<String,Object>> commands = new ArrayList<>();
+                        for (Map<String,String> command : result.commands) {
+                            Map<String,Object> entry = new LinkedHashMap<>();
+                            entry.put("id", scriptId + ":" + command.get("id")); entry.put("caption", command.get("caption"));
+                            commands.add(entry);
+                        }
+                        if (commands.isEmpty()) tab.scriptCommands.remove(scriptId); else tab.scriptCommands.put(scriptId, commands);
+                        commandsChanged = true;
+                    }
+                }
+                if (valuesChanged) refreshAllStartScripts();
+                if (commandsChanged) changed();
+            });
+        } catch (RuntimeException unavailable) { /* The page is navigating or its WebView is gone. */ }
+    }
+    private void refreshStartScripts(Tab tab) {
+        if (tab == null) return;
+        for (ScriptHandler handler : tab.startHandlers) { try { handler.remove(); } catch (RuntimeException ignored) {} }
+        tab.startHandlers.clear();
+        if (destroyed || tab.isPrivate || tab.view == null || userScripts == null) return;
+        boolean supported;
+        try { supported = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT); }
+        catch (RuntimeException unavailable) { supported = false; }
+        if (!supported) return;
+        for (UserScripts.StartScript script : userScripts.startScripts(tab.scriptNonces)) {
+            try {
+                ScriptHandler handler = WebViewCompat.addDocumentStartJavaScript(tab.view, script.program, script.origins);
+                tab.startHandlers.add(handler);
+            } catch (RuntimeException unavailable) { /* Fall back to injection after the page finishes loading. */ }
+        }
+    }
+    private void refreshAllStartScripts() {
+        for (Tab tab : tabs) if (!tab.isPrivate && tab.view != null) refreshStartScripts(tab);
+    }
+    private void refreshAllUserScripts() {
+        if (userScripts == null) return;
+        for (Tab tab : tabs) {
+            if (tab.isPrivate || tab.view == null) { tab.startHandlers.clear(); continue; }
+            tab.scriptNonces.keySet().removeIf(id -> !userScripts.enabled(id));
+            tab.scriptCommands.keySet().removeIf(id -> !userScripts.enabled(id));
+            refreshStartScripts(tab);
+        }
+    }
+    private static List<Map<String,Object>> scriptCommandsList(Tab tab) {
+        List<Map<String,Object>> list = new ArrayList<>();
+        for (List<Map<String,Object>> commands : tab.scriptCommands.values()) list.addAll(commands);
+        return list;
+    }
+    private void runUserScriptCommand(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        Matcher matcher = Pattern.compile("^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}):(c[0-9]{1,3})$")
+            .matcher(string(payload,"commandId",""));
+        if (!matcher.matches()) throw new IllegalArgumentException("脚本命令无效");
+        String scriptId = matcher.group(1), local = matcher.group(2);
+        String nonce = tab.scriptNonces.get(scriptId);
+        if (nonce == null || !userScripts.enabled(scriptId)) { reply(request,false,null); return; }
+        String program = UserScripts.invokeProgram(nonce, local);
+        WebView web = tab.view;
+        long revision = tab.documentRevision;
+        String url = tab.url;
+        final boolean[] done = {false};
+        main.postDelayed(() -> { if (!done[0]) { done[0] = true; reply(request,false,null); } }, 3000);
+        try {
+            web.evaluateJavascript(program, raw -> {
+                if (done[0]) return;
+                done[0] = true;
+                boolean current = !destroyed && tab == active() && tab.view == web && tab.documentRevision == revision && tab.url.equals(url);
+                reply(request, current && "true".equals(raw), null);
+            });
+        } catch (RuntimeException unavailable) {
+            if (!done[0]) { done[0] = true; reply(request,false,null); }
+        }
     }
     private static void disposePopup(Tab tab) {
         WebView popup = tab.popup; tab.popup = null;
@@ -747,6 +895,8 @@ public final class MainActivity extends Activity {
     }
     private void disposePage(Tab tab) {
         leavePage(tab); clearFind(tab); disposePopup(tab);
+        for (ScriptHandler handler : tab.startHandlers) { try { handler.remove(); } catch (RuntimeException ignored) {} }
+        tab.startHandlers.clear(); tab.scriptCommands.clear();
         WebView page = tab.view; tab.view = null;
         if (page != null) { root.removeView(page); page.stopLoading(); page.destroy(); }
     }
@@ -796,7 +946,7 @@ public final class MainActivity extends Activity {
     private void switchTab(String id) {
         Tab tab = tabById(id);
         Tab previous = active();
-        if (previous != null && !previous.id.equals(id)) previous.lastActiveAt = System.currentTimeMillis();
+        if (previous != null && !previous.id.equals(id)) { previous.lastActiveAt = System.currentTimeMillis(); pollUserScripts(previous, false); }
         invalidateViewport(); activeId = id; viewportVisible = false;
         loadExisting(tab); positionPages(); changed(); saveSession();
     }
@@ -922,6 +1072,7 @@ public final class MainActivity extends Activity {
             Map<String,Object> value = new LinkedHashMap<>();
             value.put("isPrivate",tab.isPrivate); value.put("pausedHost",tab.pausedHost); value.put("blockedCount",tab.blockedCount.get());
             value.put("pinned",tab.pinned); value.put("sleeping",tab.sleeping && !tab.isPrivate && !HOME.equals(tab.url)); value.put("zoom",tab.zoom); value.put("desktopMode",tab.desktopMode); value.put("documentRevision",tab.documentRevision);
+            value.put("scriptCommands", scriptCommandsList(tab));
             value.put("id",tab.id); value.put("title",tab.title); value.put("url",tab.url); value.put("loading",tab.loading);
             value.put("canGoBack",tab.view != null && tab.view.canGoBack()); value.put("canGoForward",tab.view != null && tab.view.canGoForward());
             if (!tab.error.isEmpty()) value.put("error",tab.error);
@@ -967,6 +1118,8 @@ public final class MainActivity extends Activity {
                         sleepTab(payload,id);
                     } else if (action.equals("searchSelection")) {
                         searchSelection(payload,id);
+                    } else if (action.equals("runUserScriptCommand")) {
+                        runUserScriptCommand(payload,id);
                     } else if (action.equals("pickWallpaper")) {
                         chooseWallpaper(payload,id);
                     } else if (action.equals("pickBookmarkFile") || action.equals("exportBookmarks")) {
@@ -1243,7 +1396,7 @@ public final class MainActivity extends Activity {
             default: throw new IllegalArgumentException("不支持的原生操作");
         }
     }
-    private void scriptsChanged() { changed(); toast("脚本设置已保存；当前页面中的既有效果可能需刷新后才会移除或更新"); }
+    private void scriptsChanged() { refreshAllUserScripts(); changed(); toast("脚本设置已保存；当前页面中的既有效果可能需刷新后才会移除或更新"); }
     private void confirmUserScriptInstall(String source, String requestId) {
         if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) throw new IllegalStateException("请在浏览器前台确认安装");
         if (pendingInstall != null || pendingDebugging != null || pendingSiteClear != null) throw new IllegalStateException("请先处理当前原生确认框");
@@ -1253,7 +1406,9 @@ public final class MainActivity extends Activity {
         details.append("\n\n匹配规则（原文）：\n");
         for (String pattern : parsed.matches) details.append(pattern).append('\n');
         if (!parsed.excludeMatches.isEmpty()) { details.append("\n排除规则（原文）：\n"); for (String pattern : parsed.excludeMatches) details.append(pattern).append('\n'); }
-        details.append("\n风险：脚本可读取、更改并通过网页自身网络权限发送匹配网站的数据；脚本与网页处于同一执行环境，不与网站隔离。Mica 不提供 GM_*、原生桥、文件或特权联网权限。仅安装你审查并信任的源码。\n\n安装后默认禁用，需另行启用并刷新网页；取消不会安装。");
+        details.append("\nGM 能力：").append(parsed.grants.isEmpty() ? "未声明（仅普通网页权限）" : String.join("、", parsed.grants)).append('\n');
+        details.append("执行时机：@run-at ").append(parsed.runAt).append(parsed.runAt.equals("document-start") ? "（取决于系统 WebView 支持，不支持时回退到页面加载后）" : "").append('\n');
+        details.append("\n风险：脚本可读取、更改并通过网页自身网络权限发送匹配网站的数据；脚本与网页处于同一执行环境，不与网站隔离。Mica 不提供原生桥、文件或特权联网权限；仅提供上述声明的有限 GM_* 接口，脚本数据只保存在本机（每脚本最多 256 KiB），删除脚本会清除其存储。仅安装你审查并信任的源码。\n\n安装后默认禁用，需另行启用并刷新网页；取消不会安装。");
         final boolean[] replied = {false};
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("安装用户脚本？").setMessage(details.toString())
             .setNegativeButton("取消",(d,w) -> {})
@@ -1619,7 +1774,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         boolean pip=videoRoom!=null && videoRoom.inPip();
-        if (!pip) leavePage(active());
+        if (!pip) { pollUserScripts(active(), false); leavePage(active()); }
         foreground=false;
         if (viewportState.protectedWindow) invalidateViewport();
         setWebDebugging(false);

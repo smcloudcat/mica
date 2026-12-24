@@ -67,6 +67,7 @@ android {
     // Package the same small offline ruleset used by Electron, outside trusted UI assets.
     sourceSets.main.assets.srcDir '../../shared/rules'
     sourceSets.test.resources.srcDir '../../shared/rules'
+    sourceSets.test.resources.srcDir '../../shared'
     lint { abortOnError false }
 }
 

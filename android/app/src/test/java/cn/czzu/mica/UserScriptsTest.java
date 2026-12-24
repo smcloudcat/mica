@@ -3,6 +3,7 @@ package cn.czzu.mica;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.File;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
@@ -15,12 +16,18 @@ import static org.junit.Assert.*;
 public class UserScriptsTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
     private static final String ID = "ba68e6b1-aa68-48c0-965c-8ab151b34d9c";
+    private static String runtime() {
+        try (InputStream input = UserScriptsTest.class.getClassLoader().getResourceAsStream("userscript-runtime.js")) {
+            assertNotNull("userscript-runtime.js test resource missing", input);
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (Exception error) { throw new AssertionError(error); }
+    }
     private static String source(String metadata, String body) {
         return "// ==UserScript==\n// @name Test\n// @match https://example.com/*\n" + metadata + "// ==/UserScript==\n" + body;
     }
     private static String valid() { return source("","document.documentElement.dataset.micaTest='yes';"); }
     private static void reject(String text) { assertThrows(IllegalArgumentException.class,() -> UserScripts.parse(text)); }
-    private UserScripts store() { return new UserScripts(temporary.getRoot()); }
+    private UserScripts store() { return new UserScripts(temporary.getRoot(), runtime()); }
     private File file() { return new File(temporary.getRoot(),"userscripts.json"); }
     private void rawStore(String text) throws Exception { Files.write(file().toPath(),text.getBytes(StandardCharsets.UTF_8)); }
     private String storedText() throws Exception { return new String(Files.readAllBytes(file().toPath()),StandardCharsets.UTF_8); }
@@ -33,9 +40,11 @@ public class UserScriptsTest {
         UserScripts.Parsed parsed = UserScripts.parse(text);
         assertEquals("示例",parsed.name); assertEquals("2.0",parsed.version); assertEquals(text,parsed.source);
         assertEquals("document-idle",parsed.runAt); assertEquals(1,parsed.excludeMatches.size());
-        Map<String,Object> metadata = parsed.metadata(); assertEquals(5,metadata.size());
+        Map<String,Object> metadata = parsed.metadata(); assertEquals(7,metadata.size());
         assertFalse(metadata.containsKey("source")); assertFalse(metadata.containsKey("id")); assertFalse(metadata.containsKey("enabled"));
+        assertTrue(((List<?>) metadata.get("grants")).isEmpty());
         UserScripts.Parsed defaults = UserScripts.parse(valid()); assertEquals("1.0",defaults.version); assertEquals("",defaults.description);
+        assertEquals("document-end",defaults.runAt); assertTrue(defaults.grants.isEmpty());
     }
     @Test public void rejectsMissingMalformedOrLateMetadata() {
         for (String text : new String[]{"", "console.log(1);\n" + valid(), valid().replace("// ==UserScript==","/* ==UserScript== */"),
@@ -48,8 +57,12 @@ public class UserScriptsTest {
     @Test public void rejectsUnsupportedPermissionsAndUnknownMetadata() {
         for (String directive : new String[]{"require https://example.com/library.js", "resource icon https://example.com/icon.png", "connect *",
             "updateURL https://example.com/update", "downloadURL https://example.com/script", "include *", "exclude *", "author A", "license MIT",
-            "homepageURL https://example.com/", "grant GM_xmlhttpRequest", "grant", "run-at document-start", "run-at", "noframes true", "Name Upper"})
+            "homepageURL https://example.com/", "grant GM_xmlhttpRequest", "grant GM_notification", "grant", "run-at", "run-at DOMContentLoaded", "noframes true", "Name Upper"})
             reject(source("// @" + directive + "\n",""));
+        reject(source("// @grant none\n// @grant GM_addStyle\n",""));
+        reject(source("// @grant GM_addStyle\n// @grant GM_addStyle\n",""));
+        UserScripts.Parsed enhanced = UserScripts.parse(source("// @grant GM_addStyle\n// @grant GM_getValue\n// @run-at document-start\n",""));
+        assertEquals("document-start",enhanced.runAt); assertEquals(List.of("GM_addStyle","GM_getValue"),enhanced.grants);
     }
     @Test public void rejectsDuplicateSingletonsAndTextSpoofing() {
         for (String directive : new String[]{"name Test", "version 1", "description", "namespace", "grant none", "run-at document-end", "noframes"}) {
@@ -126,14 +139,14 @@ public class UserScriptsTest {
     @Test public void installedScriptsUseRandomIdsAndStayDisabledWithSourcePrivate() throws Exception {
         UserScripts scripts = store(); Map<String,Object> installed = scripts.install(UserScripts.parse(valid()));
         String id = (String) installed.get("id"); assertTrue(UserScripts.validId(id)); assertEquals(Boolean.FALSE,installed.get("enabled"));
-        assertFalse(installed.containsKey("source")); assertEquals(7,installed.size()); assertEquals("",scripts.injection("https://example.com/"));
+        assertFalse(installed.containsKey("source")); assertEquals(9,installed.size()); assertEquals("",scripts.injection("https://example.com/", new java.util.LinkedHashMap<>()));
         assertTrue(file().isFile()); assertTrue(storedText().contains("source"));
         assertEquals(scripts.snapshot(),store().snapshot());
     }
     @Test public void toggleAndRemovalPersistAndNeverExposeCodeInSnapshot() throws Exception {
         UserScripts scripts = store(); String id = (String) scripts.install(UserScripts.parse(valid())).get("id");
         scripts.setEnabled(id,true); assertEquals(Boolean.TRUE,store().snapshot().get(0).get("enabled"));
-        assertFalse(scripts.injection("https://example.com/").isEmpty()); assertEquals("",scripts.injection("https://example.org/"));
+        assertFalse(scripts.injection("https://example.com/", new java.util.LinkedHashMap<>()).isEmpty()); assertEquals("",scripts.injection("https://example.org/", new java.util.LinkedHashMap<>()));
         scripts.setEnabled(id,false); assertEquals(Boolean.FALSE,store().snapshot().get(0).get("enabled"));
         scripts.remove(id); assertTrue(store().snapshot().isEmpty());
         assertThrows(IllegalArgumentException.class,() -> scripts.remove(id)); assertThrows(IllegalArgumentException.class,() -> scripts.setEnabled("../other",true));
@@ -141,13 +154,14 @@ public class UserScriptsTest {
     @Test public void runnerGuardsTopActualUrlCompleteDocumentAndOncePerId() throws Exception {
         UserScripts scripts = store(); String text = valid() + "\n});globalThis.escapeAttempt=1;//\n\u2028";
         String id = (String) scripts.install(UserScripts.parse(text)).get("id"); scripts.setEnabled(id,true);
-        String program = scripts.injection("https://example.com/?x=1#current");
-        assertTrue(program.contains("window.top!==window.self")); assertTrue(program.contains("window.location.href!==\"https://example.com/?x=1#current\""));
-        assertTrue(program.contains("document.readyState!=='complete'")); assertTrue(program.contains("__mica_userscript_" + id));
-        assertTrue(program.contains("Object.defineProperty(document,key")); assertTrue(program.contains("new Function("));
+        String program = scripts.injection("https://example.com/?x=1#current", new java.util.LinkedHashMap<>());
+        assertTrue(program.contains("window.top!==window.self")); assertTrue(program.contains("https://example.com/?x=1#current"));
+        assertTrue(program.contains("document.readyState!=='complete'")); assertTrue(program.contains("__mica_userscript_")); assertTrue(program.contains(id));
+        assertTrue(program.contains("Object.defineProperty(document")); assertTrue(program.contains("new Function("));
         assertTrue(program.contains("\\n});globalThis.escapeAttempt")); assertTrue(program.contains("\\u2028"));
-        assertFalse(program.contains("evaluateJavascript")); assertFalse(program.contains("MicaAndroid")); assertFalse(program.contains("GM_"));
-        for (String url : new String[]{"https://appassets.androidplatform.net/","http://127.0.0.1/","about:blank"}) assertEquals("",scripts.injection(url));
+        assertFalse(program.contains("evaluateJavascript")); assertFalse(program.contains("MicaAndroid"));
+        assertTrue(program.contains("\"grants\":[]"));
+        for (String url : new String[]{"https://appassets.androidplatform.net/","http://127.0.0.1/","about:blank"}) assertEquals("",scripts.injection(url, new java.util.LinkedHashMap<>()));
     }
     @Test public void enforcesFiftyScriptsWithoutPartiallyChangingStore() throws Exception {
         UserScripts scripts = store(); for (int i = 0; i < UserScripts.SCRIPT_LIMIT; i++) scripts.install(UserScripts.parse(valid()));

@@ -62,11 +62,17 @@ function previewUserScript(source: unknown): UserScriptMetadata {
   if (!name || !matches.length) throw new Error('请至少声明 @name 和一个 HTTP(S) @match。');
   if ([...matches, ...excludeMatches].some(pattern => !/^(?:https?|\*):\/\/[^\s/]+\/[^\s]*$/.test(pattern)))
     throw new Error('基础预览仅接受 HTTP(S) 匹配规则（如 https://example.com/*）。');
-  if ((fields.get('grant') ?? []).some(value => value !== 'none') || /\bGM(?:_|\.)/.test(source))
-    throw new Error('轻量用户脚本不提供 GM_*、GM.* 或原生权限，仅支持 @grant none。');
-  if ((fields.get('run-at') ?? []).some(value => value !== 'document-end' && value !== 'document-idle'))
-    throw new Error('仅支持 document-end 或 document-idle。');
-  return { name, version: fields.get('version')?.[0] ?? '', description: fields.get('description')?.[0] ?? '', matches, excludeMatches };
+  const grants = fields.get('grant') ?? [];
+  const supported = new Set(['none', 'GM_getValue', 'GM_setValue', 'GM_deleteValue', 'GM_addStyle', 'GM_addElement', 'GM_registerMenuCommand']);
+  if (grants.some(value => !supported.has(value)) || new Set(grants).size !== grants.length)
+    throw new Error('基础预览仅支持 none 或有限的 GM_* 子集，且不能重复声明。');
+  if (grants.includes('none') && grants.length > 1)
+    throw new Error('@grant none 不能与 GM_* 权限同时声明。');
+  const runAt = fields.get('run-at')?.[0] ?? 'document-end';
+  if (!['document-start', 'document-end', 'document-idle'].includes(runAt))
+    throw new Error('仅支持 document-start、document-end 或 document-idle。');
+  return { name, version: fields.get('version')?.[0] ?? '', description: fields.get('description')?.[0] ?? '',
+    matches, excludeMatches, grants: [...new Set(grants.filter(value => value !== 'none'))], runAt };
 }
 const preview: NativeBridge = {
   async invoke(action, payload = {}) {
