@@ -1,4 +1,4 @@
-// Opt-in offline acceptance test for Mica 0.7.0 features. main.cjs allocates a
+// Opt-in offline acceptance test for Mica 0.7.1 features. main.cjs allocates a
 // disposable userData and downloads path first; only loopback HTTP fixtures
 // and a substituted save dialog are used. No external network is contacted.
 const assert = require('node:assert/strict');

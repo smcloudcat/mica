@@ -74,7 +74,7 @@ type Panel =
   "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.7.0",
+  version: "0.7.1",
   bookmarkRevision: 0,
   historyRevision: 0,
   privateAvailable: false,

@@ -109,7 +109,7 @@ test('save page keeps the long picker timeout and batch, video and sleep payload
   assert.deepEqual(maps.map(map => map.size), [0]);
 });
 
-test('desktop preload exposes 0.7.0 actions and rejects anything outside the allow list', async () => {
+test('desktop preload exposes 0.7.1 actions and rejects anything outside the allow list', async () => {
   const preload = fs.readFileSync(path.join(__dirname, '../desktop/preload.cjs'), 'utf8');
   let exposed;
   const invoked = [];

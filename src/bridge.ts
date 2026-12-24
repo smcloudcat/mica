@@ -33,7 +33,7 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.7.0', bookmarkRevision: 0, historyRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  platform: 'preview', version: '0.7.1', bookmarkRevision: 0, historyRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   bookmarks: [], history: [], downloads: [], profiles: [], scripts: [],

@@ -50,7 +50,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
     private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested;
-    private String upgradeStage, expectedUpgradeVersion = "0.7.0", expectedUpgradeVersionCode = "9";
+    private String upgradeStage, expectedUpgradeVersion = "0.7.1", expectedUpgradeVersionCode = "10";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
     private String sessionStage, sessionStep = "bootstrap";
     private static final String SESSION_RECORD = "mica-session-restart-test.json";
@@ -178,9 +178,9 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonObject updateReply = SafeHttp.JSON.fromJson(evaluate(chrome,"window.__nativeUpdateCheck"),JsonObject.class);
             require(updateReply.get("ok").getAsBoolean(),"real stable update request succeeds: "+updateReply);
             JsonObject update = updateReply.getAsJsonObject("value");
-            require(!update.get("available").getAsBoolean(),"current 0.7.0 does not advertise a newer Android update");
+            require(!update.get("available").getAsBoolean(),"current 0.7.1 does not advertise a newer Android update");
             require("stable".equals(update.get("channel").getAsString()),"only stable latest channel is checked");
-            require("https://github.com/smcloudcat/mica/releases/tag/v0.7.0".equals(update.get("url").getAsString()),"latest stable release page is official");
+            require("https://github.com/smcloudcat/mica/releases/tag/v0.7.1".equals(update.get("url").getAsString()),"latest stable release page is official");
             require(update.get("message").getAsString().contains("当前已是最新"),"already-current status is reported");
             require(!update.get("notes").getAsString().isEmpty() && !update.get("notes").getAsString().equals(update.get("message").getAsString()),"status is separate from release notes");
             await("current version status rendered in settings","document.querySelector('.update-row p').textContent.includes('当前已是最新')&&!document.querySelector('.update-banner')",5000);
