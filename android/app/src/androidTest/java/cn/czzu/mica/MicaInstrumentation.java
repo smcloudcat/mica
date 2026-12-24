@@ -178,13 +178,13 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonObject updateReply = SafeHttp.JSON.fromJson(evaluate(chrome,"window.__nativeUpdateCheck"),JsonObject.class);
             require(updateReply.get("ok").getAsBoolean(),"real stable update request succeeds: "+updateReply);
             JsonObject update = updateReply.getAsJsonObject("value");
-            require(!update.get("available").getAsBoolean(),"draft-only repository does not advertise an Android update");
+            require(!update.get("available").getAsBoolean(),"current 0.7.0 does not advertise a newer Android update");
             require("stable".equals(update.get("channel").getAsString()),"only stable latest channel is checked");
-            require("https://github.com/smcloudcat/mica/releases".equals(update.get("url").getAsString()),"404 falls back to official release page");
-            require(update.get("message").getAsString().contains("暂无公开正式版本"),"404 has explicit no-public-release status, not already-current status");
-            require(update.get("notes").getAsString().isEmpty(),"status is separate from release notes");
-            await("no release status rendered in settings","document.querySelector('.update-row p').textContent.includes('暂无公开正式版本')&&!document.querySelector('.update-banner')",5000);
-            note("UPDATE_NO_PUBLIC_RELEASE_OK "+update); screenshot("settings-update-no-release");
+            require("https://github.com/smcloudcat/mica/releases/tag/v0.7.0".equals(update.get("url").getAsString()),"latest stable release page is official");
+            require(update.get("message").getAsString().contains("当前已是最新"),"already-current status is reported");
+            require(!update.get("notes").getAsString().isEmpty() && !update.get("notes").getAsString().equals(update.get("message").getAsString()),"status is separate from release notes");
+            await("current version status rendered in settings","document.querySelector('.update-row p').textContent.includes('当前已是最新')&&!document.querySelector('.update-banner')",5000);
+            note("UPDATE_CURRENT_STABLE_OK "+update); screenshot("settings-update-current");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) {
             note("ERROR_MESSAGE " + String.valueOf(error));
