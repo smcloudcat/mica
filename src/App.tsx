@@ -580,6 +580,7 @@ function Landscape() {
 export default function App() {
   const [state, setState] = useState<Snapshot>(initial);
   const [panel, setPanel] = useState<Panel>(null);
+  const [historyTab, setHistoryTab] = useState<'visits' | 'queries'>('visits');
   const [drawer, setDrawer] = useState(false);
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
   const currentTabId = useRef("");
@@ -862,9 +863,10 @@ export default function App() {
     setSearch("");
     void invoke("navigate", { input: value, tabId: active.id });
   };
-  const openPanel = (next: Panel) => {
+  const openPanel = (next: Panel, tab?: 'visits' | 'queries') => {
     addressRef.current?.blur();
-    setPanel((p) => (p === next ? null : next));
+    if (next === 'history') setHistoryTab(tab ?? 'visits');
+    setPanel((p) => (p === next && !tab ? null : next));
     setDrawer(false);
   };
   const run = async (key: string, fn: () => Promise<void>) => {
@@ -1089,6 +1091,7 @@ export default function App() {
             </IconButton>
           </div>
           <AddressBar key={state.activeId} state={state} inputRef={addressRef} onOpen={setMatchesOpen}
+            onManageQueries={() => privateMode ? undefined : openPanel('history', 'queries')}
             navigate={navigate} switchTo={async item => {
               if (await invoke('switchTab', {id:item.tabId, expectedUrl:item.url, tabId:state.activeId}) !== undefined) {
                 setPanel(null); setDrawer(false);
@@ -1743,7 +1746,8 @@ export default function App() {
               }}/>}
               {(panel === "bookmarks" || panel === "history") && (
                 <LibraryPanel key={`${panel}:${state.activeId}`} kind={panel} state={state}
-                  readOnly={privateMode} navigate={navigate} invoke={invoke} />
+                  readOnly={privateMode} navigate={navigate} invoke={invoke}
+                  historyTab={historyTab} onHistoryTab={setHistoryTab} />
               )}
               {panel === "scripts" && (
                 <UserScriptsPanel

@@ -6,12 +6,13 @@ import type { Snapshot } from './types';
 const itemKey = (item: Suggestion) =>
   `${item.source}:${item.tabId ?? ''}:${item.url}:${item.query ?? ''}`;
 
-export default function HeroSearch({ state, search, setSearch, navigate, engine }: {
+export default function HeroSearch({ state, search, setSearch, navigate, engine, onManageQueries }: {
   state: Snapshot;
   search: string;
   setSearch: (value: string) => void;
   navigate: (value: string) => void;
   engine: string;
+  onManageQueries?: () => void;
 }) {
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -81,6 +82,10 @@ export default function HeroSearch({ state, search, setSearch, navigate, engine 
           </button>;
         })}
       </div>
+      {onManageQueries && <button type="button" className="address-manage" data-testid="hero-manage-queries"
+        onClick={() => { setFocused(false); setDismissed(false); setSelected(null); inputRef.current?.blur(); onManageQueries(); }}>
+        <Search size={14}/>管理搜索记录<ArrowUpRight size={13} />
+      </button>}
     </div>}
   </form>;
 }

@@ -9,6 +9,8 @@ type Props = {
   readOnly: boolean;
   navigate: (url: string) => void;
   invoke: (action: string, payload: Record<string, unknown>) => Promise<unknown>;
+  historyTab?: HistoryTab;
+  onHistoryTab?: (tab: HistoryTab) => void;
 };
 type Prompt = { revision: number } & (
   | { action: 'clearHistory' }
@@ -23,7 +25,7 @@ type HistoryTab = 'visits' | 'queries';
 const shortTime = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit',minute:'2-digit',hour12:false});
 const shortDate = new Intl.DateTimeFormat('zh-CN', {year:'numeric',month:'short',day:'numeric'});
 
-export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }: Props) {
+export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, historyTab, onHistoryTab }: Props) {
   const history = kind === 'history';
   const revision = history ? state.historyRevision : state.bookmarkRevision;
   const rows = state[kind];
@@ -31,7 +33,9 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
   const [folder, setFolder] = useState<string | null>(null);
   const [order, setOrder] = useState<Order>('recent');
   const [range, setRange] = useState<Range>('all');
-  const [tab, setTab] = useState<HistoryTab>('visits');
+  const [internalTab, setInternalTab] = useState<HistoryTab>('visits');
+  const tab = historyTab ?? internalTab;
+  const setTab = onHistoryTab ?? setInternalTab;
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -139,8 +143,14 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
     !/^[a-z][a-z\d+.-]*:/i.test(query.trim()) &&
     !/^(localhost|\[[\da-f:]+\]|[^\s/]+\.[^\s/]+)(:\d+)?([/?#]|$)/i.test(query.trim());
   return <section className="library" data-testid={`library-${kind}`}>
+    {history && <div className="library-tabs" role="tablist" aria-label="历史记录分类">
+      <button type="button" role="tab" aria-selected={!queriesTab} data-testid="history-tab-visits" disabled={locked}
+        onClick={() => { setTab('visits'); resetFilter(); }}><Clock3 size={15}/>访问记录 <small>{rows.length}</small></button>
+      <button type="button" role="tab" aria-selected={queriesTab} data-testid="history-tab-queries" disabled={locked}
+        onClick={() => { setTab('queries'); resetFilter(); }}><Search size={15}/>搜索记录 <small>{state.searchQueries.length}</small></button>
+    </div>}
     <div className="library-intro">
-      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '访问记录按网址保留最近一次访问与累计次数；搜索记录单独保存，仅存于本机。' : '编辑时可新建文件夹。可一键从本机 Chrome／Edge 导入，或导入 Mica 收藏 JSON、书签 HTML；只读原浏览器文件，备份未加密，最多 2 MiB。'}</p>
+      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '用上方标签切换「访问记录」与「搜索记录」；访问记录按网址保留最近一次访问与累计次数，搜索记录单独保存，仅存于本机。' : '编辑时可新建文件夹。可一键从本机 Chrome／Edge 导入，或导入 Mica 收藏 JSON、书签 HTML；只读原浏览器文件，备份未加密，最多 2 MiB。'}</p>
       {!readOnly && !history && <div className="library-actions">
         {state.platform === 'windows' && <button data-testid="library-chrome" className="subtle" disabled={locked} onClick={() => void importChrome()}><Star size={15}/>从 Chrome／Edge 导入</button>}
         <button data-testid="library-pick" className="subtle" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入 JSON / 书签</button>
@@ -153,12 +163,6 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
         </button>}
       </div>}
     </div>
-    {history && <div className="library-tabs" role="tablist" aria-label="历史记录分类">
-      <button type="button" role="tab" aria-selected={!queriesTab} data-testid="history-tab-visits" disabled={locked}
-        onClick={() => { setTab('visits'); resetFilter(); }}><Clock3 size={15}/>访问记录 <small>{rows.length}</small></button>
-      <button type="button" role="tab" aria-selected={queriesTab} data-testid="history-tab-queries" disabled={locked}
-        onClick={() => { setTab('queries'); resetFilter(); }}><Search size={15}/>搜索记录 <small>{state.searchQueries.length}</small></button>
-    </div>}
     <div className="library-filter">
       <label className="library-search"><Search size={17}/>
         <input type="search" data-testid="library-query" autoComplete="off" autoCorrect="off" spellCheck={false} disabled={locked}

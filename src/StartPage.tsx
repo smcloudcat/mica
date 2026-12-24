@@ -19,7 +19,7 @@ type Props = {
   search: string;
   setSearch: (value: string) => void;
   navigate: (value: string) => void;
-  openPanel: (name: 'bookmarks' | 'proxy' | 'downloads') => void;
+  openPanel: (name: 'bookmarks' | 'proxy' | 'downloads' | 'history', tab?: 'visits' | 'queries') => void;
   invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
   greeting: string;
   landscape: ReactNode;
@@ -93,7 +93,8 @@ export function StartPage({ state, search, setSearch, navigate, openPanel, invok
         <Scene wallpaper={wallpaper} landscape={landscape} />
         <div className="start-content">
           {layout === 'standard' && <h1>{greeting.slice(0, split)}<span>{greeting.slice(split)}</span></h1>}
-          <HeroSearch state={state} search={search} setSearch={setSearch} navigate={navigate} engine={engine} />
+          <HeroSearch state={state} search={search} setSearch={setSearch} navigate={navigate} engine={engine}
+            onManageQueries={() => openPanel('history', 'queries')} />
         </div>
       </section>
       <section className="start-links">

@@ -3212,10 +3212,15 @@ select {
 .library-summary { min-height: 40px; margin: 10px 0; font-variant-numeric: tabular-nums; }
 .library .primary,.library .subtle { font-size: 12px; min-height: 39px; }
 .library .icon-btn,.library-check { width: 38px; height: 42px; display: grid; place-items: center; flex-shrink: 0; }
-.library-tabs { display: flex; gap: 8px; margin-top: 12px; border-bottom: 1px solid var(--line); }
-.library-tabs button { display: flex; align-items: center; gap: 7px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 9px 12px; min-height: 40px; font-size: 13px; color: var(--sub); background: transparent; }
+.library-tabs { display: inline-flex; gap: 4px; margin-top: 14px; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+.library-tabs button { display: flex; align-items: center; gap: 7px; border: 0; border-radius: 8px; padding: 8px 14px; min-height: 38px; font-size: 13px; color: var(--sub); background: transparent; }
 .library-tabs button small { font-size: 11px; opacity: .8; }
-.library-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.library-tabs button:hover { color: var(--text); background: var(--accent-soft); }
+.library-tabs button[aria-selected="true"] { color: var(--text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.address-menu .address-manage { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; height: auto; margin-top: 4px; padding: 8px 11px; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; color: var(--sub); font-size: 12px; background: transparent; }
+.address-menu .address-manage:hover { color: var(--text); background: var(--accent-soft); }
+.start-hero .hero-menu .address-manage { min-height: 40px; background: transparent; }
+.start-hero .hero-menu .address-manage:hover { background: var(--accent-soft); }
 .library-quick-search { margin-top: 10px; }
 .library-filter { margin-top: 20px; }
 .library-search,.library select,.library-edit input { min-width: 0; border: 1px solid var(--line); background: var(--solid); border-radius: 10px; padding-inline: 13px; height: 44px; font-size: 13px; }

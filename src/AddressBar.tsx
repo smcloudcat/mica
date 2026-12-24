@@ -3,7 +3,7 @@ import { ArrowUpRight, Clock3, Layers, Search, Star } from 'lucide-react';
 import type { Snapshot } from './types';
 import { completionFor, suggestions, type Suggestion } from './library';
 
-export default function AddressBar({ state, inputRef, leading, children, navigate, switchTo, onOpen }: {
+export default function AddressBar({ state, inputRef, leading, children, navigate, switchTo, onOpen, onManageQueries }: {
   state: Snapshot;
   inputRef: RefObject<HTMLInputElement | null>;
   leading: ReactNode;
@@ -11,6 +11,7 @@ export default function AddressBar({ state, inputRef, leading, children, navigat
   navigate: (text: string) => void;
   switchTo: (item: Suggestion) => void;
   onOpen: (open: boolean) => void;
+  onManageQueries?: () => void;
 }) {
   const active = state.tabs.find(t => t.id === state.activeId);
   const address = active && active.url !== 'mica://newtab' ? active.url : '';
@@ -76,6 +77,10 @@ export default function AddressBar({ state, inputRef, leading, children, navigat
           </button>;
         })}
       </div>
+      {onManageQueries && <button type="button" className="address-manage" data-testid="address-manage-queries"
+        onClick={() => { reset(); inputRef.current?.blur(); onManageQueries(); }}>
+        <Search size={14}/>管理搜索记录<ArrowUpRight size={13} />
+      </button>}
     </div>}
   </form>;
 }
