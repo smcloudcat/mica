@@ -299,3 +299,69 @@ test("download manager times out a body that stalls mid-transfer", async (t) => 
   assert.equal(item.status, "failed");
   assert.match(item.error, /下载超时/);
 });
+
+test("206 probes without a usable Content-Range fall back to the full 200 body", async (t) => {
+  const data = Buffer.alloc(96 * 1024, 3);
+  let probes = 0, full = 0;
+  const { manager, url } = await withDownloadServer(t, (req, res) => {
+    if (req.headers.range) {
+      probes++;
+      // A 206 whose Content-Range cannot name the total size must not supply the
+      // file length: its Content-Length only describes the single requested byte.
+      res.writeHead(206, { "Content-Length": 1, "Content-Range": "bytes 0-0/*" });
+      res.end(data.subarray(0, 1));
+      return;
+    }
+    full++;
+    res.writeHead(200, { "Content-Length": data.length });
+    res.end(data);
+  });
+  const id = await manager.add(url());
+  const item = await waitForDownload(manager, id, ["completed", "failed"]);
+  assert.equal(item.status, "completed", item.error);
+  assert.deepEqual(fs.readFileSync(item.path), data);
+  assert.equal(item.total, data.length);
+  assert.ok(probes >= 1 && full === 1);
+});
+
+test("resumed ranged downloads report the chunks they actually run", async (t) => {
+  const data = Buffer.alloc(2 * 1024 * 1024, 6);
+  const etag = '"mica-resume-chunks"';
+  let desired = 16;
+  const { manager, url } = await withDownloadServer(t, (req, res) => {
+    const match = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || "");
+    if (!match) {
+      res.writeHead(200, { "Content-Length": data.length, ETag: etag });
+      res.end(data);
+      return;
+    }
+    const start = Number(match[1]);
+    const end = Math.min(Number(match[2]), data.length - 1);
+    res.writeHead(206, {
+      "Content-Length": end - start + 1,
+      "Content-Range": `bytes ${start}-${end}/${data.length}`,
+      ETag: etag,
+    });
+    let offset = start;
+    const timer = setInterval(() => {
+      const next = Math.min(end + 1, offset + 8192);
+      res.write(data.subarray(offset, next));
+      offset = next;
+      if (offset === end + 1) { clearInterval(timer); res.end(); }
+    }, 30);
+    res.on("close", () => clearInterval(timer));
+  }, { connections: () => desired, timeout: 5000 });
+  const id = await manager.add(url());
+  const started = await waitForDownload(manager, id, ["downloading"]);
+  for (let i = 0; i < 200 && !(started.connections === 4 && started.received > 0); i++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(started.connections, 4); // 2 MiB split into 512 KiB chunks.
+  assert.ok(started.received > 0);
+  await manager.action(id, "pause");
+  desired = 2;
+  await manager.action(id, "resume");
+  const item = await waitForDownload(manager, id, ["completed", "failed"], 15000);
+  assert.equal(item.status, "completed", item.error);
+  assert.deepEqual(fs.readFileSync(item.path), data);
+  assert.equal(item.connections, 4);
+});

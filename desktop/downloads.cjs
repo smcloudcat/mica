@@ -208,9 +208,9 @@ class DownloadManager {
       !!match &&
       (!probe.headers.get("content-encoding") ||
         probe.headers.get("content-encoding") === "identity");
-    const total = ranged
+    let total = ranged
       ? Number(match[1])
-      : Number(probe.headers.get("content-length") || 0);
+      : Number(probe.headers.get("content-length") || 0) || 0;
     if (ranged && (!Number.isSafeInteger(total) || total < 1)) {
       await this.discard(probe);
       throw new Error("服务器返回无效的文件长度");
@@ -236,8 +236,9 @@ class DownloadManager {
           Math.max(1, Math.floor(total / (512 * 1024))),
         )
       : 1;
-    item.connections = n;
-    if (!resume) {
+    if (resume) item.connections = item.chunks.length;
+    else {
+      item.connections = n;
       item.received = 0;
       item.chunks = [];
       if (ranged)
@@ -374,6 +375,11 @@ class DownloadManager {
             await this.discard(probe);
             throw new Error("无法回退单连接");
           }
+          // A rejected range probe only describes the single requested byte, so
+          // take the real file length from the full 200 response instead.
+          total = Number(probe.headers.get("content-length") || 0) || 0;
+          item.total = total;
+          item.etag = null;
         }
         await stream(probe, null);
         if (total && item.received !== total)
