@@ -103,6 +103,8 @@ const { dueForAutoSleep, allowList: autoSleepAllowList, AUTO_SLEEP_MINUTES } = r
 const { selectionQuery, selectionSearchUrl } = require("../shared/selection.cjs");
 const browserHistory = require("../shared/history.cjs");
 const credentialStoreLib = require("../shared/credentials.cjs");
+const backupFormat = require("../shared/backup.cjs");
+const backupIO = require("./backup.cjs");
 const { VaultStore } = require("./vault.cjs");
 const credentialForm = fs.readFileSync(path.join(__dirname, "../shared/credential-form.js"), "utf8");
 const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
@@ -2315,7 +2317,7 @@ async function dispatch(action, payload = {}) {
   }
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
-  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "clearSearchQueries", "saveCredential", "removeCredential", "download", "setAdBlock"].includes(action))
+  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "clearSearchQueries", "saveCredential", "removeCredential", "exportBackup", "pickBackupFile", "previewBackup", "applyBackup", "cancelBackup", "download", "setAdBlock"].includes(action))
     throw new Error("无痕页不能修改收藏、历史、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
@@ -2611,6 +2613,78 @@ async function dispatch(action, payload = {}) {
       clipboard.writeText(row.password);
       return { label: row.label };
     }
+    case "exportBackup": {
+      const encrypted = payload.encrypted === true;
+      if (encrypted && state.credentialsLocked) throw new Error("密码本已锁定，无法导出完整备份；可先导出不含密码的普通备份");
+      const passphrase = encrypted ? backupFormat.checkPassphrase(payload.passphrase) : undefined;
+      const doc = {
+        version: app.getVersion(), exported: Date.now(),
+        bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
+        credentials: state.credentialsLocked ? [] : state.credentials,
+        scripts: userScripts.map(({ id, enabled, source, requireData }) => ({ id, enabled, source, requires: requireData })),
+        settings: state.settings, startSettings: payload.startSettings,
+      };
+      const data = backupFormat.buildBackup(doc, { encrypted });
+      const text = encrypted ? backupFormat.encryptBackup(data, passphrase) : JSON.stringify(data);
+      const dest = await backupIO.save(dialog, mainWindow, encrypted);
+      if (!dest) return null;
+      const file = backupIO.write(dest, text);
+      return { ...file, encrypted, counts: Object.fromEntries(backupFormat.CATEGORIES.map(k =>
+        [k, k === 'settings' ? Object.keys(data.settings).length : k === 'startSettings' ? (data.startSettings ? 1 : 0) : (data[k]?.length ?? 0)])) };
+    }
+    case "pickBackupFile": {
+      const raw = await backupIO.pick(dialog, mainWindow);
+      if (!raw) return null;
+      const token = backupIO.stash(raw);
+      let head;
+      try { head = JSON.parse(raw); } catch { backupIO.clear(); throw new Error("备份文件不是有效的 JSON"); }
+      if (head?.format === backupFormat.ENCRYPTED_FORMAT) return { token, encrypted: true, needsPassphrase: true };
+      try {
+        const preview = backupFormat.parseBackup(raw);
+        return { token, encrypted: false, needsPassphrase: false, exported: preview.exported, counts: preview.counts };
+      } catch (error) { backupIO.clear(); throw error; }
+    }
+    case "previewBackup": {
+      const raw = backupIO.take(payload.token, false);
+      const preview = backupFormat.parseBackup(raw, payload.passphrase);
+      return { token: payload.token, encrypted: preview.encrypted, exported: preview.exported, counts: preview.counts };
+    }
+    case "applyBackup": {
+      const raw = backupIO.take(payload.token, true);
+      const preview = backupFormat.parseBackup(raw, payload.passphrase);
+      const merged = backupFormat.mergeBackup({
+        bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
+        credentials: state.credentials, scripts: userScripts,
+      }, preview.data, payload.categories);
+      if (merged.next.bookmarks) {
+        saveBrowserState(merged.next.bookmarks);
+        state.bookmarks = merged.next.bookmarks;
+        state.bookmarkRevision++;
+      }
+      if (merged.next.history) replaceHistory(merged.next.history);
+      if (merged.next.searchQueries) {
+        atomicJson(dataPath("search-queries.json"), merged.next.searchQueries);
+        state.searchQueries = merged.next.searchQueries;
+        state.searchQueryRevision++;
+      }
+      if (merged.next.credentials && !state.credentialsLocked) {
+        const rows = persistCredentials(merged.next.credentials);
+        state.credentials = rows;
+        state.credentialRevision++;
+      } else merged.added.credentials = 0;
+      if (merged.next.scripts) saveUserScripts(merged.next.scripts);
+      let settingsError = "";
+      if (merged.settingsRestored) {
+        try { await dispatch("settings", merged.settings); }
+        catch (error) { settingsError = error instanceof Error ? error.message : "部分设置未能恢复"; }
+      }
+      emitSnapshot();
+      return { added: merged.added, skipped: merged.skipped, settingsRestored: merged.settingsRestored && !settingsError,
+        settingsError, startSettings: merged.startSettings };
+    }
+    case "cancelBackup":
+      backupIO.clear();
+      return null;
     case "previewUserScript":
       return userScriptMetadata(parseUserScript(payload.source));
     case "installUserScript":

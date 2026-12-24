@@ -62,7 +62,10 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     setBounds() {}
   }
   const clipboard = { text: '', writeText(value) { this.text = value; } };
-  const dialog = { nextResponse: 1, calls: [], async showMessageBox(...args) { this.calls.push(args.at(-1)); return { response: this.nextResponse }; } };
+  const dialog = { nextResponse: 1, calls: [], savePath: null, openPath: null,
+    async showMessageBox(...args) { this.calls.push(args.at(-1)); return { response: this.nextResponse }; },
+    async showSaveDialog() { return this.savePath ? { canceled: false, filePath: this.savePath } : { canceled: true, filePath: '' }; },
+    async showOpenDialog() { return this.openPath ? { canceled: false, filePaths: [this.openPath] } : { canceled: true, filePaths: [] }; } };
   const shell = { opened: [], async openExternal(url) { this.opened.push(url); } };
   const safeStorage = {
     isEncryptionAvailable: () => true,
@@ -245,6 +248,51 @@ test('credential vault persists encrypted data, keeps secrets out of snapshots a
 
   await api.dispatch('removeCredential',{tabId:tab.id,revision:api.snapshot().credentialRevision,id:saved.id});
   assert.equal(api.snapshot().credentials.length,0);
+});
+
+test('backup export/import encrypts secrets, previews and merges without overwriting', async t => {
+  const {api, dir, dialog} = desktopHarness(t);
+  await api.newTab();
+  const tab = api.tabs().find(row => row.id === api.activeId());
+  await api.navigateTab(tab,'https://accounts.mica.example/login');
+  tab.view.webContents.emit('did-navigate',{},'https://accounts.mica.example/login');
+  await api.dispatch('saveCredential',{tabId:tab.id,revision:0,credential:{label:'Account',url:'https://accounts.mica.example/login',username:'me',password:'{{SECRET_ckyf32mi}}'}});
+  await api.dispatch('bookmark',{tabId:tab.id,url:'https://accounts.mica.example/login',title:'Login'});
+
+  const plainPath = path.join(dir,'plain-backup.json'), encPath = path.join(dir,'encrypted-backup.json');
+  dialog.savePath = plainPath;
+  const plain = await api.dispatch('exportBackup',{tabId:tab.id,encrypted:false,startSettings:{layout:'compact',wallpaper:{kind:'tide'},links:[{name:'A',url:'https://a.example/'}]}});
+  assert.equal(plain.encrypted,false);
+  assert.equal(plain.counts.startSettings,1);
+  assert.ok(!fs.readFileSync(plainPath,'utf8').includes('{{SECRET_ckyf32mi}}'));
+
+  dialog.savePath = encPath;
+  const enc = await api.dispatch('exportBackup',{tabId:tab.id,encrypted:true,passphrase:'backup-passphrase',
+    startSettings:{layout:'compact',wallpaper:{kind:'tide'},links:[{name:'A',url:'https://a.example/'}]}});
+  assert.equal(enc.encrypted,true);
+  const encText = fs.readFileSync(encPath,'utf8');
+  assert.ok(!encText.includes('{{SECRET_ckyf32mi}}') && !encText.includes('accounts.mica.example'));
+
+  await api.dispatch('removeBookmarks',{tabId:tab.id,revision:api.snapshot().bookmarkRevision,urls:api.snapshot().bookmarks.map(b=>b.url)});
+  assert.equal(api.snapshot().bookmarks.length,0);
+  dialog.openPath = encPath;
+  const picked = await api.dispatch('pickBackupFile',{tabId:tab.id});
+  assert.equal(picked.needsPassphrase,true);
+  await assert.rejects(api.dispatch('previewBackup',{tabId:tab.id,token:picked.token,passphrase:'wrong-passphrase'}),/口令|损坏/);
+  const preview = await api.dispatch('previewBackup',{tabId:tab.id,token:picked.token,passphrase:'backup-passphrase'});
+  assert.equal(preview.counts.credentials,1);
+  const applied = await api.dispatch('applyBackup',{tabId:tab.id,token:picked.token,passphrase:'backup-passphrase',categories:['bookmarks','credentials','startSettings']});
+  assert.equal(preview.counts.startSettings,1);
+  assert.equal(applied.added.bookmarks,1);
+  assert.equal(applied.added.credentials,0);
+  assert.equal(api.snapshot().bookmarks.length,1);
+  assert.ok(applied.startSettings && applied.startSettings.layout === 'compact');
+  await assert.rejects(api.dispatch('applyBackup',{tabId:tab.id,token:picked.token,passphrase:'backup-passphrase'}),/过期/);
+
+  const secret = await api.newTab(undefined,true);
+  await assert.rejects(api.dispatch('exportBackup',{tabId:secret,encrypted:false}),/无痕/);
+  await assert.rejects(api.dispatch('pickBackupFile',{tabId:secret}),/无痕/);
+  await api.closeTab(secret);
 });
 
 test('new and last-closed home tabs do not allocate an uninitialized native page', async (t) => {

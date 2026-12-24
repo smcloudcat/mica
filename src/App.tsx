@@ -64,6 +64,7 @@ import PrivacyPanel from "./PrivacyPanel";
 import AddressBar from "./AddressBar";
 import LibraryPanel from "./LibraryPanel";
 import CredentialsPanel from "./CredentialsPanel";
+import BackupSettings from "./BackupSettings";
 import { TabSidebar, TabOverview } from "./TabWorkspace";
 import { FindBar, PageTools, pageBinding, pageKey } from "./PageTools";
 import { StartPage } from './StartPage';
@@ -2006,6 +2007,7 @@ export default function App() {
                       </div>
                     )}
                   </div>
+                  <BackupSettings state={state} invoke={invoke} readOnly={privateMode} />
                   <div className="settings-card about-card">
                     <div className="about-brand">
                       <MicaMark />

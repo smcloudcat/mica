@@ -3238,6 +3238,19 @@ select {
 .credentials-panel .credential-main small { font-size: 11px; color: var(--sub); margin-top: 4px; }
 .credential-badge { font-style: normal; font-size: 10px; margin-left: 8px; padding: 2px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--text); vertical-align: middle; }
 .credentials-panel .credential-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.backup-note { font-size: 12px; line-height: 1.6; color: var(--sub); margin-top: 8px; }
+.backup-row { align-items: center; }
+.backup-passphrase-row { display: flex; align-items: center; gap: 6px; }
+.backup-passphrase-row input { min-width: 190px; height: 40px; padding-inline: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text); }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.backup-import { margin-top: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); font-size: 13px; }
+.backup-import strong { display: block; margin-bottom: 6px; }
+.backup-import p { margin: 6px 0; font-size: 12px; color: var(--sub); }
+.backup-categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.backup-categories label { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.backup-categories small { color: var(--sub); }
+.backup-status { margin-top: 10px; font-size: 12px; color: #2f7d5b; }
+.backup-error { margin-top: 10px; font-size: 12px; color: #c24646; }
 .library-filter { margin-top: 20px; }
 .library-search,.library select,.library-edit input { min-width: 0; border: 1px solid var(--line); background: var(--solid); border-radius: 10px; padding-inline: 13px; height: 44px; font-size: 13px; }
 .library-filter select { max-width: 27%; }

@@ -207,6 +207,39 @@ final class UserScripts {
             catch (IOException error) { valuesFailed = true; }
         }
     }
+    synchronized int importBackup(com.google.gson.JsonArray rows) throws java.io.IOException {
+        requireWritable();
+        if (rows == null) return 0;
+        List<Script> next = new ArrayList<>(scripts);
+        java.util.Set<String> existing = new java.util.HashSet<>();
+        for (Script script : scripts) existing.add(script.id);
+        int added = 0;
+        for (JsonElement element : rows) {
+            if (!element.isJsonObject() || next.size() >= SCRIPT_LIMIT) continue;
+            JsonObject row = element.getAsJsonObject();
+            String id = str(row,"id"), source = str(row,"source");
+            if (!validId(id) || existing.contains(id) || source.isEmpty() || utf8Size(source) > SOURCE_LIMIT) continue;
+            try {
+                Parsed parsed = parse(source);
+                List<Require> requires = new ArrayList<>();
+                if (row.has("requires") && row.get("requires").isJsonArray()) for (JsonElement r : row.getAsJsonArray("requires")) {
+                    if (!r.isJsonObject()) continue;
+                    JsonObject o = r.getAsJsonObject();
+                    String u = str(o,"url"), h = str(o,"sha256"), s = str(o,"source");
+                    if (u.startsWith("https://") && h.matches("(?i)[0-9a-f]{64}")) requires.add(new Require(u,h,s));
+                }
+                List<Require> checked = validateRequires(parsed,requires);
+                boolean enabled = row.has("enabled") && row.get("enabled").isJsonPrimitive() && row.get("enabled").getAsBoolean();
+                next.add(new Script(id,enabled,parsed,checked));
+                existing.add(id); added++;
+            } catch (RuntimeException ignored) {}
+        }
+        if (added > 0) { persist(next); scripts = next; }
+        return added;
+    }
+    private static String str(JsonObject obj, String key) {
+        return obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isString() ? obj.get(key).getAsString() : "";
+    }
     private void requireWritable() { if (loadFailed) throw new IllegalStateException(STORE_ERROR); }
     private int index(String id) {
         if (validId(id)) for (int i = 0; i < scripts.size(); i++) if (id.equals(scripts.get(i).id)) return i;

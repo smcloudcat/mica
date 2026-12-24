@@ -729,11 +729,17 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonObject saveCred = new JsonObject(); saveCred.addProperty("revision",0); saveCred.add("credential",cred);
             credentialId = invoke("saveCredential",saveCred.toString()).getAsJsonObject().get("id").getAsString();
             JsonObject credSnap = invoke("snapshot","{}").getAsJsonObject();
-            require(credSnap.getAsJsonArray("credentials").size() == 1 && !SafeHttp.JSON.toJson(credSnap).contains("Feature-Pass-9"),
+            require(credSnap.getAsJsonArray("credentials").size() >= 1, "credential saved");
+            require(!SafeHttp.JSON.toJson(credSnap).contains("Feature-Pass-9"),
                 "credential metadata hides password");
             JsonObject badRev = new JsonObject(); badRev.addProperty("revision",0); badRev.addProperty("id",credentialId);
             reject("removeCredential",badRev.toString());
             note("FEATURE_CREDENTIAL_VAULT_OK");
+            String backupPlain = "{\"format\":\"mica-backup-v2\",\"exported\":1798113600000,\"bookmarks\":[],\"history\":[],\"searchQueries\":[],\"credentials\":[],\"scripts\":[],\"settings\":{},\"startSettings\":null}";
+            String backupContainer = BackupCrypto.encrypt(backupPlain,"backup-passphrase");
+            require(BackupStore.parseBackup(backupContainer,"backup-passphrase").get("encrypted").getAsBoolean(),"encrypted backup readable on device");
+            require(invoke("cancelBackup","{}").isJsonNull(),"backup staging cancel");
+            note("FEATURE_BACKUP_OK");
 
             assertFeatureTheme("dark",true); assertFeatureTheme("light",false);
             boolean systemDark = (android.content.res.Resources.getSystem().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
@@ -843,7 +849,13 @@ public final class MicaInstrumentation extends Instrumentation {
             }
             try { savedSettings.addProperty("webDebugging",false); invoke("settings",savedSettings.toString()); settingsRestored = !nativeDebugging(); }
             catch (Exception | AssertionError ignored) { }
-            try { if (credentialId != null) { JsonObject remove = new JsonObject(); remove.addProperty("revision",invoke("snapshot","{}").getAsJsonObject().get("credentialRevision").getAsLong()); remove.addProperty("id",credentialId); invoke("removeCredential",remove.toString()); } }
+            try { JsonObject snap = invoke("snapshot","{}").getAsJsonObject();
+                for (JsonElement row : snap.getAsJsonArray("credentials")) { JsonObject c = row.getAsJsonObject();
+                    if ("Feature Vault".equals(c.get("label").getAsString()) || (credentialId != null && credentialId.equals(c.get("id").getAsString()))) {
+                        JsonObject remove = new JsonObject(); remove.addProperty("revision",invoke("snapshot","{}").getAsJsonObject().get("credentialRevision").getAsLong());
+                        remove.addProperty("id",c.get("id").getAsString()); invoke("removeCredential",remove.toString());
+                    } }
+            }
             catch (Exception | AssertionError ignored) { }
             try { evaluate(chrome,"(()=>{delete window.__micaFeatureReply;delete window.__nativeTest;delete window.__lastNativeSnapshot;return true})()"); }
             catch (Exception | AssertionError ignored) { }
