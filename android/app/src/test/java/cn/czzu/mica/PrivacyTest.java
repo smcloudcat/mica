@@ -26,6 +26,22 @@ public class PrivacyTest {
         assertFalse(f.blocks("site.example","doubleclick.net",true,""));
         assertTrue(f.blocks(null,"cpro.baidu.com",false,""));
     }
+    @Test public void builtInRulesLoadBeyondTheCustomLimit() throws Exception {
+        AdBlock f = rules();
+        int builtIn = (Integer) f.snapshot().get("builtIn");
+        assertTrue(builtIn > 10000);
+        assertTrue(f.blocks("site.example","googlesyndication.com",false,""));
+        assertTrue(f.blocks("site.example","gdt.qq.com",false,""));
+        assertTrue(f.blocks("site.example","pos.baidu.com",false,""));
+        assertTrue(f.blocks("site.example","googletagmanager.com",false,""));
+        JsonObject many = policy();
+        for (int i = 0; i < 257; i++) many.getAsJsonArray("custom").add("a" + i + ".example");
+        assertThrows(IllegalArgumentException.class, () -> f.updated(many));
+    }
+    @Test public void invalidBuiltInRulesAreRejected() {
+        assertThrows(IllegalArgumentException.class, () -> AdBlock.defaults(new java.io.StringReader("[\"ok.example\",\"*.bad.example\"]")));
+        assertThrows(IllegalArgumentException.class, () -> AdBlock.defaults(new java.io.StringReader("{\"a\":1}")));
+    }
     @Test public void exceptionsApplyOnlyToExactTopLevelSites() throws Exception {
         AdBlock f = rules().updated(policy());
         assertEquals(List.of("ads.example"),f.snapshot().get("custom"));

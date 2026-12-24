@@ -50,3 +50,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## EasyList, EasyPrivacy and EasyList China
+
+The bundled built-in ad-domain rules (`shared/rules/ad-domains.json`) are generated from the EasyList, EasyPrivacy and EasyList China filter lists, together with a small core list of advertising hosts maintained by Mica. The EasyList repository is dual licensed under GPL-3.0-or-later and CC BY-SA 3.0-or-later. Attribution: "The EasyList authors (https://easylist.to/)". Source lists: https://easylist.to/easylist/easylist.txt , https://easylist.to/easylist/easyprivacy.txt and https://easylist-downloads.adblockplus.org/easylistchina.txt . Only plain domain rules and pure third-party domain rules are extracted; path, wildcard, regular-expression, element-hiding and other option rules are not included. See https://easylist.to/pages/licence.html for licence details.

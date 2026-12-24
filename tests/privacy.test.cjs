@@ -10,14 +10,30 @@ const custom = { enabled: true, custom: ['Ads.Example.', 'ads.example'], allow: 
 test('built-in list is unique, normalized and respects DNS label boundaries', () => {
   const f = compileAdBlock();
   assert.equal(f.builtIn, rules.length);
+  assert.ok(rules.length > 10000);
+  assert.equal(new Set(rules).size, rules.length);
   for (const rule of rules) {
     assert.equal(domain(rule), rule);
     assert.equal(f.blocks('site.example', rule), true);
     assert.equal(f.blocks('site.example', `cdn.${rule.toUpperCase()}.`), true);
-    assert.equal(f.blocks('site.example', `not${rule}`), false);
+    // `not${rule}` keeps the rule as a substring but not as a DNS suffix; it can only
+    // be a false positive check when a parent domain is not itself blocked.
+    if (!f.blocks('site.example', rule.slice(rule.indexOf('.') + 1)))
+      assert.equal(f.blocks('site.example', `not${rule}`), false);
     assert.equal(f.blocks('site.example', `${rule}.external.example`), false);
     assert.equal(f.blocks('site.example', rule, true), false);
   }
+});
+
+test('open-source built-in rules cover core ad hosts beyond the 256 custom limit', () => {
+  const f = compileAdBlock();
+  for (const host of ['doubleclick.net', 'googleadservices.com', 'googlesyndication.com',
+    'cpro.baidu.com', 'pos.baidu.com', 'gdt.qq.com', 'tanx.com', 'alimama.com', 'pangle.io',
+    'googletagmanager.com', 'adsrvr.org', 'criteo.com', 'taboola.com', 'amazon-adsystem.com']) {
+    assert.equal(f.blocks('site.example', host), true, host);
+  }
+  assert.throws(() => compileAdBlock({ enabled: true, custom: Array(257).fill('a.example'), allow: [] }), /256/);
+  assert.equal(compileAdBlock({ enabled: true, custom: Array(256).fill('a.example'), allow: [] }).settings.custom.length, 1);
 });
 
 test('custom deny includes subdomains, site allow only matches the top host, pause is ephemeral', () => {

@@ -19,7 +19,18 @@ function list(values, label) {
   }
   return [...set];
 }
-const defaults = list(builtIn, '内置规则');
+// Built-in rules ship with the app and are generated/validated at build time; they are not capped at 256.
+function builtInList(values) {
+  if (!Array.isArray(values)) throw new Error('内置规则必须为域名列表');
+  const set = new Set();
+  for (const [i, raw] of values.entries()) {
+    const host = domain(raw);
+    if (!host) throw new Error(`内置规则第 ${i+1} 条无效`);
+    set.add(host);
+  }
+  return [...set];
+}
+const defaults = builtInList(builtIn);
 function compileAdBlock(value = { enabled: true, custom: [], allow: [] }) {
   if (typeof value?.enabled !== 'boolean') throw new Error('广告拦截开关必须为布尔值');
   const { enabled } = value;
@@ -43,4 +54,4 @@ function compileAdBlock(value = { enabled: true, custom: [], allow: [] }) {
     },
   };
 }
-module.exports = { compileAdBlock, domain };
+module.exports = { compileAdBlock, domain, builtInList };

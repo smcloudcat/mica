@@ -68,7 +68,7 @@ export default function PrivacyPanel({ state, host, openPrivate, invoke, back }:
         <h2><ShieldCheck size={20} />广告拦截{host && <span className="privacy-count">本页拦截 {active?.blockedCount ?? 0} 次</span>}</h2>
         <div className="setting-row">
           <div><strong>{ad.enabled ? "已开启" : "已关闭"} · 内置 {ad.builtIn} 条域名规则</strong>
-            <p>仅过滤网页子资源，不阻止直接访问。内嵌广告和部分缓存请求可能不受影响。</p></div>
+            <p>仅过滤网页子资源，不阻止直接访问。内置规则由 EasyList、EasyPrivacy、EasyList China 开源列表提取并保留核心广告域名；内嵌广告和部分缓存请求可能不受影响。</p></div>
           <button role="switch" className={`toggle ${ad.enabled ? "on" : ""}`} aria-checked={ad.enabled} aria-label="启用广告拦截" disabled={disabled || dirty} onClick={() => void save({ enabled: !ad.enabled })}><i /></button>
         </div>
         {host && <div className="setting-row site-options">
