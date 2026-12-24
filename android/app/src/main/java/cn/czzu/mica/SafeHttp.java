@@ -113,12 +113,50 @@ final class SafeHttp {
             throw new IllegalArgumentException("搜索模板只允许不含用户名密码的 HTTP／HTTPS 地址，且 %s 不能位于域名中");
         return template;
     }
+    /** Returns {engine, query} when the input starts with a supported search engine shortcut. */
+    static String[] enginePrefix(String value) {
+        String text = value == null ? "" : value.trim();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?is)^(@[a-z]+)\\s+(\\S[\\s\\S]*)$").matcher(text);
+        if (!m.find()) return null;
+        String tag = m.group(1).toLowerCase(java.util.Locale.ROOT);
+        String engine = "@bing".equals(tag) ? "bing"
+            : "@ddg".equals(tag) || "@duckduckgo".equals(tag) ? "duckduckgo"
+            : "@google".equals(tag) ? "google" : null;
+        String query = m.group(2).trim();
+        if (engine == null || query.isEmpty() || query.length() > 8192) return null;
+        return new String[] { engine, query };
+    }
+    static boolean isAddressInput(String value) {
+        String v = value == null ? "" : value.trim();
+        if (v.isEmpty() || v.length() > 8192) return false;
+        if (v.equals("mica://newtab")) return true;
+        if (v.matches("(?is)^[a-z][a-z0-9+.-]*:.*")) return true;
+        return v.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$");
+    }
+    /** Pure UTF-8 percent-encoding matching Uri.encode / encodeURIComponent for query strings. */
+    static String encodeQuery(String value) {
+        final char[] hex = "0123456789ABCDEF".toCharArray();
+        StringBuilder out = new StringBuilder(value.length());
+        for (byte raw : value.getBytes(StandardCharsets.UTF_8)) {
+            int c = raw & 0xff;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')')
+                out.append((char) c);
+            else out.append('%').append(hex[c >> 4]).append(hex[c & 15]);
+        }
+        return out.toString();
+    }
     static String searchUrl(String value, String engine, String template) {
+        String[] prefixed = enginePrefix(value);
+        if (prefixed != null) { value = prefixed[1]; engine = prefixed[0]; template = ""; }
         if ("custom".equals(engine)) {
             if (template == null || template.trim().isEmpty()) throw new IllegalArgumentException("请先在设置中填写自定义搜索模板");
-            return searchTemplate(template).replace("%s", Uri.encode(value));
+            return searchTemplate(template).replace("%s", encodeQuery(value));
         }
-        return ("duckduckgo".equals(engine) ? "https://duckduckgo.com/?q=" : "https://www.bing.com/search?q=") + Uri.encode(value);
+        String base = "duckduckgo".equals(engine) ? "https://duckduckgo.com/?q="
+            : "google".equals(engine) ? "https://www.google.com/search?q="
+            : "https://www.bing.com/search?q=";
+        return base + encodeQuery(value);
     }
     static String selectionQuery(String raw) {
         if (raw == null) return "";
@@ -136,10 +174,8 @@ final class SafeHttp {
         String value = input == null ? "" : input.trim();
         if (value.isEmpty() || value.length() > 8192) throw new IllegalArgumentException("请输入网址或搜索内容");
         if (value.equals("mica://newtab")) return value;
-        if (!value.matches("(?is)^[a-z][a-z0-9+.-]*:.*")) {
-            if (value.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$")) value = "https://" + value;
-            else value = searchUrl(value, engine, template);
-        }
+        if (!isAddressInput(value)) value = searchUrl(value, engine, template);
+        else if (value.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$")) value = "https://" + value;
         return url(value, false).toString();
     }
     static void requirePublicHostname(String hostname) throws UnknownHostException {

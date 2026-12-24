@@ -134,6 +134,7 @@ test('history indices are revision-bound and a late page title cannot resurrect 
   second.emit('page-title-updated',{},'Second visit');
   first.emit('page-title-updated',{},'Old title');
   assert.equal(api.snapshot().history[0].title,'Second visit');
+  assert.equal(api.snapshot().history[0].visits,2);
   await assert.rejects(api.dispatch('clearHistory',{revision:old}),/已更新/);
   await assert.rejects(api.dispatch('removeHistory',{indices:[0],revision:old}),/已更新/);
   await assert.rejects(api.dispatch('removeHistory',{tabId:id,indices:[0],revision:api.snapshot().historyRevision}),/标签页/);
@@ -145,6 +146,31 @@ test('history indices are revision-bound and a late page title cannot resurrect 
   await load();
   await api.dispatch('clearHistory',{revision:api.snapshot().historyRevision});
   assert.equal(api.snapshot().history.length,0);
+});
+
+test('search queries persist for ordinary navigation, are revision-bound and never include private input', async t => {
+  const {api,dir} = desktopHarness(t);
+  await api.newTab();
+  const tab = api.tabs().find(row => row.id === api.activeId());
+  await api.navigateTab(tab,'@google mica 浏览器');
+  assert.equal(tab.url,'https://www.google.com/search?q=mica%20%E6%B5%8F%E8%A7%88%E5%99%A8');
+  assert.equal(api.snapshot().searchQueries[0].text,'mica 浏览器');
+  await api.navigateTab(tab,'mica 浏览器');
+  assert.equal(api.snapshot().searchQueries.length,1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'search-queries.json'),'utf8')).length,1);
+  await api.navigateTab(tab,'electron 下载');
+  const revision = api.snapshot().searchQueryRevision;
+  await assert.rejects(api.dispatch('clearSearchQueries',{revision:revision - 1}),/已更新/);
+  await api.dispatch('removeSearchQuery',{revision,index:0});
+  assert.deepEqual(api.snapshot().searchQueries.map(q => q.text),['mica 浏览器']);
+  await api.dispatch('clearSearchQueries',{revision:api.snapshot().searchQueryRevision});
+  assert.equal(api.snapshot().searchQueries.length,0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'search-queries.json'),'utf8')),[]);
+  const secret = await api.newTab(undefined,true);
+  const privateTab = api.tabs().find(row => row.id === secret);
+  await api.navigateTab(privateTab,'private 搜索词');
+  assert.equal(api.snapshot().searchQueries.length,0);
+  await assert.rejects(api.dispatch('clearSearchQueries',{tabId:secret,revision:api.snapshot().searchQueryRevision}),/无痕/);
 });
 
 test('new and last-closed home tabs do not allocate an uninitialized native page', async (t) => {

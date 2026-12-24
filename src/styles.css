@@ -3212,6 +3212,11 @@ select {
 .library-summary { min-height: 40px; margin: 10px 0; font-variant-numeric: tabular-nums; }
 .library .primary,.library .subtle { font-size: 12px; min-height: 39px; }
 .library .icon-btn,.library-check { width: 38px; height: 42px; display: grid; place-items: center; flex-shrink: 0; }
+.library-tabs { display: flex; gap: 8px; margin-top: 12px; border-bottom: 1px solid var(--line); }
+.library-tabs button { display: flex; align-items: center; gap: 7px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 9px 12px; min-height: 40px; font-size: 13px; color: var(--sub); background: transparent; }
+.library-tabs button small { font-size: 11px; opacity: .8; }
+.library-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.library-quick-search { margin-top: 10px; }
 .library-filter { margin-top: 20px; }
 .library-search,.library select,.library-edit input { min-width: 0; border: 1px solid var(--line); background: var(--solid); border-radius: 10px; padding-inline: 13px; height: 44px; font-size: 13px; }
 .library-filter select { max-width: 27%; }

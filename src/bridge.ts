@@ -33,10 +33,10 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.7.1', bookmarkRevision: 0, historyRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  platform: 'preview', version: '0.7.2', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
-  bookmarks: [], history: [], downloads: [], profiles: [], scripts: [],
+  bookmarks: [], history: [], searchQueries: [], downloads: [], profiles: [], scripts: [],
   proxy: { enabled: false, status: '未连接', coreAvailable: false },
   settings: { theme: 'system', connections: 8, searchEngine: 'bing', restoreSession: true, developerMode: false, webDebugging: false },
 };
@@ -117,6 +117,14 @@ const preview: NativeBridge = {
         list.splice(list.indexOf(tab), 1);
         list.splice(target, 0, tab);
       }
+    }
+    else if (action === 'removeSearchQuery' || action === 'clearSearchQueries') {
+      if (payload.revision !== previewState.searchQueryRevision) throw new Error('搜索记录已更新，请重试');
+      const index = Number(payload.index);
+      previewState.searchQueries = action === 'clearSearchQueries'
+        ? []
+        : previewState.searchQueries.filter((_, i) => i !== index);
+      previewState.searchQueryRevision++;
     }
     else if (action === 'switchTab') previewState.activeId = String(payload.id);
     else if (action === 'closeTab') { previewState.tabs = previewState.tabs.filter(t => t.id !== payload.id); if (!previewState.tabs.length) previewState.tabs.push({ id: 'home', title: '新标签页', url: 'mica://newtab' }); if (!previewState.tabs.some(t => t.id === previewState.activeId)) previewState.activeId = previewState.tabs[0].id; }

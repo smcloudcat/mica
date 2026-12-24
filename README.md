@@ -19,7 +19,7 @@ npm test
 npm run test:desktop
 # Windows：隐私与广告拦截离线测试，使用独立临时配置和本地回环 HTTP 页面
 npm run build && node scripts/launch-desktop.cjs --privacy-test
-# Windows：0.7.1 视频、下载、长截图/PDF、自定义搜索与标签休眠离线验收
+# Windows：0.7.2 回归 — 视频、下载、长截图/PDF、自定义搜索与标签休眠离线验收
 # 独立临时配置，仅访问 127.0.0.1 回环页面，替换保存对话框，下载写入临时目录
 npm run build && node scripts/launch-desktop.cjs --media-test
 ```
@@ -42,7 +42,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.7.1-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.7.2-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -53,7 +53,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.7.1` 对应 `versionCode=10`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.7.2` 对应 `versionCode=11`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
@@ -81,11 +81,12 @@ node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-releas
 - 「翻译网页」是 **Google 翻译第三方入口**，不是本地翻译引擎。仅普通 HTTPS 网页可用，排除常见本机和内网主机名及 IP。确认后将预览的网址（已去掉查询串和片段）发给服务商，在新标签页打开。路径本身也可能含私密信息，请勿提交内部、登录后或带访问令牌的页面。服务可用性取决于网络与目标站点。
 - 「本站权限与数据」：Windows 普通 HTTPS 来源的摄像头和麦克风需原生弹窗授权，可按来源阻止或恢复询问，仅在本次会话有效；撤销不终止既有采集，需关闭或刷新相应网页。Android 以及无痕网页保持拒绝。**清理前会二次确认**，Windows 仅清当前来源的本地存储、数据库、站点文件系统、Service Worker 与 Cache Storage，不删除 Cookie 或 HTTP 缓存；Android 仅在 WebView 支持按站点删除时可用，包含同一主域下的子域和 Cookie，可能退出登录。不支持时不回退为全库清理，两端都不会删除收藏、历史或下载文件。
 
-## 地址栏、收藏与足迹（0.7.1）
+## 地址栏、收藏与足迹（0.7.2）
 
-- 地址栏输入后只在本机匹配普通标签、收藏与历史。支持多词、中文及网址片段，同一地址优先提供「切换标签」。按 ↑ / ↓ 选择，Enter 打开，Esc 取消；未选中时 Enter 仍提交原输入。无痕页不提供联想，普通页不会列出无痕标签。输入阶段不请求搜索引擎或网站图标。
+- 地址栏与普通首页搜索框输入后只在本机匹配普通标签、收藏、历史与**历史搜索词**。支持多词、中文及网址片段，同一地址优先提供「切换标签」。按 ↑ / ↓ 选择，Enter 打开或搜索，Esc 取消；未选中时 Enter 仍提交原输入。**Tab 可用排名第一的历史搜索词自动补全**，清空输入框或聚焦首页搜索框可查看最近搜索词，一键重新搜索。无痕页不提供联想，普通页不会列出无痕标签，无痕输入不写入历史搜索词。输入阶段不请求搜索引擎或网站图标。
+- 搜索词仅在普通页主动发起搜索时由原生端记录（最多 500 条，去重并置顶，仅存本机）；在地址栏或首页输入 `@bing`、`@ddg`／`@duckduckgo`、`@google` 加空格可临时切换本次搜索引擎，保存的仍是去掉引擎前缀后的查询词。搜索记录可在「浏览足迹 → 搜索记录」中按关键词、日期范围或排序查找，逐条或批量删除，也可清空；删除受列表修订号保护。
 - 「我的收藏」（Windows：Ctrl+Shift+O）支持改标题、单层文件夹、按标题或时间排序、多选批量删除与移动到文件夹。编辑收藏时输入新文件夹名即可创建，留空回到未分类；文件夹随最后一条收藏移出而消失。Windows 可直接点「从 Chrome／Edge 导入」只读读取本机 Chrome／Edge 的 `Bookmarks` 文件（确认后导入，不修改原浏览器数据；仅 HTTP(S) 地址，多层文件夹取最内层非根名称，忽略「书签栏」「其他书签」等根目录，最多 2,000 条）。也可通过系统文件选择器导入或导出 **Mica 收藏 JSON**、**Chrome／Edge 书签 HTML**（UTF-8，最多 2 MiB、合并后最多 2,000 条）。导出仍为 Mica 收藏 JSON。导入需确认，只新增有效 HTTP(S) 地址，不覆盖重复项。备份仅包含收藏，未加密，网址可能含私人信息，请妥善保管。
-- 「浏览足迹」（Windows：Ctrl+H）按本地日期分组，每个网址只保留最近一次访问。支持搜索、逐条或多选删除；「全选结果」包含未展开的匹配项。若列表顺序变化须重新选择。删除会同时移除最近关闭列表中匹配的网址，不删除收藏、已打开标签、Cookie 或站点数据。无痕下这两个管理面板只读，主动打开其中的网页仍在当前无痕页浏览。
+- 「浏览足迹」（Windows：Ctrl+H）分「访问记录」和「搜索记录」两栏。访问记录按本地日期分组，每个网址保留最近一次访问与**累计访问次数**，支持按今天／近 7 天／近 30 天筛选，按最新／最早／标题排序，关键词搜索时可直接点击「直接搜索」发起新搜索；支持逐条或多选删除与清空；「全选结果」包含未展开的匹配项。若列表顺序变化须重新选择。删除会同时移除最近关闭列表中匹配的网址，不删除收藏、已打开标签、Cookie 或站点数据。无痕下这两个管理面板只读，主动打开其中的网页仍在当前无痕页浏览。
 
 ## 标签管理和页面工具（0.7.1）
 
@@ -141,7 +142,7 @@ npm run dist:win
 
 覆盖安装前请先正常退出 Mica。安装器会在调用旧版卸载程序前检查目标目录和已登记的旧安装目录，尝试打开主程序、两份 ASAR、内核及部分关键运行库，不会为此写文件或按进程名强制退出程序。如果出现「文件正被占用」，请按提示关闭正在使用该文件的应用，再点「重试」；不确定时可点「取消」。Win32 错误 `32` 表示共享冲突，即使文件还能读取，也可能不允许重命名。`5` 可能是权限或只读属性问题。静默安装预检失败时返回对应的非零错误码。预检不保证其他文件或后续步骤一定成功，不要手动删除安装目录或配置目录。Windows 构建工作流会在全新的托管运行器上实测首次安装、文件被占用时的安全退出、解除占用后的同版覆盖，以及测试配置文件是否保留。
 
-在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后工作流只创建**预发布草稿**（含 CI 开发包），正式版需要由维护者用持久 release 签名构建 `Mica-<version>-Android-arm64.apk`、核对校验和、完成覆盖安装与真机验收后再手动公开发布。`v0.7.1` 已按此流程发布正式版（Windows 安装包未做代码签名，SmartScreen 提示按上文处理）。
+在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后工作流只创建**预发布草稿**（含 CI 开发包），正式版需要由维护者用持久 release 签名构建 `Mica-<version>-Android-arm64.apk`、核对校验和、完成覆盖安装与真机验收后再手动公开发布。`v0.7.0`、`v0.7.1` 已按此流程发布正式版；`0.7.2` 为后续开发版本（Windows 安装包未做代码签名，SmartScreen 提示按上文处理）。
 
 应用内检查更新**只读取 GitHub `/releases/latest` 稳定通道**，不会发现草稿或预发布。更新元数据必须属于本仓库精确 tag 发布页，并具有该版本、该平台的有效已上传安装包；缺包不会提示「可以升级」。Android `.dev` 开发包与生产包隔离，仅匹配 `-dev-Android-arm64.apk`，不会宣传生产 APK 可直接覆盖开发应用；即使存在新开发包，签名连续性仍须另外验证。
 

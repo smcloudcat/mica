@@ -32,7 +32,8 @@ export type Download = {
   path?: string;
   samples?: number[];
 };
-export type Bookmark = { title: string; url: string; time: number; folder?: string };
+export type Bookmark = { title: string; url: string; time: number; folder?: string; visits?: number };
+export type SearchQuery = { text: string; time: number };
 export type Profile = {
   id: string;
   name: string;
@@ -68,8 +69,10 @@ export type Snapshot = {
   privateExitPending?: boolean;
   bookmarkRevision: number;
   historyRevision: number;
+  searchQueryRevision: number;
   bookmarks: Bookmark[];
   history: Bookmark[];
+  searchQueries: SearchQuery[];
   downloads: Download[];
   profiles: Profile[];
   scripts: UserScriptSummary[];

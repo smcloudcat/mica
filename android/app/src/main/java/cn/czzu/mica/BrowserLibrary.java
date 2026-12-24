@@ -4,10 +4,13 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -15,6 +18,10 @@ import java.util.Set;
 final class BrowserLibrary {
     static final int FILE_LIMIT = 2 * 1024 * 1024;
     static final int MAX_BOOKMARKS = 2000;
+    static final int MAX_HISTORY = 2000;
+    static final int MAX_SEARCH_QUERIES = 500;
+    static final int MAX_VISITS = 100000;
+    private static final long MAX_TIME = 8640000000000000L;
     private BrowserLibrary() {}
 
     private static long integer(JsonElement value) {
@@ -95,5 +102,89 @@ final class BrowserLibrary {
         byte[] bytes = SafeHttp.JSON.toJson(Map.of("format","mica-bookmarks-v1","bookmarks",items)).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > FILE_LIMIT) throw new IllegalArgumentException("收藏备份超过 2 MiB，未写入文件");
         return bytes;
+    }
+
+    static String cleanQuery(String input) {
+        if (input == null || SafeHttp.isAddressInput(input)) return "";
+        String[] prefixed = SafeHttp.enginePrefix(input);
+        String raw = prefixed == null ? input : prefixed[1];
+        String text = raw.replaceAll("[\\p{Cc}\u202a-\u202e\u2066-\u2069]", " ").replaceAll("\\s+", " ").trim();
+        return text.isEmpty() || text.length() > 256 ? "" : text;
+    }
+    private static String queryKey(String text) {
+        return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+    static List<Map<String,Object>> normalizeQueries(JsonArray rows) {
+        Map<String,Map<String,Object>> seen = new HashMap<>();
+        if (rows != null) for (JsonElement element : rows) {
+            if (!element.isJsonObject()) continue;
+            JsonObject row = element.getAsJsonObject();
+            String text = cleanQuery(row.has("text") && row.get("text").isJsonPrimitive() ? row.get("text").getAsString() : "");
+            long time;
+            try { time = integer(row.get("time")); } catch (IllegalArgumentException invalid) { continue; }
+            if (text.isEmpty() || time <= 0 || time > MAX_TIME) continue;
+            String key = queryKey(text);
+            Map<String,Object> previous = seen.get(key);
+            if (previous == null || ((Number) previous.get("time")).longValue() < time)
+                seen.put(key, Map.of("text",text,"time",time));
+        }
+        List<Map<String,Object>> sorted = new ArrayList<>(seen.values());
+        sorted.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(), ((Number)a.get("time")).longValue()));
+        return sorted.size() > MAX_SEARCH_QUERIES ? new ArrayList<>(sorted.subList(0,MAX_SEARCH_QUERIES)) : sorted;
+    }
+    /** Returns the new query list when input should be recorded, or null when unchanged / disallowed. */
+    static List<Map<String,Object>> recordQuery(List<Map<String,Object>> current, String input, long time) {
+        String text = cleanQuery(input);
+        if (text.isEmpty() || time <= 0 || time > MAX_TIME) return null;
+        List<Map<String,Object>> rows = new ArrayList<>(current.size() + 1);
+        for (Map<String,Object> row : current) {
+            String existing = (String) row.get("text");
+            long existingTime = ((Number) row.get("time")).longValue();
+            if (existing != null && !queryKey(existing).equals(queryKey(text)))
+                rows.add(Map.of("text",existing,"time",existingTime));
+        }
+        rows.add(0, Map.of("text",text,"time",time));
+        if (rows.size() == current.size()) {
+            boolean unchanged = true;
+            for (int i = 0; i < rows.size(); i++) {
+                Map<String,Object> a = rows.get(i), b = current.get(i);
+                if (!a.get("text").equals(b.get("text"))
+                    || ((Number)a.get("time")).longValue() != ((Number)b.get("time")).longValue()) {
+                    unchanged = false; break;
+                }
+            }
+            if (unchanged) return null;
+        }
+        return rows.size() > MAX_SEARCH_QUERIES ? new ArrayList<>(rows.subList(0,MAX_SEARCH_QUERIES)) : rows;
+    }
+    static List<Map<String,Object>> removeQuery(List<Map<String,Object>> current, JsonElement index) {
+        int pos = (int) integer(index);
+        if (pos < 0 || pos >= current.size()) throw new IllegalArgumentException("请重新选择搜索记录");
+        List<Map<String,Object>> next = new ArrayList<>(current);
+        next.remove(pos);
+        return next;
+    }
+    static long restoredVisits(JsonObject row) {
+        try {
+            long visits = integer(row.get("visits"));
+            return Math.min(MAX_VISITS, Math.max(1, visits));
+        } catch (IllegalArgumentException ignored) { return 1; }
+    }
+    /** Updates the newest visit for a URL in place and returns the new row for live title updates. */
+    static Map<String,Object> visit(List<Map<String,Object>> current, String url, String title, long time) {
+        int pos = -1;
+        for (int i = 0; i < current.size(); i++) if (url.equals(current.get(i).get("url"))) { pos = i; break; }
+        long visits = 1;
+        if (pos >= 0) {
+            Object existing = current.get(pos).get("visits");
+            long count = existing instanceof Number ? ((Number) existing).longValue() : 1;
+            visits = Math.min(MAX_VISITS, Math.max(1, count) + 1);
+            current.remove(pos);
+        }
+        Map<String,Object> row = new LinkedHashMap<>();
+        row.put("url",url); row.put("title",title); row.put("time",time); row.put("visits",visits);
+        current.add(0,row);
+        while (current.size() > MAX_HISTORY) current.remove(current.size() - 1);
+        return row;
     }
 }

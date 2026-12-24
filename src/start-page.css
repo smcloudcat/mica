@@ -26,8 +26,8 @@
 .start-editor button:not(.primary):hover:enabled { background-color: var(--accent-soft); color: var(--text); }
 
 /* Both picker thumbnails and the full scene are drawn locally. */
-.start-hero { position: relative; isolation: isolate; border-radius: 20px; overflow: hidden; border: 1px solid var(--start-edge); }
-.start-scene, .start-hero::after { position: absolute; inset: 0; pointer-events: none; }
+.start-hero { position: relative; isolation: isolate; z-index: 2; border-radius: 20px; border: 1px solid var(--start-edge); }
+.start-scene, .start-hero::after { position: absolute; inset: 0; pointer-events: none; border-radius: inherit; }
 .start-scene { overflow: hidden; color: #8296b7; background: linear-gradient(#e2e7f3, #f4e9e5 52%, #e9ecf3); }
 .start-scene[data-scene="tide"] { color: #559596; background: linear-gradient(168deg, #a6d2d8, #f8ecd3 54%, #bcdbdb); }
 .start-scene[data-scene="dusk"] {
@@ -64,9 +64,13 @@
 .start-hero .hero-search:focus-within { box-shadow: 0 0 0 3px #799ac773, 0 9px 24px #24355212; }
 .start-hero .hero-search input { font-size: 14px; min-width: 0; color: var(--text); }
 .start-hero .hero-search input::placeholder { color: var(--start-dim); }
-.start-hero .hero-search button { flex: none; width: 38px; height: 38px; border-radius: 10px; background: #526f98; color: white; }
+.start-hero .hero-search { position: relative; }
+.start-hero .hero-search > button { flex: none; width: 38px; height: 38px; border-radius: 10px; background: #526f98; color: white; }
+.start-hero .hero-menu { inset: calc(100% + 8px) 0 auto; }
+.start-hero .hero-menu button { width: 100%; height: auto; min-height: 55px; border-radius: 9px; background: transparent; color: var(--text); }
+.start-hero .hero-menu button:hover, .start-hero .hero-menu button[aria-selected="true"] { background: var(--accent-soft); }
 [data-theme="dark"] .start-hero .hero-search { background: #263347ed; color: #c5d5ec; }
-[data-theme="dark"] .start-hero .hero-search button { background: #b3caec; color: #20334d; }
+[data-theme="dark"] .start-hero .hero-search > button { background: #b3caec; color: #20334d; }
 
 .start-links { margin-block: 19px 18px; }
 .start-heading { margin-bottom: 10px; }

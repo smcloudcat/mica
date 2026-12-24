@@ -707,6 +707,20 @@ public final class MicaInstrumentation extends Instrumentation {
             require("".equals(featureSettings().get("dns").getAsString()),"custom DNS cleared");
             note("FEATURE_CUSTOM_DNS_OK");
 
+            JsonObject searchNav = new JsonObject(); searchNav.addProperty("input","@google mica 浏览器");
+            invoke("navigate",searchNav.toString());
+            JsonObject searchState = invoke("snapshot","{}").getAsJsonObject();
+            JsonArray queries = searchState.getAsJsonArray("searchQueries");
+            require(queries != null && queries.size() == 1 && "mica 浏览器".equals(queries.get(0).getAsJsonObject().get("text").getAsString()),
+                "search query recorded without engine shortcut");
+            long searchRevision = searchState.get("searchQueryRevision").getAsLong();
+            JsonObject removeQuery = new JsonObject(); removeQuery.addProperty("index",0); removeQuery.addProperty("revision",searchRevision - 1);
+            reject("removeSearchQuery",removeQuery.toString());
+            removeQuery.addProperty("revision",searchRevision); invoke("removeSearchQuery",removeQuery.toString());
+            require(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("searchQueries").size() == 0,"search query removed");
+            invoke("navigate","{\"input\":\"mica://newtab\"}");
+            note("FEATURE_SEARCH_HISTORY_OK");
+
             assertFeatureTheme("dark",true); assertFeatureTheme("light",false);
             boolean systemDark = (android.content.res.Resources.getSystem().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
             assertFeatureTheme("system",systemDark); note("FEATURE_NATIVE_THEMES_OK");

@@ -74,15 +74,17 @@ type Panel =
   "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.7.1",
+  version: "0.7.2",
   bookmarkRevision: 0,
   historyRevision: 0,
+  searchQueryRevision: 0,
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   tabs: [],
   activeId: "",
   bookmarks: [],
   history: [],
+  searchQueries: [],
   downloads: [],
   profiles: [],
   scripts: [],
@@ -101,6 +103,8 @@ function normalizeSnapshot(snapshot: Snapshot): Snapshot {
     ...snapshot,
     adBlock: snapshot.adBlock ?? initial.adBlock,
     privateAvailable: snapshot.privateAvailable === true,
+    searchQueries: Array.isArray(snapshot.searchQueries) ? snapshot.searchQueries : [],
+    searchQueryRevision: snapshot.searchQueryRevision ?? 0,
     scripts: Array.isArray(snapshot.scripts) ? snapshot.scripts : [],
     settings: { ...initial.settings, ...snapshot.settings },
   };

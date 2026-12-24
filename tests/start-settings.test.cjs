@@ -103,7 +103,8 @@ test('atomic save round-trips empty and custom starts; failed saves preserve the
 });
 
 test('ordinary home renders only cached origin PNGs, never preloads remote sites or opens a picker', () => {
-  const { StartPage } = load('StartPage.tsx', { './bridge': {}, './start-settings': ui, './library': library, './start-page.css': {} });
+  const heroSearch = load('HeroSearch.tsx', { './library': library });
+  const { StartPage } = load('StartPage.tsx', { './bridge': {}, './start-settings': ui, './library': library, './HeroSearch': heroSearch, './start-page.css': {} });
   const html = renderToStaticMarkup(createElement(StartPage, {
     state: { platform: 'windows', settings: { searchEngine: 'bing' }, downloads: [], proxy: { enabled: false } },
     greeting: '早上好，世界正好。', search: '', setSearch() {}, invoke() { assert.fail('unexpected native request'); },

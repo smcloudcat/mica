@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
-import { ArrowUpRight, Clock3, Layers, Star } from 'lucide-react';
+import { ArrowUpRight, Clock3, Layers, Search, Star } from 'lucide-react';
 import type { Snapshot } from './types';
-import { suggestions, type Suggestion } from './library';
+import { completionFor, suggestions, type Suggestion } from './library';
 
 export default function AddressBar({ state, inputRef, leading, children, navigate, switchTo, onOpen }: {
   state: Snapshot;
@@ -21,7 +21,7 @@ export default function AddressBar({ state, inputRef, leading, children, navigat
   // Only search after the user types, not when the URL updates or Ctrl+L selects it.
   const items = useMemo(() => draft === null || composing ? [] : suggestions(draft, state), [draft, composing, state]);
   const open = items.length > 0;
-  const itemKey = (item: Suggestion) => item.source + ':' + (item.tabId ?? '') + ':' + item.url;
+  const itemKey = (item: Suggestion) => item.source + ':' + (item.tabId ?? '') + ':' + item.url + ':' + (item.query ?? '');
   const index = items.findIndex(row => itemKey(row) === selected);
   useLayoutEffect(() => { onOpen(open); return () => onOpen(false); }, [open, onOpen]);
   useLayoutEffect(() => {
@@ -33,7 +33,7 @@ export default function AddressBar({ state, inputRef, leading, children, navigat
     reset();
     inputRef.current?.blur();
     if (item?.tabId) switchTo(item);
-    else navigate(item?.url ?? value);
+    else navigate(item?.query || item?.url || value);
   }
   return <form className="address-bar" onSubmit={event => {
     event.preventDefault();
@@ -52,6 +52,9 @@ export default function AddressBar({ state, inputRef, leading, children, navigat
         if (composing || e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === 'Escape') {
           e.preventDefault(); e.stopPropagation(); reset(); e.currentTarget.blur();
+        } else if (e.key === 'Tab' && !e.shiftKey && open) {
+          const completed = completionFor(draft ?? '', items);
+          if (completed) { e.preventDefault(); setDraft(completed); setSelected(null); }
         } else if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
           e.preventDefault();
           const next = e.key === 'ArrowDown' ? (index + 1) % items.length : index <= 0 ? items.length - 1 : index - 1;
@@ -62,14 +65,14 @@ export default function AddressBar({ state, inputRef, leading, children, navigat
       }} />
     {children}
     {open && <div className="address-menu" data-testid="address-menu" onMouseDown={event => event.preventDefault()}>
-      <div className="address-caption">本机匹配 <span>仅搜索普通标签、收藏和历史</span></div>
+      <div className="address-caption">{draft === '' ? '最近搜索' : '本机匹配'} <span>仅搜索普通标签、收藏、历史和搜索记录 · Tab 可补全</span></div>
       <div role="listbox" aria-label="本机匹配" ref={list} id="address-matches">
         {items.map((item, i) => {
-          const Icon = item.tabId ? Layers : item.source === 'bookmark' ? Star : Clock3;
+          const Icon = item.source === 'query' ? Search : item.tabId ? Layers : item.source === 'bookmark' ? Star : Clock3;
           return <button type="button" role="option" key={itemKey(item)} tabIndex={-1} aria-selected={index === i}
             id={`address-match-${i}`} data-source={item.source} onClick={() => choose(item)}>
-            <Icon size={16} /><span><strong dir="auto">{item.title}</strong><small dir="ltr">{item.url}</small></span>
-            <em>{item.tabId ? '切换标签' : item.source === 'bookmark' ? '收藏' : '历史'}</em><ArrowUpRight size={14} />
+            <Icon size={16} /><span><strong dir="auto">{item.title}</strong>{item.source !== 'query' && <small dir="ltr">{item.url}</small>}</span>
+            <em>{item.source === 'query' ? '历史搜索' : item.tabId ? '切换标签' : item.source === 'bookmark' ? '收藏' : '历史'}</em><ArrowUpRight size={14} />
           </button>;
         })}
       </div>

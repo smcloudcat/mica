@@ -1,4 +1,4 @@
-import type { Bookmark, Snapshot } from './types';
+import type { Bookmark, SearchQuery, Snapshot } from './types';
 import { parseBookmarkHtml } from '../shared/bookmark-html.mjs';
 import { parseChromeBookmarks } from '../shared/chrome-bookmarks.mjs';
 
@@ -29,11 +29,19 @@ function searchable(item: Pick<Bookmark, 'title' | 'url' | 'folder'>) {
   return fold(`${item.title} ${address} ${item.folder ?? ''}`);
 }
 
-export type Suggestion = { url: string; title: string; source: 'tab' | 'bookmark' | 'history'; tabId?: string };
-export function suggestions(input: string, state: Pick<Snapshot, 'activeId' | 'tabs' | 'bookmarks' | 'history'>): Suggestion[] {
+export type Suggestion = { url: string; title: string; source: 'tab' | 'bookmark' | 'history' | 'query'; tabId?: string; query?: string; time?: number };
+export type SuggestionState = Pick<Snapshot, 'activeId' | 'tabs' | 'bookmarks' | 'history'> & { searchQueries?: SearchQuery[] };
+const addressLike = (value: string) =>
+  /^[a-z][a-z\d+.-]*:/i.test(value) ||
+  /^(localhost|\[[\da-f:]+\]|[^\s/]+\.[^\s/]+)(:\d+)?([/?#]|$)/i.test(value);
+
+export function suggestions(input: string, state: SuggestionState): Suggestion[] {
   const active = state.tabs.find(t => t.id === state.activeId);
-  const query = fold(input.trim()).trim();
-  if (!active || active.isPrivate || !query || query.length > 256) return [];
+  const raw = input.trim();
+  const query = fold(raw);
+  if (!active || active.isPrivate || query.length > 256) return [];
+  if (!query) return (state.searchQueries ?? []).slice(0, 5)
+    .map(row => ({ url: '', title: label(row.text, 160), source: 'query' as const, query: row.text, time: row.time }));
   const words = terms(query);
   // A bookmark's custom name or folder can match even when its open tab's
   // page title does not. Still route to that tab instead of loading a copy.
@@ -62,14 +70,45 @@ export function suggestions(input: string, state: Pick<Snapshot, 'activeId' | 't
   for (const t of ordinary) add(t, 'tab', t.id);
   for (const b of state.bookmarks) add(b, 'bookmark');
   for (const h of state.history) add(h, 'history');
-  return [...matches.values()].sort((a,b) => b.rank - a.rank).slice(0, 7).map(m => m.row);
+  const urlRows = [...matches.values()].sort((a,b) => b.rank - a.rank).slice(0, 7).map(m => m.row);
+  if (addressLike(raw)) return urlRows;
+  const queryRows: { rank: number; row: Suggestion }[] = [];
+  const seen = new Set<string>();
+  for (const row of state.searchQueries ?? []) {
+    const text = fold(row.text);
+    if (!words.every(word => text.includes(word)) || seen.has(text)) continue;
+    seen.add(text);
+    const rank = text === query ? 240 : text.startsWith(query) ? 190 : 130;
+    queryRows.push({ rank, row: { url: '', title: label(row.text, 160), source: 'query', query: row.text, time: row.time } });
+  }
+  queryRows.sort((a,b) => b.rank - a.rank || (b.row.time ?? 0) - (a.row.time ?? 0));
+  return [...queryRows.slice(0, 3).map(m => m.row), ...urlRows].slice(0, 8);
+}
+
+export function completionFor(input: string, items: Suggestion[]): string | null {
+  const raw = input.trim();
+  const first = items[0];
+  if (!raw || !first || first.source !== 'query' || !first.query) return null;
+  const prefix = fold(raw);
+  const text = fold(first.query);
+  return text.startsWith(prefix) && text !== prefix ? first.query : null;
 }
 
 export type Order = 'recent' | 'oldest' | 'title';
-export function filterRecords(items: Bookmark[], query: string, folder: string | null, order: Order) {
+export type Range = 'all' | 'today' | 'week' | 'month';
+export function rangeStart(range: Range, now = new Date()) {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (range === 'today') return day;
+  if (range === 'week') return day - 6 * 86400000;
+  if (range === 'month') return day - 29 * 86400000;
+  return 0;
+}
+export function filterRecords(items: Bookmark[], query: string, folder: string | null, order: Order, range: Range = 'all', now = new Date()) {
   const words = terms(query);
+  const start = rangeStart(range, now);
   const rows = items.map((item,index) => ({ item, index })).filter(({item}) => {
     if (folder !== null && (item.folder ?? '') !== folder) return false;
+    if (range !== 'all' && !(item.time >= start)) return false;
     if (!words.length) return true;
     const text = searchable(item);
     return words.every(word => text.includes(word));
@@ -77,6 +116,19 @@ export function filterRecords(items: Bookmark[], query: string, folder: string |
   if (order === 'title') {
     const compare = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare;
     rows.sort((a,b) => compare(a.item.title,b.item.title));
+  } else rows.sort((a,b) => (order === 'oldest' ? 1 : -1) * (a.item.time - b.item.time));
+  return rows;
+}
+export function filterSearchQueries(items: SearchQuery[], query: string, order: Order, range: Range = 'all', now = new Date()) {
+  const words = terms(query);
+  const start = rangeStart(range, now);
+  const rows = items.map((item, index) => ({ item, index })).filter(({item}) => {
+    if (range !== 'all' && !(item.time >= start)) return false;
+    return words.every(word => fold(item.text).includes(word));
+  });
+  if (order === 'title') {
+    const compare = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare;
+    rows.sort((a,b) => compare(a.item.text,b.item.text));
   } else rows.sort((a,b) => (order === 'oldest' ? 1 : -1) * (a.item.time - b.item.time));
   return rows;
 }

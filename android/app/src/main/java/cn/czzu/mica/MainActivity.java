@@ -85,11 +85,11 @@ public final class MainActivity extends Activity {
     private final List<Tab> tabs = new ArrayList<>();
     private final TabWorkspace workspace = new TabWorkspace(tabs);
     private final PageTools.SiteZoom siteZoom = new PageTools.SiteZoom();
-    private long bookmarkRevision, historyRevision;
+    private long bookmarkRevision, historyRevision, searchQueryRevision;
     private final PageMotion motion = new PageMotion();
     private boolean chromeOverlay, chromeFinding, immersive;
     private String readerProgram, readerRequest;
-    private final List<Map<String, Object>> bookmarks = new ArrayList<>(), history = new ArrayList<>();
+    private final List<Map<String, Object>> bookmarks = new ArrayList<>(), history = new ArrayList<>(), searchQueries = new ArrayList<>();
     private final List<MicaProxy.Profile> profiles = new CopyOnWriteArrayList<>();
     private final Map<String, Object> settings = new LinkedHashMap<>();
     private FrameLayout root;
@@ -555,6 +555,7 @@ public final class MainActivity extends Activity {
                 try {
                     String url = SafeHttp.searchUrl(query, String.valueOf(settings.getOrDefault("searchEngine", "bing")),
                         String.valueOf(settings.getOrDefault("searchTemplate", "")));
+                    recordSearchQuery(query, tab.isPrivate);
                     Tab next = newTab(false);
                     navigate(next, url);
                     reply(request, true, null);
@@ -931,6 +932,7 @@ public final class MainActivity extends Activity {
     }
     private void navigate(Tab tab, String input) {
         String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine")), String.valueOf(settings.getOrDefault("searchTemplate","")));
+        recordSearchQuery(input, tab.isPrivate);
         leavePage(tab); clearFind(tab); tab.url = url; tab.error = ""; tab.titleReady = false; tab.scriptBlocked = false;
         tab.topHost = HOME.equals(url) ? "" : AdBlock.domain(Uri.parse(url).getHost()); tab.blockedCount.set(0);
         if (HOME.equals(url)) { applyZoom(tab); if (tab.view != null) { tab.view.stopLoading(); tab.view.loadUrl("about:blank"); } tab.loading = false; tab.loaded = false; tab.title = tab.isPrivate ? "无痕标签页" : "新标签页"; viewportVisible = false; }
@@ -1079,8 +1081,8 @@ public final class MainActivity extends Activity {
             if (!tab.error.isEmpty()) value.put("error",tab.error);
             values.add(value);
         }
-        result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision);
-        result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
+        result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision); result.put("searchQueryRevision",searchQueryRevision);
+        result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("searchQueries",new ArrayList<>(searchQueries)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
         List<Map<String,Object>> summaries = new ArrayList<>(); for (MicaProxy.Profile profile : profiles) summaries.add(profile.summary()); result.put("profiles",summaries); result.put("proxy",proxy == null ? Map.of("enabled",false,"status","未连接","coreAvailable",false) : proxy.snapshot()); result.put("settings",new LinkedHashMap<>(settings)); return result;
     }
     private final class AndroidBridge {
@@ -1103,7 +1105,7 @@ public final class MainActivity extends Activity {
                         reply(id,null,null); return; // Late cleanups cannot stop a newer query or a different page.
                     }
                     if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new IllegalStateException("标签页已切换，请重新操作");
-                    if (active().isPrivate && List.of("bookmark","removeBookmark","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","download","setAdBlock").contains(action))
+                    if (active().isPrivate && List.of("bookmark","removeBookmark","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","removeSearchQuery","clearSearchQueries","download","setAdBlock").contains(action))
                         throw new IllegalStateException("请切换到普通标签页后再管理收藏、历史、下载或过滤规则");
                     if (action.equals("settings") && viewportState.protectedWindow && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
                         throw new IllegalStateException("请等待无痕页完全关闭后再启用 WebView 调试");
@@ -1361,6 +1363,14 @@ public final class MainActivity extends Activity {
                 else for (JsonElement index : payload.getAsJsonArray("indices")) workspace.forget((String)history.get(index.getAsInt()).get("url"));
                 history.clear(); history.addAll(next);
                 historyRevision++; saveLocal(); changed(); return null;
+            }
+            case "removeSearchQuery":
+            case "clearSearchQueries": {
+                BrowserLibrary.checkRevision(payload,searchQueryRevision);
+                List<Map<String,Object>> next = action.equals("clearSearchQueries")
+                    ? List.of() : BrowserLibrary.removeQuery(searchQueries,payload.get("index"));
+                searchQueries.clear(); searchQueries.addAll(next);
+                searchQueryRevision++; saveLocal(); changed(); return null;
             }
             case "settings": updateSettings(payload); return null;
             case "previewUserScript": return UserScripts.parse(string(payload,"source","")).metadata();
@@ -1669,7 +1679,11 @@ public final class MainActivity extends Activity {
         // Remote inspection is strictly opt-in for this foreground session, even in debug APKs.
         settings.put("webDebugging",false);
         try { siteZoom.restore(preferences.getString("siteZoom","{}")); } catch (ClassCastException ignored) { }
-        readRecords("bookmarks",bookmarks,2000); readRecords("history",history,2000);
+        readRecords("bookmarks",bookmarks,2000); readRecords("history",history,BrowserLibrary.MAX_HISTORY);
+        try {
+            JsonArray savedQueries = SafeHttp.JSON.fromJson(preferences.getString("searchQueries","[]"),JsonArray.class);
+            searchQueries.addAll(BrowserLibrary.normalizeQueries(savedQueries));
+        } catch (Exception ignored) {}
     }
     private void readRecords(String key, List<Map<String,Object>> target, int limit) {
         try {
@@ -1681,8 +1695,12 @@ public final class MainActivity extends Activity {
                 JsonObject record = element.getAsJsonObject();
                 String url = string(record,"url",""); long time = (long)number(record,"time",0);
                 if (!SafeHttp.webUrl(url) || time <= 0) continue;
-                String folder = "bookmarks".equals(key) ? BrowserLibrary.restoredFolder(record) : "";
-                target.add(BrowserLibrary.record(url,cleanTitle(string(record,"title",""),url),time,folder));
+                if ("bookmarks".equals(key)) target.add(BrowserLibrary.record(url,cleanTitle(string(record,"title",""),url),time,BrowserLibrary.restoredFolder(record)));
+                else {
+                    Map<String,Object> row = BrowserLibrary.record(url,cleanTitle(string(record,"title",""),url),time,"");
+                    row.put("visits",BrowserLibrary.restoredVisits(record));
+                    target.add(row);
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -1704,7 +1722,7 @@ public final class MainActivity extends Activity {
             loadExisting(active());
         } finally { restoringSession = false; }
     }
-    private void saveLocal() { preferences.edit().putString("settings",SafeHttp.JSON.toJson(settings)).putString("bookmarks",SafeHttp.JSON.toJson(bookmarks)).putString("history",SafeHttp.JSON.toJson(history)).apply(); }
+    private void saveLocal() { preferences.edit().putString("settings",SafeHttp.JSON.toJson(settings)).putString("bookmarks",SafeHttp.JSON.toJson(bookmarks)).putString("history",SafeHttp.JSON.toJson(history)).putString("searchQueries",SafeHttp.JSON.toJson(searchQueries)).apply(); }
     private void saveSession() {
         if (active() != null && !active().isPrivate) lastNormalId = activeId;
         if (restoringSession || !Boolean.TRUE.equals(settings.get("restoreSession"))) return;
@@ -1714,11 +1732,15 @@ public final class MainActivity extends Activity {
     }
     private void recordHistory(Tab tab) {
         if (tab.isPrivate || !tabs.contains(tab) || !SafeHttp.webUrl(tab.url) || !tab.error.isEmpty() || tab.scriptBlocked || !tab.titleReady) return;
-        history.removeIf(item -> tab.url.equals(item.get("url")));
-        tab.lastVisit = BrowserLibrary.record(tab.url,tab.title,System.currentTimeMillis(),"");
-        history.add(0,tab.lastVisit);
-        while (history.size() > 2000) history.remove(history.size() - 1);
+        tab.lastVisit = BrowserLibrary.visit(history,tab.url,tab.title,System.currentTimeMillis());
         historyRevision++; saveLocal();
+    }
+    private void recordSearchQuery(String input, boolean isPrivate) {
+        if (isPrivate) return;
+        List<Map<String,Object>> next = BrowserLibrary.recordQuery(searchQueries,input,System.currentTimeMillis());
+        if (next == null) return;
+        searchQueries.clear(); searchQueries.addAll(next);
+        searchQueryRevision++; saveLocal();
     }
     private static String cleanTitle(String title, String url) { String value = title; if (value == null || value.isBlank()) { try { value = SafeHttp.url(url,false).host(); } catch (Exception e) { value = "新标签页"; } } value = value.replaceAll("[\\p{Cntrl}]", " "); return value.substring(0,Math.min(160,value.length())); }
     private static String string(JsonObject object,String key,String fallback) { try { if (object != null && object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isString()) return object.get(key).getAsString(); } catch (Exception ignored) {} return fallback; }

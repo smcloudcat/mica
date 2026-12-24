@@ -120,17 +120,54 @@ function searchTemplate(value) {
     throw new Error("搜索模板只允许不含用户名密码的 HTTP／HTTPS 地址，且 %s 不能位于域名中");
   return template;
 }
+const ENGINE_PREFIXES = {
+  "@bing": "bing",
+  "@ddg": "duckduckgo",
+  "@duckduckgo": "duckduckgo",
+  "@google": "google",
+};
+function enginePrefix(value) {
+  const text = String(value ?? "").trim();
+  const match = /^(@[a-z]+)\s+([\s\S]+)$/i.exec(text);
+  if (!match) return null;
+  const engine = ENGINE_PREFIXES[match[1].toLowerCase()];
+  if (!engine) return null;
+  const query = match[2].trim();
+  if (!query || query.length > 8192) return null;
+  return { engine, query };
+}
 function searchUrl(value, engine = "bing", template = "") {
+  const prefixed = enginePrefix(value);
+  if (prefixed) {
+    value = prefixed.query;
+    engine = prefixed.engine;
+    template = "";
+  }
   if (engine === "custom") {
     if (typeof template !== "string" || !template.trim())
       throw new Error("请先在设置中填写自定义搜索模板");
     return searchTemplate(template).replace("%s", encodeURIComponent(value));
   }
-  return (
-    (engine === "duckduckgo"
+  const base =
+    engine === "duckduckgo"
       ? "https://duckduckgo.com/?q="
-      : "https://www.bing.com/search?q=") + encodeURIComponent(value)
-  );
+      : engine === "google"
+        ? "https://www.google.com/search?q="
+        : "https://www.bing.com/search?q=";
+  return base + encodeURIComponent(value);
+}
+function isAddressInput(value) {
+  const v = String(value ?? "").trim();
+  if (!v || v.length > 8192) return false;
+  if (v === "mica://newtab") return true;
+  if (
+    /^(?:localhost|127(?:\.\d{1,3}){3}|\[[\da-f:]+\]|[^\s/:?#]+\.[^\s/:?#]+):\d+(?:[/?#]|$)/i.test(
+      v,
+    )
+  )
+    return true;
+  if (/^[a-z][a-z\d+.-]*:/i.test(v)) return true;
+  return /^(localhost|\[[\da-f:]+\]|[^\s/]+\.[^\s/]+)(:\d+)?([/?#]|$)/i.test(v);
 }
 function normalizeUrl(input, searchEngine = "bing", searchTemplateValue = "") {
   const value = String(input ?? "").trim();
@@ -144,12 +181,9 @@ function normalizeUrl(input, searchEngine = "bing", searchTemplateValue = "") {
   ) {
     candidate = `https://${candidate}`;
   } else if (!/^[a-z][a-z\d+.-]*:/i.test(candidate)) {
-    candidate =
-      /^(localhost|\[[\da-f:]+\]|[^\s/]+\.[^\s/]+)(:\d+)?([/?#]|$)/i.test(
-        candidate,
-      )
-        ? `https://${candidate}`
-        : searchUrl(value, searchEngine, searchTemplateValue);
+    candidate = isAddressInput(candidate)
+      ? `https://${candidate}`
+      : searchUrl(value, searchEngine, searchTemplateValue);
   }
   const url = new URL(candidate);
   if (
@@ -382,6 +416,8 @@ module.exports = {
   publicAddress,
   publicHostname,
   normalizeUrl,
+  isAddressInput,
+  enginePrefix,
   searchTemplate,
   searchUrl,
   httpUrl,

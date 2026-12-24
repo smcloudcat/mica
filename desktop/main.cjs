@@ -98,6 +98,7 @@ const { compileAdBlock, domain } = require("../shared/adblock.cjs");
 const library = require("./library.cjs");
 const { dueForAutoSleep, allowList: autoSleepAllowList, AUTO_SLEEP_MINUTES } = require("../shared/auto-sleep.cjs");
 const { selectionQuery, selectionSearchUrl } = require("../shared/selection.cjs");
+const browserHistory = require("../shared/history.cjs");
 const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
 const { contextMenuTemplate, MAX_COPY, MAX_TRANSLATE } = require("./context-menu.cjs");
 const pageFind = new PageFind(send);
@@ -121,6 +122,8 @@ let mainWindow = null,
     bookmarkRevision: 0,
     history: [],
     historyRevision: 0,
+    searchQueries: [],
+    searchQueryRevision: 0,
     downloads: [],
     profiles: [],
     proxy: { enabled: false, status: "未连接", coreAvailable: false },
@@ -220,7 +223,8 @@ function snapshot() {
       scriptCommands: userScriptCommands.get(tab.id) || [],
     })),
     bookmarks: state.bookmarks.slice(0, 2000),
-    history: state.history.slice(0, 5000),
+    history: state.history.slice(0, browserHistory.MAX_HISTORY),
+    searchQueries: state.searchQueries.slice(0, browserHistory.MAX_SEARCH_QUERIES),
   };
 }
 function emitSnapshot() {
@@ -646,6 +650,21 @@ function scheduleHistory() {
     () => atomicJson(dataPath("history.json"), state.history),
     450,
   );
+}
+function recordSearchQueries(input, isPrivate) {
+  if (isPrivate) return null;
+  const result = browserHistory.recordQuery(state.searchQueries, input);
+  if (!result || !result.changed) return null;
+  state.searchQueries = result.rows;
+  state.searchQueryRevision++;
+  atomicJson(dataPath("search-queries.json"), state.searchQueries);
+  return result.rows[0]?.text ?? null;
+}
+function replaceSearchQueries(next) {
+  atomicJson(dataPath("search-queries.json"), next);
+  state.searchQueries = next;
+  state.searchQueryRevision++;
+  emitSnapshot();
 }
 function saveBrowserState(bookmarks = state.bookmarks) {
   atomicJson(dataPath("browser.json"), { bookmarks, settings: state.settings });
@@ -1227,6 +1246,7 @@ function attachView(tab) {
       searchSelection: (text) => {
         try {
           const url = selectionSearchUrl(text, state.settings.searchEngine, state.settings.searchTemplate);
+          recordSearchQueries(text, !!tab.isPrivate);
           openSafe(url, !!tab.isPrivate);
         } catch { notify("无法搜索所选文字"); }
       },
@@ -1316,9 +1336,9 @@ function attachView(tab) {
     tab.error = "";
     lastVisit = undefined;
     if (!tab.isPrivate && url && validTabUrl(url)) {
-      lastVisit = { title: tab.title, url, time: Date.now() };
-      state.history.unshift(lastVisit);
-      state.history = dedupeHistory(state.history).slice(0, 5000);
+      const result = browserHistory.recordVisit(state.history, { url, title: tab.title, time: Date.now() });
+      state.history = result.rows;
+      lastVisit = result.visit;
       state.historyRevision++;
       scheduleHistory();
       saveSessionState();
@@ -1418,15 +1438,6 @@ function hostLabel(value) {
     return "新标签页";
   }
 }
-function dedupeHistory(items) {
-  const seen = new Set();
-  if (!Array.isArray(items)) return [];
-  return items.filter((item) => {
-    if (!item || typeof item.url !== "string" || !validTabUrl(item.url) || seen.has(item.url)) return false;
-    seen.add(item.url);
-    return true;
-  });
-}
 function activeTab() {
   return state.tabs.find((t) => t.id === state.activeId);
 }
@@ -1489,6 +1500,7 @@ async function navigateTab(tab, input) {
     state.settings.searchEngine,
     state.settings.searchTemplate,
   );
+  recordSearchQueries(input, tab.isPrivate);
   pageFind.stop(tab);
   tab.error = "";
   tab.blockedCount = 0;
@@ -2056,8 +2068,11 @@ function initializeState() {
         .slice(0, 2000)
         .map(({url,title,time,folder}) => ({ url, title, time, ...(typeof folder === 'string' && folder.trim() && folder.length <= 40 ? {folder:folder.trim()} : {}) }))
     : [];
-  state.history = dedupeHistory(loadJson(dataPath("history.json"), [])).slice(0,5000)
-    .map(({url,title,time}) => ({ url, title: typeof title === 'string' ? title : hostLabel(url), time: Number.isFinite(time) ? time : 0 }));
+  state.history = browserHistory.normalizeVisits(loadJson(dataPath("history.json"), []))
+    .filter(({url}) => validTabUrl(url))
+    .map(({url,title,time,visits}) => ({ url, title: typeof title === 'string' ? title : hostLabel(url), time, visits }))
+    .slice(0, browserHistory.MAX_HISTORY);
+  state.searchQueries = browserHistory.normalizeQueries(loadJson(dataPath("search-queries.json"), []));
   loadUserScripts();
   loadUserScriptValues();
   loadProfiles();
@@ -2148,6 +2163,7 @@ function createWindow() {
     saveSessionState();
     clearTimeout(historyWriteTimer);
     atomicJson(dataPath("history.json"), state.history);
+    atomicJson(dataPath("search-queries.json"), state.searchQueries);
   });
   owner.on("closed", () => {
     clearTimeout(showFallback);
@@ -2244,7 +2260,7 @@ async function dispatch(action, payload = {}) {
   }
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
-  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "download", "setAdBlock"].includes(action))
+  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "clearSearchQueries", "download", "setAdBlock"].includes(action))
     throw new Error("无痕页不能修改收藏、历史、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
@@ -2335,8 +2351,10 @@ async function dispatch(action, payload = {}) {
       if (action === 'searchSelection') {
         const raw = await wc.executeJavaScriptInIsolatedWorld(617, [{ code: '(window.getSelection && window.getSelection().toString()) || ""' }]);
         if (!isCurrent()) throw new Error('网页已变化，请重试');
-        const url = selectionSearchUrl(typeof raw === 'string' ? raw : '', state.settings.searchEngine, state.settings.searchTemplate);
+        const query = selectionQuery(typeof raw === 'string' ? raw : '');
+        const url = selectionSearchUrl(query, state.settings.searchEngine, state.settings.searchTemplate);
         if (!url) throw new Error('请先在网页中选中文字');
+        recordSearchQueries(query, false);
         const id = await newTab(undefined, false);
         const next = state.tabs.find(item => item.id === id);
         if (next && next.url === 'mica://newtab') void navigateTab(next, url).catch(() => notify('无法打开搜索页面'));
@@ -2486,6 +2504,13 @@ async function dispatch(action, payload = {}) {
     case "clearHistory":
       library.checkRevision(payload.revision, state.historyRevision);
       replaceHistory(action === "clearHistory" ? [] : library.removeRows(state.history, payload.indices), action === "clearHistory");
+      return null;
+    case "removeSearchQuery":
+    case "clearSearchQueries":
+      library.checkRevision(payload.revision, state.searchQueryRevision);
+      replaceSearchQueries(action === "clearSearchQueries"
+        ? []
+        : browserHistory.removeQuery(state.searchQueries, payload.index));
       return null;
     case "previewUserScript":
       return userScriptMetadata(parseUserScript(payload.source));

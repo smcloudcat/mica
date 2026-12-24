@@ -1,10 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp,
+  ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp,
   Download, ImagePlus, LayoutGrid, Minus, Palette, Pencil, Plus, RotateCcw, Search, ShieldCheck,
   Star, Trash2, Undo2, X,
 } from 'lucide-react';
 import { bridge } from './bridge';
+import HeroSearch from './HeroSearch';
 import { label, webAddress } from './library';
 import {
   defaultStartSettings, isWallpaperImage, MAX_LINKS, MAX_NAME, moveLink, presets, readStartSettings,
@@ -92,12 +93,7 @@ export function StartPage({ state, search, setSearch, navigate, openPanel, invok
         <Scene wallpaper={wallpaper} landscape={landscape} />
         <div className="start-content">
           {layout === 'standard' && <h1>{greeting.slice(0, split)}<span>{greeting.slice(split)}</span></h1>}
-          <form className="hero-search" role="search" onSubmit={event => { event.preventDefault(); navigate(search); }}>
-            <Search size={20} />
-            <input aria-label="搜索世界" placeholder={`用 ${engine} 搜索或输入网址`} value={search} enterKeyHint="search"
-              autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} onChange={event => setSearch(event.target.value)} />
-            <button type="submit" aria-label="开始搜索"><ArrowRight size={19} /></button>
-          </form>
+          <HeroSearch state={state} search={search} setSearch={setSearch} navigate={navigate} engine={engine} />
         </div>
       </section>
       <section className="start-links">
