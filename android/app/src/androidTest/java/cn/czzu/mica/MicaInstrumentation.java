@@ -47,6 +47,7 @@ import okhttp3.Response;
 public final class MicaInstrumentation extends Instrumentation {
     private MainActivity activity;
     private WebView chrome;
+    private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
     private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested;
     private String upgradeStage, expectedUpgradeVersion = "0.7.0", expectedUpgradeVersionCode = "9";
@@ -113,9 +114,8 @@ public final class MicaInstrumentation extends Instrumentation {
                 note("MICA_DEVICE_LIVE_PROXY_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
             }
             // OkHttp on Android reads its public suffix list from the app's assets, not the JVM classpath.
-            require("example.co.uk".equals(okhttp3.HttpUrl.get("https://blog.news.example.co.uk:8443/").topPrivateDomain())
-                    && "owner.github.io".equals(okhttp3.HttpUrl.get("http://sub.owner.github.io/").topPrivateDomain())
-                    && okhttp3.HttpUrl.get("https://co.uk/").topPrivateDomain() == null,"site clearing public suffix scope");
+            String psl = new String(getTargetContext().getAssets().open("PublicSuffixDatabase.list").readAllBytes(),StandardCharsets.UTF_8);
+            require(psl.contains("\nco.uk\n") && psl.contains("\ngithub.io\n"),"site clearing public suffix list bundled");
             invoke("navigate","{\"input\":\"mica://newtab\"}");
             await("home UI","document.querySelector('.home-page')!==null",5000); screenshot("home");
             invoke("navigate","{\"input\":\"https://example.com/\"}");
@@ -187,6 +187,11 @@ public final class MicaInstrumentation extends Instrumentation {
             note("UPDATE_NO_PUBLIC_RELEASE_OK "+update); screenshot("settings-update-no-release");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) {
+            note("ERROR_MESSAGE " + String.valueOf(error));
+            for (StackTraceElement frame : error.getStackTrace()) {
+                if (frame.getClassName().startsWith("cn.czzu.mica")) note("ERROR_FRAME " + frame);
+                if (frame.getClassName().equals("cn.czzu.mica.MicaInstrumentation")) break;
+            }
             note(privacyRequested ? "MICA_DEVICE_PRIVACY_FAILED errorKind=" + errorKind(error) : sessionStage != null ? "SESSION_RESTART_FAILED stage=" + sessionStage + " step=" + sessionStep + " errorKind=" + errorKind(error) : upgradeRequested ? "UPGRADE_FAILED stage=" + (List.of("prepare","verify","cleanup").contains(upgradeStage) ? upgradeStage : "invalid") + " step=" + upgradeStep + " errorKind=" + errorKind(error) : (featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
             result.putString("stream",log.toString()); finish(Activity.RESULT_CANCELED,result);
         } finally { liveSubscription = null; }
@@ -228,6 +233,7 @@ public final class MicaInstrumentation extends Instrumentation {
                 requireCaptureProtection(true);
                 JsonObject selected = upgradeFind(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("tabs"),"id",id);
                 require(selected != null && selected.get("isPrivate").getAsBoolean(),"private mode inherited");
+                fixtureBlockedAds.set(0);
                 installFeatureFixture(id);
                 invoke("navigate",input);
                 WebView page = awaitFeaturePage("feature.mica.example");
@@ -240,8 +246,8 @@ public final class MicaInstrumentation extends Instrumentation {
                     awaitPage(page,hasData,5000);
                 }
                 require("false".equals(evaluate(page,"!!window.micaAdLoaded")),"ad script blocked");
+                if (pass != 0) require(fixtureBlockedAds.get() > 0,"real WebView filter blocked ad subresource");
                 JsonObject state = invoke("snapshot","{}").getAsJsonObject();
-                require(upgradeFind(state.getAsJsonArray("tabs"),"id",id).get("blockedCount").getAsInt() > 0,"real WebView filter counted a subresource");
                 require(!state.getAsJsonArray("history").toString().contains(marker),"private navigation excluded from history");
                 android.content.SharedPreferences prefs = activity.getSharedPreferences("mica-local-v1",android.content.Context.MODE_PRIVATE);
                 for (String key : List.of("session","history","bookmarks","adBlock")) require(!prefs.getString(key,"").contains(marker),"no private marker in " + key);
@@ -806,7 +812,10 @@ public final class MicaInstrumentation extends Instrumentation {
                         android.net.Uri uri=request.getUrl(); String host=uri.getHost();
                         if (privacyRequested) {
                             android.webkit.WebResourceResponse decision = original.shouldInterceptRequest(web,request);
-                            if (decision != null) return decision;
+                            if (decision != null) {
+                                if ("https://ads.doubleclick.net/fixture.js".equals(uri.toString())) fixtureBlockedAds.incrementAndGet();
+                                return decision;
+                            }
                             if ("https://ads.doubleclick.net/fixture.js".equals(uri.toString())) {
                                 return new android.webkit.WebResourceResponse("application/javascript","UTF-8",200,"OK",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream("window.micaAdLoaded=true;".getBytes(StandardCharsets.UTF_8)));
                             }

@@ -29,11 +29,19 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.composer.Composer;
 import org.yaml.snakeyaml.events.AliasEvent;
 import org.yaml.snakeyaml.events.Event;
 import org.yaml.snakeyaml.events.NodeEvent;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.nodes.Tag;
+import org.yaml.snakeyaml.parser.ParserImpl;
+import org.yaml.snakeyaml.reader.StreamReader;
+import org.yaml.snakeyaml.resolver.Resolver;
 
 /** Standalone, loopback-bound mihomo process. Never uses Android VpnService or OS proxy settings. */
 final class MicaProxy {
@@ -75,15 +83,26 @@ final class MicaProxy {
     static Profile parseImport(String text, String name) throws Exception { return parse(text, name, true); }
     private static Profile parse(String text, String name, boolean excludeUnsafeTls) throws Exception {
         if (text == null || text.getBytes(StandardCharsets.UTF_8).length > SafeHttp.PROFILE_LIMIT) throw new IllegalArgumentException("订阅须小于 2 MB");
-        LoaderOptions options = new LoaderOptions(); options.setAllowDuplicateKeys(false); options.setMaxAliasesForCollections(0); options.setNestingDepthLimit(14); options.setCodePointLimit(SafeHttp.PROFILE_LIMIT);
-        Yaml yaml = new Yaml(new SafeConstructor(options));
-        int count = 0;
-        for (Event event : yaml.parse(new StringReader(text))) {
-            if (++count > 150000) throw new IllegalArgumentException("订阅结构过于复杂");
-            if (event instanceof AliasEvent || event instanceof NodeEvent && ((NodeEvent) event).getAnchor() != null) throw new IllegalArgumentException("为防止别名展开，不接受 YAML anchor／alias");
-        }
+        LoaderOptions options = new LoaderOptions();
+        options.setAllowDuplicateKeys(false); options.setMaxAliasesForCollections(0);
+        options.setNestingDepthLimit(14); options.setCodePointLimit(SafeHttp.PROFILE_LIMIT);
         Object loaded;
-        try { loaded = yaml.load(text); } catch (Exception e) { throw new IllegalArgumentException("Clash YAML 格式不正确或包含不安全结构"); }
+        try {
+            int count = 0;
+            org.yaml.snakeyaml.parser.Parser events = new ParserImpl(new StreamReader(new StringReader(text)), options);
+            while (events.peekEvent() != null) {
+                Event event = events.getEvent();
+                if (++count > 150000) throw new IllegalArgumentException("订阅结构过于复杂");
+                if (event instanceof AliasEvent || event instanceof NodeEvent && ((NodeEvent) event).getAnchor() != null)
+                    throw new IllegalArgumentException("为防止别名展开，不接受 YAML anchor／alias");
+            }
+            // SnakeYAML's BaseConstructor/TypeDescription reads Class.getPackage().getName(),
+            // which is null on Android DEX. Build a bounded plain-data tree directly from nodes,
+            // avoiding arbitrary Java tags and constructor reflection entirely.
+            Composer composer = new Composer(new ParserImpl(new StreamReader(new StringReader(text)), options), new Resolver(), options);
+            loaded = yamlValue(composer.getSingleNode(), 0);
+        } catch (IllegalArgumentException e) { throw e; }
+        catch (Exception e) { throw new IllegalArgumentException("Clash YAML 格式不正确或包含不安全结构"); }
         if (!(loaded instanceof Map)) throw new IllegalArgumentException("请提供 Clash YAML 节点订阅");
         Object proxies = ((Map<?, ?>) loaded).get("proxies");
         if (!(proxies instanceof List) || ((List<?>) proxies).isEmpty() || ((List<?>) proxies).size() > 3000) throw new IllegalArgumentException("订阅需包含 1–3000 个 proxies，不支持外部 provider 或 Base64 链接");
@@ -114,6 +133,47 @@ final class MicaProxy {
         }
         if (profile.nodes.isEmpty()) throw new IllegalArgumentException("订阅中的节点均要求关闭证书校验，已全部拒绝；请修复节点证书配置");
         profile.selected = String.valueOf(profile.nodes.get(0).get("name")); return profile;
+    }
+    private static Object yamlValue(Node node, int depth) {
+        if (node == null || depth > 14) throw new IllegalArgumentException("Clash YAML 结构过深");
+        Tag tag = node.getTag();
+        if (node instanceof ScalarNode) {
+            String value = ((ScalarNode) node).getValue();
+            if (Tag.NULL.equals(tag)) return null;
+            if (Tag.BOOL.equals(tag)) {
+                if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) return Boolean.valueOf(value);
+                throw new IllegalArgumentException("Clash YAML 布尔值无效");
+            }
+            if (Tag.INT.equals(tag)) {
+                try { return Integer.valueOf(value.replace("_", "")); }
+                catch (NumberFormatException bad) { throw new IllegalArgumentException("Clash YAML 整数无效"); }
+            }
+            if (Tag.FLOAT.equals(tag)) {
+                try { return Double.valueOf(value.replace("_", "")); }
+                catch (NumberFormatException bad) { throw new IllegalArgumentException("Clash YAML 数值无效"); }
+            }
+            if (Tag.STR.equals(tag)) return value;
+            throw new IllegalArgumentException("Clash YAML 包含不支持的标签");
+        }
+        if (node instanceof SequenceNode) {
+            if (!Tag.SEQ.equals(tag)) throw new IllegalArgumentException("Clash YAML 包含不支持的标签");
+            List<Object> list = new ArrayList<>();
+            for (Node item : ((SequenceNode) node).getValue()) list.add(yamlValue(item, depth + 1));
+            return list;
+        }
+        if (node instanceof MappingNode) {
+            if (!Tag.MAP.equals(tag)) throw new IllegalArgumentException("Clash YAML 包含不支持的标签");
+            Map<String, Object> map = new LinkedHashMap<>();
+            for (NodeTuple tuple : ((MappingNode) node).getValue()) {
+                if (!(tuple.getKeyNode() instanceof ScalarNode) || !Tag.STR.equals(tuple.getKeyNode().getTag()))
+                    throw new IllegalArgumentException("Clash YAML 键必须为字符串");
+                String key = ((ScalarNode) tuple.getKeyNode()).getValue();
+                if (map.containsKey(key)) throw new IllegalArgumentException("Clash YAML 包含重复键");
+                map.put(key, yamlValue(tuple.getValueNode(), depth + 1));
+            }
+            return map;
+        }
+        throw new IllegalArgumentException("Clash YAML 包含不支持的结构");
     }
     private static void boundedValue(Object value, int depth) {
         if (depth > 4) throw new IllegalArgumentException("节点参数嵌套过深");

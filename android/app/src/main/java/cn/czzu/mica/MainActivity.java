@@ -1131,9 +1131,9 @@ public final class MainActivity extends Activity {
                         updateSettings(payload); confirmWebDebugging(id);
                     } else if (List.of("download","importProfile","removeProfile","connectProxy","disconnectProxy","selectNode","checkUpdate").contains(action)) {
                         if (action.equals("download")) requestNotifications();
-                        operations.execute(() -> { try { Object value = asyncDispatch(action,payload); reply(id,value,null); } catch (Exception error) { reply(id,null,SafeHttp.error(error)); } });
+                        operations.execute(() -> { try { Object value = asyncDispatch(action,payload); reply(id,value,null); } catch (Throwable error) { reply(id,null,SafeHttp.error(error)); } });
                     } else reply(requestId, dispatch(action,payload), null);
-                } catch (Exception error) { if (requestId != null) reply(requestId,null,SafeHttp.error(error)); }
+                } catch (Throwable error) { if (requestId != null) reply(requestId,null,SafeHttp.error(error)); }
             });
         }
     }
