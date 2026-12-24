@@ -700,7 +700,7 @@ public final class MicaInstrumentation extends Instrumentation {
 
             JsonObject payload = new JsonObject(); payload.addProperty("source",source);
             JsonObject preview = invoke("previewUserScript",payload.toString()).getAsJsonObject();
-            require(preview.size() == 5 && !preview.has("source") && !preview.has("id") && !preview.has("enabled"),"preview returns only supported metadata");
+            require(preview.size() == 7 && !preview.has("source") && !preview.has("id") && !preview.has("enabled"),"preview returns only supported metadata");
             require(preview.getAsJsonArray("matches").size() == 1 && "https://feature.mica.example/*".equals(preview.getAsJsonArray("matches").get(0).getAsString()),"preview preserves exact host match pattern");
             JsonObject unsafe = new JsonObject(); unsafe.addProperty("source",source.replace("@grant none","@grant GM_xmlhttpRequest")); reject("previewUserScript",unsafe.toString());
             int before = invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("scripts").size();
@@ -708,7 +708,7 @@ public final class MicaInstrumentation extends Instrumentation {
             require(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("scripts").size() == before,"native cancel does not install");
             JsonObject installed = invokeDialog("installUserScript",payload.toString(),true).getAsJsonObject(); scriptId = installed.get("id").getAsString();
             require(UserScripts.validId(scriptId) && !installed.get("enabled").getAsBoolean() && !installed.has("source"),"confirmed install is disabled with random private id");
-            require(new UserScripts(activity.getFilesDir()).snapshot().size() == before + 1,"private store persists confirmed install");
+            require(new UserScripts(activity.getFilesDir(), scriptRuntime()).snapshot().size() == before + 1,"private store persists confirmed install");
             note("FEATURE_NATIVE_SCRIPT_CONFIRM_OK");
 
             testTab = invoke("newTab","{}").getAsString(); require(testId(testTab),"feature tab id is valid");
@@ -726,7 +726,7 @@ public final class MicaInstrumentation extends Instrumentation {
             invoke("reload","{}"); awaitPage(page,"document.documentElement&&document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")==='1'",25000);
             note("FEATURE_SCRIPT_INJECTED_ON_RELOAD");
             String expected = pageUrl(page); AtomicReference<String> repeat = new AtomicReference<>();
-            runOnMainSync(() -> { try { repeat.set(((UserScripts)privateField(activity,"userScripts")).injection(expected)); } catch (Exception error) { throw new IllegalStateException(error); } });
+            runOnMainSync(() -> { try { repeat.set(((UserScripts)privateField(activity,"userScripts")).injection(expected, new java.util.LinkedHashMap<>())); } catch (Exception error) { throw new IllegalStateException(error); } });
             evaluate(page,repeat.get());
             require("\"1\"".equals(evaluate(page,"document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")")),"script runs only once per document");
             require("\"undefined\"".equals(evaluate(page,"typeof window.GM_xmlhttpRequest")),"no privileged GM networking API is supplied");
@@ -743,7 +743,7 @@ public final class MicaInstrumentation extends Instrumentation {
             page = awaitFeaturePage("feature-other.mica.example"); awaitPage(page,"location.hostname==='feature-other.mica.example'&&document.readyState==='complete'&&document.body&&document.body.innerText.includes('Mica in-memory feature fixture')",10000);
             require("null".equals(evaluate(page,"document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")")),"wrong host does not receive the script");
             require("\"undefined\"".equals(evaluate(page,"typeof window.MicaAndroid")),"wrong host also has no native bridge");
-            require("".equals(new UserScripts(activity.getFilesDir()).injection("https://appassets.androidplatform.net/assets/web/index.html")),"trusted UI is never an injection target");
+            require("".equals(new UserScripts(activity.getFilesDir(), scriptRuntime()).injection("https://appassets.androidplatform.net/assets/web/index.html", new java.util.LinkedHashMap<>())),"trusted UI is never an injection target");
             for (JsonElement item : invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("scripts")) require(!item.getAsJsonObject().has("source"),"snapshot never exposes source after toggles");
             note("FEATURE_USER_SCRIPT_EXECUTION_OK"); featureStep = "complete";
         } finally {
@@ -830,8 +830,13 @@ public final class MicaInstrumentation extends Instrumentation {
     }
     private JsonObject featureSettings() throws Exception { return invoke("snapshot","{}").getAsJsonObject().getAsJsonObject("settings"); }
     private boolean nativeDebugging() throws Exception { AtomicBoolean value = new AtomicBoolean(); runOnMainSync(() -> { try { value.set((Boolean) privateField(activity,"webDebuggingEnabled")); } catch (Exception error) { throw new IllegalStateException(error); } }); return value.get(); }
+    private String scriptRuntime() {
+        try (java.io.InputStream input = activity.getAssets().open("userscript-runtime.js")) {
+            return SafeHttp.text(SafeHttp.limited(input, 65536));
+        } catch (Exception error) { throw new AssertionError("userscript runtime asset missing", error); }
+    }
     private JsonObject ownStoredScript(String id) {
-        for (Map<String,Object> value : new UserScripts(activity.getFilesDir()).snapshot()) if (id.equals(value.get("id"))) return SafeHttp.JSON.toJsonTree(value).getAsJsonObject();
+        for (Map<String,Object> value : new UserScripts(activity.getFilesDir(), scriptRuntime()).snapshot()) if (id.equals(value.get("id"))) return SafeHttp.JSON.toJsonTree(value).getAsJsonObject();
         throw new AssertionError("feature script is absent from private storage");
     }
     private void assertFeatureTheme(String selected, boolean dark) throws Exception {
