@@ -209,6 +209,7 @@ final class MicaDownloads {
                 else item.segments.add(new Segment(0, size > 0 ? size - 1 : -1));
                 try (RandomAccessFile out = new RandomAccessFile(partial(item), "rw")) { if (size > 0) out.setLength(size); }
             } else { long done = 0; for (Segment segment : item.segments) done += segment.done; item.bytes.set(done); }
+            resetSampling(item, System.currentTimeMillis());
             item.connections = item.segments.size(); save(); owner.changed();
             final OkHttpClient actualClient = client; final String actualTarget = target, actualValidator = validator;
             if (item.ranged) {
@@ -287,9 +288,11 @@ final class MicaDownloads {
             }
         }
     }
+    static long speed(long bytes, long lastBytes, long elapsedMs) { return Math.max(0L, (bytes - lastBytes) * 1000 / Math.max(1L, elapsedMs)); }
+    static void resetSampling(Item item, long now) { item.lastBytes = item.bytes.get(); item.lastSample = now; item.speed = 0; }
     private void sample(Item item) {
         long now = System.currentTimeMillis();
-        synchronized (item) { if (now - item.lastSample < 500) return; long bytes = item.bytes.get(); item.speed = (bytes - item.lastBytes) * 1000 / Math.max(1, now - item.lastSample); item.lastBytes = bytes; item.lastSample = now; item.received = bytes;
+        synchronized (item) { if (now - item.lastSample < 500) return; long bytes = item.bytes.get(); item.speed = speed(bytes, item.lastBytes, now - item.lastSample); item.lastBytes = bytes; item.lastSample = now; item.received = bytes;
             item.samples.add(item.speed); while (item.samples.size() > 40) item.samples.remove(0); }
         owner.changed(); postNotification();
     }
