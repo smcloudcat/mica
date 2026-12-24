@@ -41,7 +41,7 @@ test("userscript limits and minimal metadata are explicit and source is never ev
   const source = sourceFor([], "throw new Error('not evaluated');");
   assert.deepEqual(parseUserScript(source), {
     name: "Safe example", version: "1.0", description: "",
-    matches: ["https://example.com/*"], excludeMatches: [], grants: [], runAt: "document-end", source,
+    matches: ["https://example.com/*"], excludeMatches: [], requires: [], grants: [], runAt: "document-end", source,
   });
 });
 
@@ -94,7 +94,7 @@ test("metadata sizes count UTF-8 source bytes and reject malformed Unicode and s
 });
 
 test("privileged, unsupported and unknown metadata are rejected rather than silently emulated", () => {
-  for (const key of ["require", "resource", "connect", "updateURL", "downloadURL", "include", "exclude",
+  for (const key of ["resource", "connect", "updateURL", "downloadURL", "include", "exclude",
     "author", "license", "homepageURL", "icon", "unwrap", "inject-into", "unknown"]) {
     assert.throws(() => parseUserScript(sourceFor([`// @${key} https://example.org/a`])), /不支持/);
   }
@@ -281,7 +281,7 @@ test("desktop actions use native cancel-default confirmation, default-off isolat
   const { api, dir, dialog } = desktopHarness(t);
   const source = sourceFor();
   const preview = await api.dispatch("previewUserScript", { source });
-  assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "grants", "matches", "name", "runAt", "version"]);
+  assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "grants", "matches", "name", "requires", "runAt", "version"]);
   assert.equal(await api.dispatch("installUserScript", { source }), null);
   assert.equal(api.snapshot().scripts.length, 0);
   assert.equal(fs.existsSync(path.join(dir, "userscripts.json")), false);

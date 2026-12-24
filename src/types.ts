@@ -47,6 +47,7 @@ export type UserScriptMetadata = {
   description: string;
   matches: string[];
   excludeMatches: string[];
+  requires: string[];
   grants: string[];
   runAt: string;
 };

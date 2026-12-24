@@ -60,6 +60,8 @@ function readMetadata(value: unknown): UserScriptMetadata {
     !data.matches.every((pattern) => typeof pattern === "string") ||
     !Array.isArray(data.excludeMatches) ||
     !data.excludeMatches.every((pattern) => typeof pattern === "string") ||
+    !Array.isArray(data.requires) ||
+    !data.requires.every((url) => typeof url === "string") ||
     !Array.isArray(data.grants) ||
     !data.grants.every((grant) => typeof grant === "string") ||
     typeof data.runAt !== "string"
@@ -71,6 +73,7 @@ function readMetadata(value: unknown): UserScriptMetadata {
     description: data.description,
     matches: [...data.matches] as string[],
     excludeMatches: [...data.excludeMatches] as string[],
+    requires: [...data.requires] as string[],
     grants: [...data.grants] as string[],
     runAt: data.runAt,
   };
@@ -96,6 +99,16 @@ function Patterns({ metadata }: { metadata: UserScriptMetadata }) {
             ))
           ) : (
             <span>未声明排除范围</span>
+          )}
+        </dd>
+      </div>
+      <div>
+        <dt>依赖脚本 · @require</dt>
+        <dd>
+          {metadata.requires.length ? (
+            metadata.requires.map((url, index) => <code key={`${index}-${url}`}>{url}</code>)
+          ) : (
+            <span>无</span>
           )}
         </dd>
       </div>
@@ -412,7 +425,7 @@ export default function UserScriptsPanel({
         <Shield size={17} />
         <div>
           <strong>轻量用户脚本，不是 Chrome 扩展</strong>
-          <p>仅在普通 HTTP(S) 网页的顶层页面中，以普通页面 JavaScript 权限运行，不提供原生桥或文件系统。支持声明的 GM_* 子集：GM_getValue／GM_setValue／GM_deleteValue（每脚本最多 256 KiB 本机存储）、GM_addStyle、GM_addElement、GM_registerMenuCommand（命令显示在页面工具中）。@run-at 支持 document-start／document-end／document-idle；Android 的 document-start 取决于系统 WebView，不支持时回退到页面加载后执行。不支持 @require、@resource、GM_xmlhttpRequest 等网络或特权接口。</p>
+          <p>仅在普通 HTTP(S) 网页的顶层页面中，以普通页面 JavaScript 权限运行，不提供原生桥或文件系统。支持声明的 GM_* 子集：GM_getValue／GM_setValue／GM_deleteValue（每脚本最多 256 KiB 本机存储）、GM_addStyle、GM_addElement、GM_registerMenuCommand（命令显示在页面工具中）。@run-at 支持 document-start／document-end／document-idle；Android 的 document-start 取决于系统 WebView，不支持时回退到页面加载后执行。@require 支持公网 HTTPS 地址（最多 6 条、单个 128 KiB、总计 256 KiB），仅在确认安装时下载并保存在本机，之后运行不再联网；不支持 @resource、远程更新、GM_xmlhttpRequest 等网络或特权接口。</p>
           <p>安装后默认关闭。启用、停用或删除后，需要重新加载网页；删除脚本会同时清除它的 GM 存储。脚本与网页共享主世界，请勿在脚本存储中保存高敏感密钥。</p>
         </div>
       </div>

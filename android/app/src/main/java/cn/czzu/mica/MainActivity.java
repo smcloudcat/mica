@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
     private PageSave pageSave;
     private VideoRoom videoRoom;
     private String videoProgram, videoRequest, sleepRequest;
-    private boolean autoSleepBusy, scriptValuesWarned;
+    private boolean autoSleepBusy, scriptValuesWarned, scriptInstallBusy;
     private long lastBackgroundScriptPoll;
     private String selectionRequest;
     private boolean pipCover;
@@ -1399,7 +1399,7 @@ public final class MainActivity extends Activity {
     private void scriptsChanged() { refreshAllUserScripts(); changed(); toast("脚本设置已保存；当前页面中的既有效果可能需刷新后才会移除或更新"); }
     private void confirmUserScriptInstall(String source, String requestId) {
         if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) throw new IllegalStateException("请在浏览器前台确认安装");
-        if (pendingInstall != null || pendingDebugging != null || pendingSiteClear != null) throw new IllegalStateException("请先处理当前原生确认框");
+        if (pendingInstall != null || pendingDebugging != null || pendingSiteClear != null || scriptInstallBusy) throw new IllegalStateException("请先处理当前原生确认框");
         UserScripts.Parsed parsed = UserScripts.parse(source); userScripts.checkInstall();
         StringBuilder details = new StringBuilder("名称：").append(parsed.name).append("\n版本：").append(parsed.version);
         if (!parsed.description.isEmpty()) details.append("\n说明：").append(parsed.description);
@@ -1408,16 +1408,46 @@ public final class MainActivity extends Activity {
         if (!parsed.excludeMatches.isEmpty()) { details.append("\n排除规则（原文）：\n"); for (String pattern : parsed.excludeMatches) details.append(pattern).append('\n'); }
         details.append("\nGM 能力：").append(parsed.grants.isEmpty() ? "未声明（仅普通网页权限）" : String.join("、", parsed.grants)).append('\n');
         details.append("执行时机：@run-at ").append(parsed.runAt).append(parsed.runAt.equals("document-start") ? "（取决于系统 WebView 支持，不支持时回退到页面加载后）" : "").append('\n');
+        if (!parsed.requires.isEmpty()) {
+            details.append("\n依赖脚本（确认后立即从 HTTPS 公网地址下载并保存；最多 6 个，单个 128 KiB、总计 256 KiB；之后运行不再联网下载）：\n");
+            for (String url : parsed.requires) details.append(url).append('\n');
+        }
         details.append("\n风险：脚本可读取、更改并通过网页自身网络权限发送匹配网站的数据；脚本与网页处于同一执行环境，不与网站隔离。Mica 不提供原生桥、文件或特权联网权限；仅提供上述声明的有限 GM_* 接口，脚本数据只保存在本机（每脚本最多 256 KiB），删除脚本会清除其存储。仅安装你审查并信任的源码。\n\n安装后默认禁用，需另行启用并刷新网页；取消不会安装。");
         final boolean[] replied = {false};
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("安装用户脚本？").setMessage(details.toString())
             .setNegativeButton("取消",(d,w) -> {})
             .setPositiveButton("安装（默认禁用）",(d,w) -> {
                 if (replied[0]) return; replied[0] = true;
-                try {
-                    if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) { reply(requestId,null,null); return; }
-                    Object installed = userScripts.install(parsed); scriptsChanged(); reply(requestId,installed,null);
-                } catch (Exception error) { reply(requestId,null,SafeHttp.error(error)); }
+                if (!foreground || destroyed || !UI_URL.equals(ui.getUrl())) { reply(requestId,null,null); return; }
+                if (parsed.requires.isEmpty()) {
+                    try {
+                        Object installed = userScripts.install(parsed); scriptsChanged(); reply(requestId,installed,null);
+                    } catch (Exception error) { reply(requestId,null,SafeHttp.error(error)); }
+                    return;
+                }
+                scriptInstallBusy = true;
+                operations.execute(() -> {
+                    try {
+                        List<UserScripts.Require> fetched = new ArrayList<>();
+                        int total = 0;
+                        for (String url : parsed.requires) {
+                            byte[] bytes = SafeHttp.fetchPublic(url, UserScripts.REQUIRE_BYTES, "application/javascript, text/javascript, text/plain, */*", "Mica/" + BuildConfig.VERSION_NAME + " userscript");
+                            String body = UserScripts.decodeRequire(bytes);
+                            total += UserScripts.utf8Size(body);
+                            if (total > UserScripts.REQUIRES_TOTAL) throw new IllegalArgumentException("依赖脚本总大小超过 256 KiB 上限");
+                            fetched.add(new UserScripts.Require(url, UserScripts.sha256(body), body));
+                        }
+                        main.post(() -> {
+                            scriptInstallBusy = false;
+                            try {
+                                if (!foreground || destroyed || ui == null || !UI_URL.equals(ui.getUrl())) { reply(requestId,null,"请在浏览器前台确认安装"); return; }
+                                Object installed = userScripts.install(parsed, fetched); scriptsChanged(); reply(requestId,installed,null);
+                            } catch (Exception error) { reply(requestId,null,SafeHttp.error(error)); }
+                        });
+                    } catch (Exception error) {
+                        main.post(() -> { scriptInstallBusy = false; reply(requestId,null,SafeHttp.error(error)); });
+                    }
+                });
             }).create();
         pendingInstall = dialog;
         dialog.setOnDismissListener(d -> { pendingInstall = null; if (!replied[0]) { replied[0] = true; reply(requestId,null,null); } });

@@ -700,7 +700,7 @@ public final class MicaInstrumentation extends Instrumentation {
 
             JsonObject payload = new JsonObject(); payload.addProperty("source",source);
             JsonObject preview = invoke("previewUserScript",payload.toString()).getAsJsonObject();
-            require(preview.size() == 7 && !preview.has("source") && !preview.has("id") && !preview.has("enabled"),"preview returns only supported metadata");
+            require(preview.size() == 8 && !preview.has("source") && !preview.has("id") && !preview.has("enabled"),"preview returns only supported metadata");
             require(preview.getAsJsonArray("matches").size() == 1 && "https://feature.mica.example/*".equals(preview.getAsJsonArray("matches").get(0).getAsString()),"preview preserves exact host match pattern");
             JsonObject unsafe = new JsonObject(); unsafe.addProperty("source",source.replace("@grant none","@grant GM_xmlhttpRequest")); reject("previewUserScript",unsafe.toString());
             int before = invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("scripts").size();

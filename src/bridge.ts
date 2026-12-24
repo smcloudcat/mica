@@ -47,7 +47,7 @@ function previewUserScript(source: unknown): UserScriptMetadata {
   const header = source.replace(/^\uFEFF/, '').match(/^\/\/\s*==UserScript==\s*\r?\n([\s\S]*?)\r?\n\/\/\s*==\/UserScript==/);
   if (!header) throw new Error('基础预览需要源码开头的标准 // ==UserScript== 元数据头。完整校验请使用原生应用。');
   const fields = new Map<string, string[]>();
-  const allowed = new Set(['name', 'version', 'description', 'namespace', 'match', 'exclude-match', 'grant', 'run-at', 'noframes']);
+  const allowed = new Set(['name', 'version', 'description', 'namespace', 'match', 'exclude-match', 'require', 'grant', 'run-at', 'noframes']);
   for (const line of header[1].split(/\r?\n/)) {
     if (!/^\/\//.test(line)) throw new Error('元数据头中的每行都应使用 // 注释。');
     const field = line.match(/^\/\/\s*@([\w-]+)(?:\s+(.*?))?\s*$/);
@@ -71,8 +71,16 @@ function previewUserScript(source: unknown): UserScriptMetadata {
   const runAt = fields.get('run-at')?.[0] ?? 'document-end';
   if (!['document-start', 'document-end', 'document-idle'].includes(runAt))
     throw new Error('仅支持 document-start、document-end 或 document-idle。');
+  const requires = fields.get('require') ?? [];
+  if (requires.length > 6) throw new Error('基础预览最多支持 6 条 @require。');
+  for (const url of requires) {
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { throw new Error('@require 需要完整的 HTTPS 地址。'); }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash || url.length > 1024)
+      throw new Error('基础预览仅支持不含凭据与片段的 HTTPS @require 地址。');
+  }
   return { name, version: fields.get('version')?.[0] ?? '', description: fields.get('description')?.[0] ?? '',
-    matches, excludeMatches, grants: [...new Set(grants.filter(value => value !== 'none'))], runAt };
+    matches, excludeMatches, requires, grants: [...new Set(grants.filter(value => value !== 'none'))], runAt };
 }
 const preview: NativeBridge = {
   async invoke(action, payload = {}) {

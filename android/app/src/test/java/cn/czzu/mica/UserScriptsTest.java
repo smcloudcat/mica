@@ -40,7 +40,7 @@ public class UserScriptsTest {
         UserScripts.Parsed parsed = UserScripts.parse(text);
         assertEquals("示例",parsed.name); assertEquals("2.0",parsed.version); assertEquals(text,parsed.source);
         assertEquals("document-idle",parsed.runAt); assertEquals(1,parsed.excludeMatches.size());
-        Map<String,Object> metadata = parsed.metadata(); assertEquals(7,metadata.size());
+        Map<String,Object> metadata = parsed.metadata(); assertEquals(8,metadata.size());
         assertFalse(metadata.containsKey("source")); assertFalse(metadata.containsKey("id")); assertFalse(metadata.containsKey("enabled"));
         assertTrue(((List<?>) metadata.get("grants")).isEmpty());
         UserScripts.Parsed defaults = UserScripts.parse(valid()); assertEquals("1.0",defaults.version); assertEquals("",defaults.description);
@@ -55,7 +55,7 @@ public class UserScriptsTest {
         reject(null);
     }
     @Test public void rejectsUnsupportedPermissionsAndUnknownMetadata() {
-        for (String directive : new String[]{"require https://example.com/library.js", "resource icon https://example.com/icon.png", "connect *",
+        for (String directive : new String[]{"resource icon https://example.com/icon.png", "connect *",
             "updateURL https://example.com/update", "downloadURL https://example.com/script", "include *", "exclude *", "author A", "license MIT",
             "homepageURL https://example.com/", "grant GM_xmlhttpRequest", "grant GM_notification", "grant", "run-at", "run-at DOMContentLoaded", "noframes true", "Name Upper"})
             reject(source("// @" + directive + "\n",""));
@@ -139,7 +139,7 @@ public class UserScriptsTest {
     @Test public void installedScriptsUseRandomIdsAndStayDisabledWithSourcePrivate() throws Exception {
         UserScripts scripts = store(); Map<String,Object> installed = scripts.install(UserScripts.parse(valid()));
         String id = (String) installed.get("id"); assertTrue(UserScripts.validId(id)); assertEquals(Boolean.FALSE,installed.get("enabled"));
-        assertFalse(installed.containsKey("source")); assertEquals(9,installed.size()); assertEquals("",scripts.injection("https://example.com/", new java.util.LinkedHashMap<>()));
+        assertFalse(installed.containsKey("source")); assertEquals(10,installed.size()); assertEquals("",scripts.injection("https://example.com/", new java.util.LinkedHashMap<>()));
         assertTrue(file().isFile()); assertTrue(storedText().contains("source"));
         assertEquals(scripts.snapshot(),store().snapshot());
     }

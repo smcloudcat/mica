@@ -120,7 +120,7 @@ Android 测试 APK 的 `privacyTest=true` 是独立选用的离线仪器化分�
 
 开发者模式默认关闭。Windows 的 F12／Ctrl+Shift+I 与「检查当前网页」只检查当前 HTTP(S) 网页，不向网页提供原生桥。Android 可在开发者模式下单独开启本次会话的 WebView 调试；这会开放**所有 WebView（含浏览器 UI）**给已授权的调试电脑，应仅在信任的本机 USB 调试环境使用。退到后台、重启或关闭开发者模式后自动关闭，不会把发布 APK 标成 debuggable。
 
-插件首版是双端 `.user.js` 用户脚本，**不是 Chrome 商店扩展，也不是完整 Tampermonkey/GM 运行环境**。支持粘贴源码、预览名称/匹配网站/GM 能力/执行时机、原生安装确认、默认禁用、逐项启停和移除。Windows 另支持选取本地脚本文件，Android 可粘贴文本。每个脚本最多 256 KiB、最多 50 个。支持 `@match`／`@exclude-match`、`@grant none` 或有限的 GM 子集（`GM_getValue`、`GM_setValue`、`GM_deleteValue`、`GM_addStyle`、`GM_addElement`、`GM_registerMenuCommand`，仅提供脚本声明并确认的能力），以及 `@run-at document-start`／`document-end`／`document-idle`。不执行 `@require`、`@resource`、远程更新、`GM_xmlhttpRequest` 等网络或特权接口。
+插件首版是双端 `.user.js` 用户脚本，**不是 Chrome 商店扩展，也不是完整 Tampermonkey/GM 运行环境**。支持粘贴源码、预览名称/匹配网站/GM 能力/执行时机、原生安装确认、默认禁用、逐项启停和移除。Windows 另支持选取本地脚本文件，Android 可粘贴文本。每个脚本最多 256 KiB、最多 50 个。支持 `@match`／`@exclude-match`、`@grant none` 或有限的 GM 子集（`GM_getValue`、`GM_setValue`、`GM_deleteValue`、`GM_addStyle`、`GM_addElement`、`GM_registerMenuCommand`，仅提供脚本声明并确认的能力），`@run-at document-start`／`document-end`／`document-idle`，以及受控 `@require`（公网 HTTPS、不含凭据或片段、最多 6 条、单个 128 KiB、总计 256 KiB；仅在原生确认安装时下载并按 SHA-256 校验后保存在本机，之后运行不再联网，依赖代码排在主脚本之前执行）。不执行 `@resource`、远程更新、`GM_xmlhttpRequest` 等网络或特权接口。
 
 `@run-at document-start` 在 Windows 由隔离预加载脚本于页面脚本之前执行；Android 依赖系统 WebView 的 document-start 支持，不支持时回退到页面加载后执行。`GM_getValue`／`GM_setValue`／`GM_deleteValue` 使用按脚本隔离的本机存储（值须可序列化为 JSON，键名 1–128 字符、每脚本最多 256 个键和 256 KiB、总量 8 MiB），约 1–2 秒内自动保存；损坏或超限的数据文件会原样保留并暂停写入。`GM_addStyle` 与 `GM_addElement` 只操作当前页面 DOM；`GM_registerMenuCommand` 注册的命令显示在「页面工具 → 用户脚本命令」中，重新加载网页后需重新注册。删除脚本会同时清除它的存储数据。
 

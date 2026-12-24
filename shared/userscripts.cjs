@@ -14,6 +14,10 @@ const MAX_USER_SCRIPT_VALUE_BYTES = 256 * 1024;
 const MAX_USER_SCRIPT_VALUES_BYTES = 8 * 1024 * 1024;
 const MAX_USER_SCRIPT_VALUE_KEYS = 256;
 const MAX_USER_SCRIPT_VALUE_KEY_LENGTH = 128;
+const MAX_USER_SCRIPT_REQUIRES = 6;
+const MAX_USER_SCRIPT_REQUIRE_BYTES = 128 * 1024;
+const MAX_USER_SCRIPT_REQUIRES_TOTAL = 256 * 1024;
+const MAX_USER_SCRIPT_REQUIRE_URL = 1024;
 const USER_SCRIPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const RUNTIME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SUPPORTED_GRANTS = [
@@ -23,7 +27,7 @@ const SUPPORTED_GRANTS = [
 const RUN_AT = ["document-start", "document-end", "document-idle"];
 const METADATA_KEYS = new Set([
   "name", "version", "description", "namespace", "match", "exclude-match",
-  "grant", "run-at", "noframes",
+  "require", "grant", "run-at", "noframes",
 ]);
 const LOCAL_SUFFIXES = [
   "localhost", "local", "internal", "home", "lan", "localdomain",
@@ -58,15 +62,20 @@ function parseMatchPattern(value) {
   return { scheme: parts[1], host, path: parts[3] };
 }
 
+function validUnicode(value) {
+  return !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value);
+}
+
 function parseUserScript(source) {
   if (typeof source !== "string" || !source ||
       Buffer.byteLength(source, "utf8") > MAX_USER_SCRIPT_BYTES)
     throw new Error("用户脚本须为不超过 256 KiB 的 UTF-8 文本");
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(source))
+  if (!validUnicode(source))
     throw new Error("用户脚本包含无效的 Unicode 字符");
   const metadata = Object.create(null);
   const matches = [];
   const excludeMatches = [];
+  const requires = [];
   const grants = [];
   const seenGrants = new Set();
   let grantNone = false;
@@ -111,6 +120,12 @@ function parseUserScript(source) {
               throw new Error("@match 和 @exclude-match 各最多 64 条");
             parseMatchPattern(value);
             list.push(value);
+          } else if (key === "require") {
+            if (requires.length >= MAX_USER_SCRIPT_REQUIRES)
+              throw new Error("@require 最多 6 条");
+            const normalized = requireUrl(value);
+            if (requires.includes(normalized)) throw new Error("@require 不能重复");
+            requires.push(normalized);
           } else if (key === "grant") {
             if (value !== "none" && !SUPPORTED_GRANTS.includes(value))
               throw new Error("不支持该 @grant；仅支持 none、GM_getValue、GM_setValue、GM_deleteValue、GM_addStyle、GM_addElement、GM_registerMenuCommand");
@@ -148,9 +163,52 @@ function parseUserScript(source) {
     matches,
     excludeMatches,
     grants,
+    requires,
     runAt: metadata["run-at"] || "document-end",
     source,
   };
+}
+
+function requireUrl(value) {
+  if (typeof value !== "string" || !value || value.length > MAX_USER_SCRIPT_REQUIRE_URL)
+    throw new Error("@require 地址为空或过长");
+  const url = userScriptUrl(value);
+  if (!url || url.protocol !== "https:")
+    throw new Error("@require 仅支持不含凭据的公网 HTTPS 地址");
+  if (url.hash) throw new Error("@require 地址不能包含片段");
+  return url.href;
+}
+
+function validateUserScriptRequires(parsed, stored) {
+  const urls = Array.isArray(parsed?.requires) ? parsed.requires : [];
+  if (!urls.length) {
+    if (stored !== undefined && stored !== null && (!Array.isArray(stored) || stored.length))
+      throw new Error("用户脚本依赖数据无效");
+    return [];
+  }
+  if (!Array.isArray(stored) || stored.length !== urls.length)
+    throw new Error("用户脚本缺少依赖数据");
+  let total = 0;
+  return stored.map((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+        entry.url !== urls[index] || typeof entry.source !== "string" ||
+        typeof entry.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.sha256) ||
+        !entry.source || !validUnicode(entry.source))
+      throw new Error("用户脚本依赖数据无效");
+    const bytes = Buffer.byteLength(entry.source, "utf8");
+    if (bytes > MAX_USER_SCRIPT_REQUIRE_BYTES) throw new Error("用户脚本依赖超过 128 KiB 上限");
+    if (crypto.createHash("sha256").update(entry.source, "utf8").digest("hex") !== entry.sha256)
+      throw new Error("用户脚本依赖校验失败");
+    total += bytes;
+    if (total > MAX_USER_SCRIPT_REQUIRES_TOTAL) throw new Error("用户脚本依赖总大小超过 256 KiB 上限");
+    return { url: entry.url, sha256: entry.sha256, source: entry.source };
+  });
+}
+
+function combinedSource(parsed, stored) {
+  const entries = validateUserScriptRequires(parsed, stored);
+  if (!entries.length) return parsed.source;
+  return `${entries.map((entry) => entry.source).join("\n;\n")}\n;\n${parsed.source}`;
 }
 
 // This is a syntactic destination boundary, not a DNS resolution or a network sandbox.
@@ -358,7 +416,7 @@ function buildUserScriptInjection(script, value, options = {}) {
   if (script.enabled !== true || !url || !matchesUserScript(parsed, url.href)) return "";
   const nonce = nonceValue(options.nonce);
   const entry = {
-    id: script.id, nonce, source: parsed.source, grants: parsed.grants,
+    id: script.id, nonce, source: combinedSource(parsed, script.requireData), grants: parsed.grants,
     values: normalizeValues(options.values), runAt: parsed.runAt,
   };
   // Source stays inside a JSON string until all guards pass. A malformed/hostile source cannot
@@ -376,10 +434,12 @@ function buildDocumentStartInjection(scripts, value, options = {}) {
     let parsed;
     try { parsed = parseUserScript(script.source); } catch { continue; }
     if (parsed.runAt !== "document-start" || !matchesUserScript(parsed, url.href)) continue;
+    let source;
+    try { source = combinedSource(parsed, script.requireData); } catch { continue; }
     entries.push({
       id: script.id,
       nonce: nonceValue(readOption(options.nonces, script.id)),
-      source: parsed.source,
+      source,
       grants: parsed.grants,
       values: normalizeValues(readOption(options.values, script.id)),
       runAt: parsed.runAt,
@@ -396,7 +456,7 @@ function buildUserScriptStartHandler(script, options = {}) {
   const entry = {
     id: script.id,
     nonce: nonceValue(options.nonce),
-    source: parsed.source,
+    source: combinedSource(parsed, script.requireData),
     grants: parsed.grants,
     values: normalizeValues(options.values),
     patterns: [...parsed.matches],
@@ -432,6 +492,10 @@ module.exports = {
   parsePollResult,
   applyScriptValueChanges,
   validateUserScriptValueRecords,
+  validateUserScriptRequires,
+  combinedSource,
+  requireUrl,
+  userScriptUrl,
   MAX_USER_SCRIPTS,
   MAX_USER_SCRIPT_BYTES,
   MAX_USER_SCRIPT_METADATA_BYTES,
@@ -442,6 +506,10 @@ module.exports = {
   MAX_USER_SCRIPT_VALUES_BYTES,
   MAX_USER_SCRIPT_VALUE_KEYS,
   MAX_USER_SCRIPT_VALUE_KEY_LENGTH,
+  MAX_USER_SCRIPT_REQUIRES,
+  MAX_USER_SCRIPT_REQUIRE_BYTES,
+  MAX_USER_SCRIPT_REQUIRES_TOTAL,
+  MAX_USER_SCRIPT_REQUIRE_URL,
   SUPPORTED_GRANTS,
   USER_SCRIPT_ID,
 };

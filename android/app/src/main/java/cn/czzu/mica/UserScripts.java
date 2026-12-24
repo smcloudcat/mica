@@ -21,6 +21,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -49,6 +50,10 @@ final class UserScripts {
     static final int VALUE_KEYS = 256;
     static final int VALUE_KEY_LENGTH = 128;
     static final int COMMAND_LIMIT = 20;
+    static final int REQUIRE_LIMIT = 6;
+    static final int REQUIRE_BYTES = 128 * 1024;
+    static final int REQUIRES_TOTAL = 256 * 1024;
+    static final int REQUIRE_URL_LENGTH = 1024;
     static final List<String> GRANTS = List.of("GM_getValue", "GM_setValue", "GM_deleteValue", "GM_addStyle", "GM_addElement", "GM_registerMenuCommand");
     private static final List<String> RUN_AT = List.of("document-start", "document-end", "document-idle");
     private static final String START = "// ==UserScript==", END = "// ==/UserScript==";
@@ -68,12 +73,13 @@ final class UserScripts {
 
     static final class Parsed {
         final String name, version, description, source, runAt;
-        final List<String> matches, excludeMatches, grants;
+        final List<String> matches, excludeMatches, grants, requires;
         private final List<MatchPattern> includeRules, excludeRules;
         private Parsed(String name, String version, String description, String source, String runAt,
-                       List<String> matches, List<String> excludes, List<String> grants) {
+                       List<String> matches, List<String> excludes, List<String> grants, List<String> requires) {
             this.name = name; this.version = version; this.description = description; this.source = source; this.runAt = runAt;
             this.matches = List.copyOf(matches); this.excludeMatches = List.copyOf(excludes); this.grants = List.copyOf(grants);
+            this.requires = List.copyOf(requires);
             includeRules = new ArrayList<>(); excludeRules = new ArrayList<>();
             for (String pattern : matches) includeRules.add(parsePattern(pattern));
             for (String pattern : excludes) excludeRules.add(parsePattern(pattern));
@@ -82,7 +88,7 @@ final class UserScripts {
             Map<String,Object> value = new LinkedHashMap<>();
             value.put("name",name); value.put("version",version); value.put("description",description);
             value.put("matches",new ArrayList<>(matches)); value.put("excludeMatches",new ArrayList<>(excludeMatches));
-            value.put("grants",new ArrayList<>(grants)); value.put("runAt",runAt);
+            value.put("grants",new ArrayList<>(grants)); value.put("requires",new ArrayList<>(requires)); value.put("runAt",runAt);
             return value;
         }
         boolean matches(String raw) {
@@ -92,15 +98,40 @@ final class UserScripts {
             return false;
         }
     }
+    static final class Require {
+        final String url, sha256, source;
+        Require(String url, String sha256, String source) { this.url = url; this.sha256 = sha256; this.source = source; }
+    }
     static final class Script {
         final String id;
         final boolean enabled;
         final Parsed parsed;
-        private Script(String id, boolean enabled, Parsed parsed) { this.id = id; this.enabled = enabled; this.parsed = parsed; }
+        final List<Require> requires;
+        private Script(String id, boolean enabled, Parsed parsed, List<Require> requires) {
+            this.id = id; this.enabled = enabled; this.parsed = parsed; this.requires = List.copyOf(requires);
+        }
         Map<String,Object> summary() {
             Map<String,Object> value = parsed.metadata(); value.put("id",id); value.put("enabled",enabled); return value;
         }
-        private Map<String,Object> stored() { return Map.of("id",id,"enabled",enabled,"source",parsed.source); }
+        private Map<String,Object> stored() {
+            Map<String,Object> value = new LinkedHashMap<>();
+            value.put("id",id); value.put("enabled",enabled); value.put("source",parsed.source);
+            if (!requires.isEmpty()) {
+                List<Map<String,Object>> list = new ArrayList<>();
+                for (Require require : requires) {
+                    Map<String,Object> entry = new LinkedHashMap<>();
+                    entry.put("url",require.url); entry.put("sha256",require.sha256); entry.put("source",require.source); list.add(entry);
+                }
+                value.put("requires", list);
+            }
+            return value;
+        }
+        private String effectiveSource() {
+            if (requires.isEmpty()) return parsed.source;
+            StringBuilder combined = new StringBuilder();
+            for (Require require : requires) combined.append(require.source).append("\n;\n");
+            return combined.append(parsed.source).toString();
+        }
     }
     static final class StartScript {
         final String scriptId;
@@ -154,13 +185,20 @@ final class UserScripts {
         requireWritable(); if (scripts.size() >= SCRIPT_LIMIT) throw new IllegalStateException("最多安装 50 个用户脚本，请先移除旧项目");
     }
     synchronized Map<String,Object> install(Parsed parsed) throws IOException {
+        if (parsed == null || !parsed.requires.isEmpty()) throw new IllegalArgumentException("用户脚本缺少依赖数据");
+        return install(parsed, List.of());
+    }
+    synchronized Map<String,Object> install(Parsed parsed, List<Require> requires) throws IOException {
         checkInstall();
-        Script script = new Script(UUID.randomUUID().toString(),false,parse(parsed.source));
+        if (parsed == null) throw new IllegalArgumentException("用户脚本无效");
+        Parsed fresh = parse(parsed.source);
+        List<Require> checked = validateRequires(fresh, requires);
+        Script script = new Script(UUID.randomUUID().toString(),false,fresh,checked);
         List<Script> next = new ArrayList<>(scripts); next.add(script); persist(next); scripts = next; return script.summary();
     }
     synchronized void setEnabled(String id, boolean enabled) throws IOException {
         requireWritable(); int index = index(id); List<Script> next = new ArrayList<>(scripts); Script old = next.get(index);
-        next.set(index,new Script(old.id,enabled,old.parsed)); persist(next); scripts = next;
+        next.set(index,new Script(old.id,enabled,old.parsed,old.requires)); persist(next); scripts = next;
     }
     synchronized void remove(String id) throws IOException {
         requireWritable(); int index = index(id); List<Script> next = new ArrayList<>(scripts); next.remove(index); persist(next); scripts = next;
@@ -178,6 +216,49 @@ final class UserScripts {
     static boolean validNonce(String value) { return value != null && RUNTIME_ID.matcher(value).matches(); }
     static boolean validValueKey(String key) { return key != null && !key.isEmpty() && key.length() <= VALUE_KEY_LENGTH; }
     private static long valueBytes(JsonElement value) { return JSON.toJson(value).getBytes(StandardCharsets.UTF_8).length; }
+    static String sha256(String source) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest) hex.append(String.format(Locale.ROOT,"%02x", value & 255));
+            return hex.toString();
+        } catch (Exception unavailable) { throw new IllegalStateException("无法校验脚本依赖"); }
+    }
+    static String decodeRequire(byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || bytes.length > REQUIRE_BYTES) throw new IllegalArgumentException("依赖脚本为空或超过 128 KiB 上限");
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException invalid) { throw new IllegalArgumentException("依赖脚本不是有效的 UTF-8 文本"); }
+        if (text.startsWith("\ufeff")) text = text.substring(1);
+        if (text.isBlank()) throw new IllegalArgumentException("依赖脚本为空");
+        if (utf8Size(text) > REQUIRE_BYTES) throw new IllegalArgumentException("依赖脚本超过 128 KiB 上限");
+        return text;
+    }
+    private static List<Require> validateRequires(Parsed parsed, List<Require> stored) {
+        List<String> urls = parsed.requires;
+        if (urls.isEmpty()) {
+            if (stored != null && !stored.isEmpty()) throw new IllegalArgumentException("用户脚本依赖数据无效");
+            return List.of();
+        }
+        if (stored == null || stored.size() != urls.size()) throw new IllegalArgumentException("用户脚本缺少依赖数据");
+        List<Require> result = new ArrayList<>();
+        int total = 0;
+        for (int i = 0; i < urls.size(); i++) {
+            Require entry = stored.get(i);
+            if (entry == null || !urls.get(i).equals(entry.url) || entry.sha256 == null || !entry.sha256.matches("[0-9a-f]{64}")
+                    || entry.source == null || entry.source.isEmpty()) throw new IllegalArgumentException("用户脚本依赖数据无效");
+            int bytes;
+            try { bytes = utf8Size(entry.source); } catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("用户脚本依赖数据无效"); }
+            if (bytes > REQUIRE_BYTES) throw new IllegalArgumentException("用户脚本依赖超过 128 KiB 上限");
+            if (!sha256(entry.source).equals(entry.sha256)) throw new IllegalArgumentException("用户脚本依赖校验失败");
+            total += bytes;
+            if (total > REQUIRES_TOTAL) throw new IllegalArgumentException("用户脚本依赖总大小超过 256 KiB 上限");
+            result.add(entry);
+        }
+        return result;
+    }
 
     private List<List<Object>> valuePairs(String scriptId) {
         List<List<Object>> pairs = new ArrayList<>();
@@ -189,7 +270,7 @@ final class UserScripts {
     }
     private Map<String,Object> entry(Script script, String nonce, boolean start) {
         Map<String,Object> entry = new LinkedHashMap<>();
-        entry.put("id",script.id); entry.put("nonce",nonce); entry.put("source",script.parsed.source);
+        entry.put("id",script.id); entry.put("nonce",nonce); entry.put("source",script.effectiveSource());
         entry.put("grants",new ArrayList<>(script.parsed.grants)); entry.put("values",valuePairs(script.id));
         if (start) {
             entry.put("patterns",new ArrayList<>(script.parsed.matches)); entry.put("excludeMatches",new ArrayList<>(script.parsed.excludeMatches));
@@ -346,7 +427,7 @@ final class UserScripts {
 
     static Parsed parse(String source) {
         if (source == null || utf8Size(source) > SOURCE_LIMIT) throw new IllegalArgumentException("用户脚本限 256 KiB UTF-8 文本");
-        Map<String,String> singles = new LinkedHashMap<>(); List<String> matches = new ArrayList<>(), excludes = new ArrayList<>();
+        Map<String,String> singles = new LinkedHashMap<>(); List<String> matches = new ArrayList<>(), excludes = new ArrayList<>(), requires = new ArrayList<>();
         List<String> grants = new ArrayList<>(); Set<String> seenGrants = new HashSet<>(); boolean grantNone = false;
         int offset = source.startsWith("\ufeff") ? 1 : 0, metadataBytes = offset == 1 ? 3 : 0; boolean started = false, ended = false;
         while (offset <= source.length()) {
@@ -374,6 +455,11 @@ final class UserScripts {
                         List<String> target = key.equals("match") ? matches : excludes;
                         if (target.size() >= PATTERN_LIMIT) throw new IllegalArgumentException("每类匹配规则最多 64 条");
                         parsePattern(value); target.add(value);
+                    } else if (key.equals("require")) {
+                        if (requires.size() >= REQUIRE_LIMIT) throw new IllegalArgumentException("@require 最多 6 条");
+                        String normalized = requireUrl(value);
+                        if (requires.contains(normalized)) throw new IllegalArgumentException("@require 不能重复");
+                        requires.add(normalized);
                     } else if (key.equals("grant")) {
                         if (value.length() > 64) throw new IllegalArgumentException("用户脚本元数据字段过长");
                         if (!value.equals("none") && !GRANTS.contains(value)) throw new IllegalArgumentException("不支持该 @grant；仅支持有限的 GM_* 子集");
@@ -406,7 +492,15 @@ final class UserScripts {
         if (!singles.containsKey("name") || matches.isEmpty()) throw new IllegalArgumentException("用户脚本必须有一个 @name 及至少一个 @match");
         if (grantNone && !grants.isEmpty()) throw new IllegalArgumentException("@grant none 不能与 GM_* 权限同时声明");
         return new Parsed(singles.get("name"),singles.getOrDefault("version","1.0"),singles.getOrDefault("description",""),source,
-            singles.getOrDefault("run-at","document-end"),matches,excludes,grants);
+            singles.getOrDefault("run-at","document-end"),matches,excludes,grants,requires);
+    }
+
+    private static String requireUrl(String value) {
+        if (value == null || value.isEmpty() || value.length() > REQUIRE_URL_LENGTH) throw new IllegalArgumentException("@require 地址为空或过长");
+        HttpUrl target = safeTarget(value);
+        if (target == null || !target.isHttps()) throw new IllegalArgumentException("@require 仅支持不含凭据的公网 HTTPS 地址");
+        if (target.fragment() != null) throw new IllegalArgumentException("@require 地址不能包含片段");
+        return target.toString();
     }
 
     private static MatchPattern parsePattern(String value) {
@@ -506,19 +600,45 @@ final class UserScripts {
             reader.setStrictness(Strictness.STRICT); reader.beginArray();
             while (reader.hasNext()) {
                 if (values.size() >= SCRIPT_LIMIT) throw new IOException(STORE_ERROR);
-                reader.beginObject(); Set<String> keys = new HashSet<>(); String id = null, source = null; Boolean enabled = null;
+                reader.beginObject(); Set<String> keys = new HashSet<>(); String id = null, source = null; Boolean enabled = null; List<Require> requires = null;
                 while (reader.hasNext()) {
                     String key = reader.nextName(); if (!keys.add(key)) throw new IOException(STORE_ERROR);
                     switch (key) {
                         case "id": if (reader.peek() != JsonToken.STRING) throw new IOException(STORE_ERROR); id = reader.nextString(); break;
                         case "source": if (reader.peek() != JsonToken.STRING) throw new IOException(STORE_ERROR); source = reader.nextString(); break;
                         case "enabled": if (reader.peek() != JsonToken.BOOLEAN) throw new IOException(STORE_ERROR); enabled = reader.nextBoolean(); break;
+                        case "requires": {
+                            if (reader.peek() != JsonToken.BEGIN_ARRAY) throw new IOException(STORE_ERROR);
+                            List<Require> list = new ArrayList<>();
+                            reader.beginArray();
+                            while (reader.hasNext()) {
+                                if (list.size() >= REQUIRE_LIMIT || reader.peek() != JsonToken.BEGIN_OBJECT) throw new IOException(STORE_ERROR);
+                                reader.beginObject(); Set<String> fields = new HashSet<>(); String url = null, hash = null, body = null;
+                                while (reader.hasNext()) {
+                                    String name = reader.nextName(); if (!fields.add(name)) throw new IOException(STORE_ERROR);
+                                    switch (name) {
+                                        case "url": if (reader.peek() != JsonToken.STRING) throw new IOException(STORE_ERROR); url = reader.nextString(); break;
+                                        case "sha256": if (reader.peek() != JsonToken.STRING) throw new IOException(STORE_ERROR); hash = reader.nextString(); break;
+                                        case "source": if (reader.peek() != JsonToken.STRING) throw new IOException(STORE_ERROR); body = reader.nextString(); break;
+                                        default: throw new IOException(STORE_ERROR);
+                                    }
+                                }
+                                reader.endObject();
+                                if (url == null || hash == null || body == null) throw new IOException(STORE_ERROR);
+                                list.add(new Require(url,hash,body));
+                            }
+                            reader.endArray();
+                            requires = list;
+                            break;
+                        }
                         default: throw new IOException(STORE_ERROR);
                     }
                 }
                 reader.endObject();
                 if (!validId(id) || !ids.add(id) || source == null || enabled == null) throw new IOException(STORE_ERROR);
-                values.add(new Script(id,enabled,parse(source)));
+                Parsed parsed = parse(source);
+                List<Require> checked = validateRequires(parsed, requires == null ? List.of() : requires);
+                values.add(new Script(id,enabled,parsed,checked));
             }
             reader.endArray(); if (reader.peek() != JsonToken.END_DOCUMENT) throw new IOException(STORE_ERROR);
         } catch (IllegalArgumentException | IllegalStateException error) { throw new IOException(STORE_ERROR); }

@@ -175,7 +175,7 @@
   function runScript(script, index) {
     if (!script || typeof script !== 'object' || typeof script.id !== 'string' || !UUID.test(script.id) ||
         typeof script.nonce !== 'string' || !UUID.test(script.nonce) || typeof script.source !== 'string' ||
-        bytes(script.source) > 262144) return 'skipped';
+        bytes(script.source) > 614400) return 'skipped';
     var marker = '__mica_userscript_' + script.id;
     if (Object.prototype.hasOwnProperty.call(document, marker)) return 'skipped';
     var registryKey = '__mica_userscript_rt_' + script.nonce;

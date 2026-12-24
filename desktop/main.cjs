@@ -80,10 +80,15 @@ const {
   parsePollResult,
   applyScriptValueChanges,
   validateUserScriptValueRecords,
+  validateUserScriptRequires,
+  userScriptUrl,
   MAX_USER_SCRIPTS,
   MAX_USER_SCRIPT_STORAGE_BYTES,
   MAX_USER_SCRIPT_VALUES_BYTES,
   MAX_USER_SCRIPT_VALUE_BYTES,
+  MAX_USER_SCRIPT_REQUIRES,
+  MAX_USER_SCRIPT_REQUIRE_BYTES,
+  MAX_USER_SCRIPT_REQUIRES_TOTAL,
   USER_SCRIPT_ID,
 } = require("../shared/userscripts.cjs");
 const { DownloadManager } = require("./downloads.cjs");
@@ -145,6 +150,7 @@ const { limits: DOWNLOAD_LIMITS } = require("./rate.cjs");
 // Code is kept separately from the public state/snapshot and from browser settings.
 let userScripts = [];
 let userScriptStorageBlocked = false;
+let userScriptInstallBusy = false;
 let userScriptValues = new Map();
 let userScriptValuesBlocked = false;
 let userScriptValuesWarned = false;
@@ -240,6 +246,7 @@ function userScriptMetadata(script) {
     matches: [...script.matches],
     excludeMatches: [...script.excludeMatches],
     grants: [...(script.grants || [])],
+    requires: [...(script.requires || [])],
     runAt: script.runAt || "document-end",
   };
 }
@@ -256,7 +263,9 @@ function validateUserScriptRecords(records) {
         ids.has(record.id) || typeof record.enabled !== "boolean")
       throw new Error("用户脚本存储记录无效或 ID 重复");
     ids.add(record.id);
-    return { id: record.id, enabled: record.enabled, ...parseUserScript(record.source) };
+    const parsed = parseUserScript(record.source);
+    const requireData = validateUserScriptRequires(parsed, record.requireData ?? record.requires);
+    return { id: record.id, enabled: record.enabled, ...parsed, ...(requireData.length ? { requireData } : {}) };
   });
 }
 function loadUserScripts() {
@@ -291,7 +300,9 @@ function saveUserScripts(next) {
   if (userScriptStorageBlocked)
     throw new Error("用户脚本存储损坏或超限，已保留原文件；请先备份并修复 userscripts.json");
   const validated = validateUserScriptRecords(next);
-  const records = validated.map(({ id, enabled, source }) => ({ id, enabled, source }));
+  const records = validated.map(({ id, enabled, source, requireData }) => ({
+    id, enabled, source, ...(requireData?.length ? { requires: requireData } : {}),
+  }));
   const text = JSON.stringify(records);
   if (Buffer.byteLength(text, "utf8") > MAX_USER_SCRIPT_STORAGE_BYTES)
     throw new Error("用户脚本存储超过 16 MiB 限制");
@@ -378,39 +389,110 @@ function warnUserScriptValuesOnce() {
   userScriptValuesWarned = true;
   notify("用户脚本数据未能保存；请检查本地存储文件或 8 MiB 上限。");
 }
+async function fetchUserScriptRequire(url) {
+  if (!partition) throw new Error("网络尚未就绪，请稍后重试");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await partition.fetch(url, {
+      redirect: "follow",
+      signal: controller.signal,
+      headers: { Accept: "application/javascript, text/javascript, text/plain, */*" },
+    });
+    if (!response.ok) throw new Error(`依赖下载失败（HTTP ${response.status}）：${url}`);
+    const finalUrl = userScriptUrl(response.url || url);
+    if (!finalUrl || finalUrl.protocol !== "https:")
+      throw new Error(`依赖被重定向到不安全或本地地址：${url}`);
+    const type = (response.headers.get("content-type") || "").toLowerCase();
+    if (type.startsWith("text/html")) throw new Error(`依赖地址返回了网页而非脚本：${url}`);
+    const declared = Number(response.headers.get("content-length") || 0);
+    if (declared > MAX_USER_SCRIPT_REQUIRE_BYTES) throw new Error(`依赖脚本超过 128 KiB 上限：${url}`);
+    if (!response.body) throw new Error(`依赖响应为空：${url}`);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_USER_SCRIPT_REQUIRE_BYTES) {
+        try { await reader.cancel(); } catch {}
+        throw new Error(`依赖脚本超过 128 KiB 上限：${url}`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+    const bytes = Buffer.concat(chunks, size);
+    if (!bytes.length) throw new Error(`依赖脚本为空：${url}`);
+    let text;
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    catch { throw new Error(`依赖脚本不是有效的 UTF-8 文本：${url}`); }
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    if (!text.trim()) throw new Error(`依赖脚本为空：${url}`);
+    return { url, sha256: crypto.createHash("sha256").update(text, "utf8").digest("hex"), source: text };
+  } catch (error) {
+    if (error?.name === "AbortError" || error?.name === "TimeoutError") throw new Error(`依赖下载超时：${url}`);
+    if (error instanceof Error && /^[\u4e00-\u9fff]/.test(error.message)) throw error;
+    throw new Error(`依赖下载失败，请检查网络或代理设置：${url}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function fetchUserScriptRequires(urls) {
+  const result = [];
+  let total = 0;
+  for (const url of urls) {
+    const entry = await fetchUserScriptRequire(url);
+    total += Buffer.byteLength(entry.source, "utf8");
+    if (total > MAX_USER_SCRIPT_REQUIRES_TOTAL) throw new Error("依赖脚本总大小超过 256 KiB 上限");
+    result.push(entry);
+  }
+  return result;
+}
 async function installUserScript(source) {
   const parsed = parseUserScript(source);
   if (userScriptStorageBlocked) throw new Error("用户脚本存储未通过校验，请先修复原文件");
   if (userScripts.length >= MAX_USER_SCRIPTS) throw new Error("用户脚本最多安装 50 个，请先移除一些脚本");
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: "warning",
-    title: "安装用户脚本",
-    message: `是否安装用户脚本“${parsed.name}”？`,
-    detail: [
-      "此脚本可以读取、修改和发送匹配网站的数据，并非与网站隔离的沙箱；只应安装您已审阅且信任的代码。",
-      "它使用网站主世界的普通网页权限，不提供 Node、预加载或原生 API；这不是 Chrome 扩展。",
-      parsed.grants.length
-        ? `声明的 GM 能力：${parsed.grants.join("、")}（仅限这些接口；数据只保存在本机，每脚本最多 256 KiB）。`
-        : "未声明 GM 能力（@grant none 或省略）。",
-      `执行时机：@run-at ${parsed.runAt}${parsed.runAt === "document-start" ? "（尽早执行；Android 取决于系统 WebView 支持）" : ""}。所有脚本仅在顶层 HTTP／HTTPS 网页运行；仅做主机语法及字面 IP 检查，不保证域名解析为公网地址。`,
-      "启用、关闭或移除后都需要重新加载网页；不能撤销当前页面中已执行的 JavaScript。",
-      "",
-      "匹配网站／路径：", ...parsed.matches,
-      ...(parsed.excludeMatches.length ? ["", "排除网站／路径：", ...parsed.excludeMatches] : []),
-    ].join("\n"),
-    buttons: ["取消", "安装（默认关闭）"],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true,
-  });
-  if (response !== 1) return null;
-  // Another confirmation may have completed while this native dialog was open.
-  if (userScripts.length >= MAX_USER_SCRIPTS) throw new Error("用户脚本数量已达 50 个上限");
-  const script = { id: crypto.randomUUID(), enabled: false, ...parsed };
-  saveUserScripts([...userScripts, script]);
-  emitSnapshot();
-  notify("用户脚本已安装，默认关闭；启用后请重新加载网页。");
-  return userScriptSummary(script);
+  if (userScriptInstallBusy) throw new Error("请先完成当前脚本安装");
+  userScriptInstallBusy = true;
+  try {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title: "安装用户脚本",
+      message: `是否安装用户脚本“${parsed.name}”？`,
+      detail: [
+        "此脚本可以读取、修改和发送匹配网站的数据，并非与网站隔离的沙箱；只应安装您已审阅且信任的代码。",
+        "它使用网站主世界的普通网页权限，不提供 Node、预加载或原生 API；这不是 Chrome 扩展。",
+        parsed.grants.length
+          ? `声明的 GM 能力：${parsed.grants.join("、")}（仅限这些接口；数据只保存在本机，每脚本最多 256 KiB）。`
+          : "未声明 GM 能力（@grant none 或省略）。",
+        `执行时机：@run-at ${parsed.runAt}${parsed.runAt === "document-start" ? "（尽早执行；Android 取决于系统 WebView 支持）" : ""}。所有脚本仅在顶层 HTTP／HTTPS 网页运行；仅做主机语法及字面 IP 检查，不保证域名解析为公网地址。`,
+        ...(parsed.requires.length ? [
+          "",
+          "确认后将立即下载并保存以下依赖脚本（仅 HTTPS 公网地址，最多 6 个，单个 128 KiB、总计 256 KiB；之后运行不再联网下载）：",
+          ...parsed.requires,
+        ] : []),
+        "启用、关闭或移除后都需要重新加载网页；不能撤销当前页面中已执行的 JavaScript。",
+        "",
+        "匹配网站／路径：", ...parsed.matches,
+        ...(parsed.excludeMatches.length ? ["", "排除网站／路径：", ...parsed.excludeMatches] : []),
+      ].join("\n"),
+      buttons: ["取消", "安装（默认关闭）"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (response !== 1) return null;
+    const requireData = parsed.requires.length ? await fetchUserScriptRequires(parsed.requires) : [];
+    // Another confirmation may have completed while this native dialog or dependency download was active.
+    if (userScripts.length >= MAX_USER_SCRIPTS) throw new Error("用户脚本数量已达 50 个上限");
+    const script = { id: crypto.randomUUID(), enabled: false, ...parsed, ...(requireData.length ? { requireData } : {}) };
+    saveUserScripts([...userScripts, script]);
+    emitSnapshot();
+    notify("用户脚本已安装，默认关闭；启用后请重新加载网页。");
+    return userScriptSummary(script);
+  } finally {
+    userScriptInstallBusy = false;
+  }
 }
 async function injectUserScripts(tab) {
   if (tab.isPrivate) return;
@@ -2533,7 +2615,10 @@ async function featureTest() {
       "document.body.dataset.micaFeature=window.__micaPageMarker;",
     ].join("\n");
     const preview = await dispatch("previewUserScript", { source });
-    assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "grants", "matches", "name", "runAt", "version"]);
+    assert.deepEqual(Object.keys(preview).sort(), ["description", "excludeMatches", "grants", "matches", "name", "requires", "runAt", "version"]);
+    const requirePreview = await dispatch("previewUserScript", { source: source.replace("// @grant none", "// @require https://cdn.example.org/lib.js\n// @grant none") });
+    assert.deepEqual(requirePreview.requires, ["https://cdn.example.org/lib.js"]);
+    await assert.rejects(dispatch("previewUserScript", { source: source.replace("// @grant none", "// @require http://127.0.0.1/x.js\n// @grant none") }), /HTTPS/);
     assert.equal(await dispatch("installUserScript", { source }), null);
     assert.equal(snapshot().scripts.length, 0);
     confirmInstall = true;
