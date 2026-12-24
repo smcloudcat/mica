@@ -3222,6 +3222,22 @@ select {
 .start-hero .hero-menu .address-manage { min-height: 40px; background: transparent; }
 .start-hero .hero-menu .address-manage:hover { background: var(--accent-soft); }
 .library-quick-search { margin-top: 10px; }
+.credential-editor { margin-top: 14px; }
+.credential-password-row { display: flex; align-items: center; gap: 6px; }
+.credential-password-row input { flex: 1; min-width: 0; }
+.credential-note { grid-column: 1 / -1; }
+.credential-note-text { color: var(--sub); }
+.credential-generator { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
+.credential-generator label { display: flex; flex-direction: row; align-items: center; gap: 5px; }
+.library-edit .credential-generator input[type="number"] { width: 58px; min-width: 0; height: 34px; padding-inline: 8px; }
+.library-edit .credential-generator input[type="checkbox"] { width: 16px; min-width: 0; height: 16px; padding: 0; accent-color: var(--accent); }
+.credentials-panel .collection-item { flex-wrap: wrap; padding: 12px 12px 12px 14px; gap: 10px; }
+.credentials-panel .credential-main { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 200px; }
+.credentials-panel .credential-main > div { min-width: 0; }
+.credentials-panel .credential-main strong, .credentials-panel .credential-main small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.credentials-panel .credential-main small { font-size: 11px; color: var(--sub); margin-top: 4px; }
+.credential-badge { font-style: normal; font-size: 10px; margin-left: 8px; padding: 2px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--text); vertical-align: middle; }
+.credentials-panel .credential-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .library-filter { margin-top: 20px; }
 .library-search,.library select,.library-edit input { min-width: 0; border: 1px solid var(--line); background: var(--solid); border-radius: 10px; padding-inline: 13px; height: 44px; font-size: 13px; }
 .library-filter select { max-width: 27%; }

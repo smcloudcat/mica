@@ -8,6 +8,12 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SearchHistoryTest {
+    @Test public void externalSchemeWhitelistBlocksDangerousProtocols() {
+        assertEquals("magpie://import?name=Krill&key=demo", SafeHttp.externalSchemeUrl("magpie://import?name=Krill&key=demo"));
+        assertEquals("mailto:hello@example.com", SafeHttp.externalSchemeUrl("mailto:hello@example.com"));
+        for (String bad : new String[]{null, "", "javascript:alert(1)", "file:///sdcard/a.apk", "data:text/html,1", "mica://newtab", "intent://x", "http://a.example", "magpie:", "bad scheme://x"})
+            assertNull(String.valueOf(bad), SafeHttp.externalSchemeUrl(bad));
+    }
     @Test public void engineShortcutsOverrideEngineAndNeverCountAsQueries() {
         assertArrayEquals(new String[]{"google","mica 浏览器"}, SafeHttp.enginePrefix("@google mica 浏览器"));
         assertArrayEquals(new String[]{"duckduckgo","test"}, SafeHttp.enginePrefix("@ddg test"));

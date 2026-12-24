@@ -19,6 +19,7 @@ android/app/src/main/assets/web/
 android/app/src/main/assets/reader.js
 android/app/src/main/assets/video.js
 android/app/src/main/assets/userscript-runtime.js
+android/app/src/main/assets/credential-form.js
 android/app/src/main/jniLibs/*/*.so
 android/local.properties
 android/ignored-metadata-test.cjs

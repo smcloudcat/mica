@@ -104,6 +104,10 @@ test('non-media, subframes, missing provenance and mismatched origins stay denie
     assert.equal(await f.request({}, permission), false);
     assert.equal(f.check({}, permission), false);
   }
+  for (const permission of ['clipboard-write', 'clipboard-sanitized-write']) {
+    assert.equal(await f.request({}, permission), true);
+    assert.equal(f.check({}, permission), true);
+  }
   for (const invalid of [
     { isMainFrame: false }, { isMainFrame: undefined }, { embeddingOrigin: origin },
     { securityOrigin: 'null' }, { securityOrigin: 'https://call.mica.example' },

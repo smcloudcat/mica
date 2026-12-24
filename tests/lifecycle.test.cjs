@@ -54,6 +54,7 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     closeDevTools() {}
     close() { this.closed = true; }
     loadURL(url) { this.url = url; return Promise.resolve(); }
+    executeJavaScript(code) { return Promise.resolve(this.jsHook ? this.jsHook(code) : null); }
   }
   class FakeView {
     constructor() { createdViews++; this.webContents = new FakeContents(); }
@@ -61,9 +62,16 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     setBounds() {}
   }
   const clipboard = { text: '', writeText(value) { this.text = value; } };
+  const dialog = { nextResponse: 1, calls: [], async showMessageBox(...args) { this.calls.push(args.at(-1)); return { response: this.nextResponse }; } };
+  const shell = { opened: [], async openExternal(url) { this.opened.push(url); } };
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: value => Buffer.from(value, 'utf8'),
+    decryptString: buffer => buffer.toString('utf8'),
+  };
   const context = {
     require(name) {
-      if (name === 'electron') return { app, session, clipboard, WebContentsView: FakeView,
+      if (name === 'electron') return { app, session, clipboard, dialog, shell, safeStorage, WebContentsView: FakeView,
         nativeTheme: { shouldUseDarkColors: false }, ipcMain: { handle() {}, on() {} } };
       return mainRequire(name);
     },
@@ -86,7 +94,7 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     setBackgroundColor() {},
   };
   context.lifecycle.setWindow(window);
-  return { api: context.lifecycle, app, window, dir, sessions, clipboard, createdViews: () => createdViews, startup: () => startup() };
+  return { api: context.lifecycle, app, window, dir, sessions, clipboard, dialog, shell, safeStorage, createdViews: () => createdViews, startup: () => startup() };
 }
 
 test('bookmark edits and imports persist atomically, and never act on stale selections or a private tab', async t => {
@@ -171,6 +179,72 @@ test('search queries persist for ordinary navigation, are revision-bound and nev
   await api.navigateTab(privateTab,'private 搜索词');
   assert.equal(api.snapshot().searchQueries.length,0);
   await assert.rejects(api.dispatch('clearSearchQueries',{tabId:secret,revision:api.snapshot().searchQueryRevision}),/无痕/);
+});
+
+test('custom application schemes require native confirmation and never open script or file URLs', async t => {
+  const {api, dialog, shell} = desktopHarness(t);
+  await api.newTab();
+  const tab = api.tabs().find(row => row.id === api.activeId());
+  await api.navigateTab(tab,'https://links.mica.example/');
+  tab.view.webContents.emit('did-navigate',{},'https://links.mica.example/');
+  let prevented = false;
+  tab.view.webContents.emit('will-navigate',{preventDefault(){ prevented = true; }},'magpie://import?name=Krill&key=demo-token');
+  assert.equal(prevented,true);
+  await new Promise(r => setTimeout(r,30));
+  assert.equal(shell.opened.length,0); // Default choice is cancel, not open.
+  dialog.nextResponse = 0;
+  tab.view.webContents.emit('will-navigate',{preventDefault(){}},'magpie://import?name=Krill&key=demo-token');
+  await new Promise(r => setTimeout(r,30));
+  assert.deepEqual(shell.opened,['magpie://import?name=Krill&key=demo-token']);
+  for (const bad of ['javascript:alert(1)','file:///C:/Windows/System32/calc.exe','data:text/html,hi','mica://newtab','intent://launch']) {
+    let p = false;
+    tab.view.webContents.emit('will-navigate',{preventDefault(){ p = true; }},bad);
+    assert.equal(p,true);
+  }
+  await new Promise(r => setTimeout(r,30));
+  assert.equal(dialog.calls.length,2);
+  assert.equal(shell.opened.length,1);
+});
+
+test('credential vault persists encrypted data, keeps secrets out of snapshots and validates identity', async t => {
+  const {api, dir, clipboard} = desktopHarness(t);
+  await api.newTab();
+  const tab = api.tabs().find(row => row.id === api.activeId());
+  await api.navigateTab(tab,'https://accounts.mica.example/login');
+  tab.view.webContents.emit('did-navigate',{},'https://accounts.mica.example/login');
+
+  const saved = await api.dispatch('saveCredential',{tabId:tab.id,revision:0,credential:{label:'Mica 账号',url:'https://accounts.mica.example/login',username:'me',password:'Vault-Secret-123'}});
+  assert.ok(saved.id);
+  const disk = fs.readFileSync(path.join(dir,'passwords.enc'),'utf8');
+  assert.ok(!disk.includes('Vault-Secret-123'));
+  const snap = api.snapshot();
+  assert.equal(snap.credentials.length,1);
+  assert.ok(!('password' in snap.credentials[0]) && !JSON.stringify(snap).includes('Vault-Secret-123'));
+
+  await api.dispatch('copyCredential',{tabId:tab.id,id:saved.id});
+  assert.equal(clipboard.text,'Vault-Secret-123');
+  await assert.rejects(api.dispatch('saveCredential',{tabId:tab.id,revision:0,credential:{label:'x',url:'https://a.example/',username:'u',password:'p'}}),/已更新/);
+
+  // Private mode cannot mutate the vault.
+  const secret = await api.newTab(undefined,true);
+  await assert.rejects(api.dispatch('saveCredential',{tabId:secret,revision:api.snapshot().credentialRevision,credential:{label:'x',url:'https://a.example/',username:'u',password:'p'}}),/无痕/);
+  await api.closeTab(secret);
+  if (api.activeId() !== tab.id) await api.switchTab(tab.id);
+
+  tab.view.webContents.jsHook = code => code.includes('__micaCredentialForm.fill')
+    ? { filledUser: true, filledPassword: true, hasPasswordField: true }
+    : code.includes('__micaCredentialForm.capture')
+      ? { username: 'captured', password: 'captured-pw' }
+      : 'ready';
+  const common = { tabId:tab.id, viewportRevision:api.snapshot().viewportRevision, documentRevision:tab.documentRevision ?? 0, expectedUrl:tab.url };
+  const filled = await api.dispatch('fillCredential',{...common,id:saved.id});
+  assert.equal(filled.filledPassword,true);
+  const captured = await api.dispatch('captureCredential',common);
+  assert.equal(captured.username,'captured');
+  await assert.rejects(api.dispatch('fillCredential',{...common,expectedUrl:'https://wrong.example/' ,id:saved.id}),/变化|加载/);
+
+  await api.dispatch('removeCredential',{tabId:tab.id,revision:api.snapshot().credentialRevision,id:saved.id});
+  assert.equal(api.snapshot().credentials.length,0);
 });
 
 test('new and last-closed home tabs do not allocate an uninitialized native page', async (t) => {

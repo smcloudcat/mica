@@ -34,6 +34,7 @@ export type Download = {
 };
 export type Bookmark = { title: string; url: string; time: number; folder?: string; visits?: number };
 export type SearchQuery = { text: string; time: number };
+export type CredentialMeta = { id: string; label: string; url: string; host: string; username: string; note: string; updated: number };
 export type Profile = {
   id: string;
   name: string;
@@ -70,9 +71,12 @@ export type Snapshot = {
   bookmarkRevision: number;
   historyRevision: number;
   searchQueryRevision: number;
+  credentialRevision: number;
+  credentialsLocked: boolean;
   bookmarks: Bookmark[];
   history: Bookmark[];
   searchQueries: SearchQuery[];
+  credentials: CredentialMeta[];
   downloads: Download[];
   profiles: Profile[];
   scripts: UserScriptSummary[];

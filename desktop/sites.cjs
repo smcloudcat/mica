@@ -8,6 +8,9 @@ function webOrigin(value) {
   } catch { return ''; }
 }
 
+function isClipboardWritePermission(permission) {
+  return permission === 'clipboard-write' || permission === 'clipboard-sanitized-write';
+}
 function samePage(before, after) {
   return !!after && before.tab === after.tab && before.owner === after.owner &&
     before.wc === after.wc && before.frame === after.frame && before.url === after.url &&
@@ -31,11 +34,13 @@ class SiteControls {
     if (this.#session && this.#session !== ses) throw new Error('不能跨会话共享站点权限');
     this.#session = ses;
     ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+      if (isClipboardWritePermission(permission)) return true;
       if (this.#pending) return false;
       const page = this.#mediaPage(wc, permission, details);
       return !!page && webOrigin(requestingOrigin) === page.origin && this.#modes.get(page.origin) === 'allow';
     });
     ses.setPermissionRequestHandler((wc, permission, reply, details) => {
+      if (isClipboardWritePermission(permission)) return reply(true);
       const page = this.#mediaPage(wc, permission, details);
       if (!page || this.#pending) return reply(false);
       const mode = this.#modes.get(page.origin);

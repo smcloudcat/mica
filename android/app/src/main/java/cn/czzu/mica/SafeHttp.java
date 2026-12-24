@@ -126,6 +126,17 @@ final class SafeHttp {
         if (engine == null || query.isEmpty() || query.length() > 8192) return null;
         return new String[] { engine, query };
     }
+    private static final java.util.Set<String> EXTERNAL_SCHEME_DENY = java.util.Set.of(
+        "javascript","vbscript","data","file","blob","filesystem","about","chrome","chrome-extension","edge",
+        "view-source","devtools","ws","wss","http","https","mica","intent");
+    static String externalSchemeUrl(String value) {
+        if (value == null || value.isEmpty() || value.length() > 8192 || value.matches("(?s).*\\s.*")) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*):").matcher(value);
+        if (!m.find()) return null;
+        String scheme = m.group(1).toLowerCase(Locale.ROOT);
+        if (EXTERNAL_SCHEME_DENY.contains(scheme) || value.length() <= m.end()) return null;
+        return value;
+    }
     static boolean isAddressInput(String value) {
         String v = value == null ? "" : value.trim();
         if (v.isEmpty() || v.length() > 8192) return false;

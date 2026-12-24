@@ -195,6 +195,24 @@ function normalizeUrl(input, searchEngine = "bing", searchTemplateValue = "") {
     throw new Error("只允许 HTTP／HTTPS 网页，不支持脚本或本地文件地址");
   return url.href;
 }
+const EXTERNAL_SCHEME_DENY = new Set([
+  "javascript", "vbscript", "data", "file", "blob", "filesystem", "about",
+  "chrome", "chrome-extension", "edge", "view-source", "devtools", "ws", "wss",
+  "http", "https", "mica", "intent",
+]);
+// Custom application schemes (magpie:, mailto:, slack:, ...) that a confirmed
+// user gesture may hand to the OS. Never returns internal or executable-file URLs.
+function externalSchemeUrl(value) {
+  if (typeof value !== "string" || !value || value.length > 8192 || /[\s\u0000-\u001f\u007f-\u009f]/.test(value)) return null;
+  const match = /^([a-z][a-z\d+.-]*):/i.exec(value);
+  if (!match) return null;
+  const scheme = match[1].toLowerCase();
+  if (EXTERNAL_SCHEME_DENY.has(scheme) || !value.slice(match[0].length)) return null;
+  return value;
+}
+function isClipboardWritePermission(permission) {
+  return permission === "clipboard-write" || permission === "clipboard-sanitized-write";
+}
 function httpUrl(value, httpsOnly = false) {
   const url = new URL(String(value));
   if (
@@ -416,6 +434,8 @@ module.exports = {
   publicAddress,
   publicHostname,
   normalizeUrl,
+  externalSchemeUrl,
+  isClipboardWritePermission,
   isAddressInput,
   enginePrefix,
   searchTemplate,

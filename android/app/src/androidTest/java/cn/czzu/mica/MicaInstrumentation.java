@@ -673,7 +673,7 @@ public final class MicaInstrumentation extends Instrumentation {
     /** Optional release-compatible feature checks; no private subscription or release endpoint is used. */
     private void runFeatures(JsonObject initial) throws Exception {
         JsonObject savedSettings = initial.getAsJsonObject("settings").deepCopy();
-        String originalTab = initial.get("activeId").getAsString(), testTab = null, scriptId = null;
+        String originalTab = initial.get("activeId").getAsString(), testTab = null, scriptId = null, credentialId = null;
         String attribute = "data-mica-feature-" + UUID.randomUUID().toString().replace("-","");
         String source = "// ==UserScript==\n// @name Mica on-device feature test\n// @version 1.0\n// @description Benign exact-host attribute counter\n// @match https://feature.mica.example/*\n// @grant none\n// @run-at document-end\n// @noframes\n// ==/UserScript==\n" +
             "document.documentElement.setAttribute(" + SafeHttp.JSON.toJson(attribute) + ",String(Number(document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")||0)+1));";
@@ -721,6 +721,20 @@ public final class MicaInstrumentation extends Instrumentation {
             invoke("navigate","{\"input\":\"mica://newtab\"}");
             note("FEATURE_SEARCH_HISTORY_OK");
 
+            require("magpie://import?name=Krill&key=demo".equals(SafeHttp.externalSchemeUrl("magpie://import?name=Krill&key=demo"))
+                && SafeHttp.externalSchemeUrl("file:///sdcard/a.apk") == null
+                && SafeHttp.externalSchemeUrl("javascript:alert(1)") == null, "external scheme boundary");
+            JsonObject cred = new JsonObject(); cred.addProperty("label","Feature Vault"); cred.addProperty("url","https://feature.mica.example/login");
+            cred.addProperty("username","feature-user"); cred.addProperty("password","Feature-Pass-9");
+            JsonObject saveCred = new JsonObject(); saveCred.addProperty("revision",0); saveCred.add("credential",cred);
+            credentialId = invoke("saveCredential",saveCred.toString()).getAsJsonObject().get("id").getAsString();
+            JsonObject credSnap = invoke("snapshot","{}").getAsJsonObject();
+            require(credSnap.getAsJsonArray("credentials").size() == 1 && !SafeHttp.JSON.toJson(credSnap).contains("Feature-Pass-9"),
+                "credential metadata hides password");
+            JsonObject badRev = new JsonObject(); badRev.addProperty("revision",0); badRev.addProperty("id",credentialId);
+            reject("removeCredential",badRev.toString());
+            note("FEATURE_CREDENTIAL_VAULT_OK");
+
             assertFeatureTheme("dark",true); assertFeatureTheme("light",false);
             boolean systemDark = (android.content.res.Resources.getSystem().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
             assertFeatureTheme("system",systemDark); note("FEATURE_NATIVE_THEMES_OK");
@@ -745,6 +759,24 @@ public final class MicaInstrumentation extends Instrumentation {
             WebView page = awaitFeaturePage("feature.mica.example");
             awaitPage(page,"location.hostname==='feature.mica.example'&&document.readyState==='complete'&&document.body&&document.body.innerText.includes('Mica in-memory feature fixture')",10000);
             note("FEATURE_NATIVE_FIXTURE_LOADED network=none");
+            JsonObject credSnap2 = invoke("snapshot","{}").getAsJsonObject();
+            JsonObject credTab = null;
+            for (JsonElement item : credSnap2.getAsJsonArray("tabs")) if (testTab.equals(item.getAsJsonObject().get("id").getAsString())) credTab = item.getAsJsonObject();
+            require(credTab != null, "credential test tab exists");
+            JsonObject formArgs = new JsonObject(); formArgs.addProperty("tabId",testTab);
+            formArgs.addProperty("expectedUrl",credTab.get("url").getAsString());
+            formArgs.add("viewportRevision",credSnap2.get("viewportRevision"));
+            formArgs.add("documentRevision",credTab.get("documentRevision"));
+            evaluate(page,"document.body.insertAdjacentHTML('beforeend','<form><input name=login type=text><input name=pw type=password></form>')");
+            formArgs.addProperty("id",credentialId);
+            JsonObject fillOut = invoke("fillCredential",formArgs.toString()).getAsJsonObject();
+            require(fillOut.get("filledPassword").getAsBoolean() && "\"Feature-Pass-9\"".equals(evaluate(page,"document.querySelector('[name=pw]').value")),
+                "credential fill wrote password into page");
+            formArgs.remove("id");
+            JsonObject captured = invoke("captureCredential",formArgs.toString()).getAsJsonObject();
+            require("feature-user".equals(captured.get("username").getAsString()) && "Feature-Pass-9".equals(captured.get("password").getAsString()),
+                "credential capture read login form");
+            note("FEATURE_CREDENTIAL_FORM_OK");
             require("null".equals(evaluate(page,"document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")")),"new install never runs until explicitly enabled");
             require("\"undefined\"".equals(evaluate(page,"typeof window.MicaAndroid")),"script page has no native bridge");
             JsonObject toggle = new JsonObject(); toggle.addProperty("id",scriptId); toggle.addProperty("enabled",true); invoke("setUserScriptEnabled",toggle.toString());
@@ -810,6 +842,8 @@ public final class MicaInstrumentation extends Instrumentation {
                 catch (Exception | AssertionError ignored) { }
             }
             try { savedSettings.addProperty("webDebugging",false); invoke("settings",savedSettings.toString()); settingsRestored = !nativeDebugging(); }
+            catch (Exception | AssertionError ignored) { }
+            try { if (credentialId != null) { JsonObject remove = new JsonObject(); remove.addProperty("revision",invoke("snapshot","{}").getAsJsonObject().get("credentialRevision").getAsLong()); remove.addProperty("id",credentialId); invoke("removeCredential",remove.toString()); } }
             catch (Exception | AssertionError ignored) { }
             try { evaluate(chrome,"(()=>{delete window.__micaFeatureReply;delete window.__nativeTest;delete window.__lastNativeSnapshot;return true})()"); }
             catch (Exception | AssertionError ignored) { }

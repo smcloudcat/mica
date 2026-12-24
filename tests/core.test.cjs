@@ -24,6 +24,15 @@ test("navigation normalizes hosts and searches without enabling arbitrary scheme
   assert.throws(() => normalizeUrl("javascript:alert(1)"));
   assert.throws(() => normalizeUrl("https://user:pass@example.com"));
 });
+test("external custom schemes exclude executable, script and internal protocols", () => {
+  const { externalSchemeUrl } = require("../shared/core.cjs");
+  assert.equal(externalSchemeUrl("magpie://import?name=Krill&key=demo"), "magpie://import?name=Krill&key=demo");
+  assert.equal(externalSchemeUrl("mailto:hello@example.com"), "mailto:hello@example.com");
+  for (const bad of ["javascript:alert(1)", "file:///C:/a.exe", "data:text/plain,1", "about:blank", "mica://newtab", "intent://x", "http://a.example", "magpie:", "bad scheme://x", ""]) {
+    assert.equal(externalSchemeUrl(bad), null, bad);
+  }
+});
+
 test("subscription parser rejects unsafe YAML and only accepts supported proxy nodes", () => {
   const p = parseProfile(
     'proxies:\n  - name: "clean"\n    type: ss\n    server: node.example\n    port: 443\n    cipher: aes-128-gcm\n    password: secret\n    skip-cert-verify: false\n  - name: other\n    type: socks5\n    server: proxy.example.net\n    port: 7890\n',

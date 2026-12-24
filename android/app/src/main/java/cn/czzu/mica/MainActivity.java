@@ -89,7 +89,11 @@ public final class MainActivity extends Activity {
     private final PageMotion motion = new PageMotion();
     private boolean chromeOverlay, chromeFinding, immersive;
     private String readerProgram, readerRequest;
-    private final List<Map<String, Object>> bookmarks = new ArrayList<>(), history = new ArrayList<>(), searchQueries = new ArrayList<>();
+    private final List<Map<String, Object>> bookmarks = new ArrayList<>(), history = new ArrayList<>(), searchQueries = new ArrayList<>(), credentials = new ArrayList<>();
+    private long credentialRevision;
+    private boolean credentialsLocked;
+    private javax.crypto.SecretKey vaultKey;
+    private String credentialFormProgram, credentialRequest;
     private final List<MicaProxy.Profile> profiles = new CopyOnWriteArrayList<>();
     private final Map<String, Object> settings = new LinkedHashMap<>();
     private FrameLayout root;
@@ -103,7 +107,7 @@ public final class MainActivity extends Activity {
     private String lastNormalId = "";
     private final PrivateSession privateSession = new PrivateSession();
     private final ViewportState viewportState = new ViewportState();
-    private AlertDialog pendingInstall, pendingDebugging, pendingSiteClear;
+    private AlertDialog pendingInstall, pendingDebugging, pendingSiteClear, externalDialog;
     private PageSave pageSave;
     private VideoRoom videoRoom;
     private String videoProgram, videoRequest, sleepRequest;
@@ -237,7 +241,12 @@ public final class MainActivity extends Activity {
         if (tab.desktopMode) applyDesktopMode(tab,true);
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
-                if (!SafeHttp.webUrl(request.getUrl().toString())) { toast("已阻止脚本、本地文件或外部应用跳转"); return true; }
+                String url = request.getUrl().toString();
+                if (!SafeHttp.webUrl(url)) {
+                    if (request.isForMainFrame() && SafeHttp.externalSchemeUrl(url) != null) confirmExternalScheme(url, tab.url);
+                    else toast("已阻止脚本、本地文件或不支持的协议跳转");
+                    return true;
+                }
                 return false;
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
@@ -327,6 +336,8 @@ public final class MainActivity extends Activity {
                         if (!destroyed && tabs.contains(tab) && SafeHttp.webUrl(url)) {
                             try { navigate(newTab(tab.isPrivate), url); }
                             catch (RuntimeException failure) { toast(SafeHttp.error(failure)); }
+                        } else if (SafeHttp.externalSchemeUrl(url) != null) {
+                            confirmExternalScheme(url, tab.url);
                         }
                     }
                     @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) { return blocked(); }
@@ -355,6 +366,7 @@ public final class MainActivity extends Activity {
         web.setOnTouchListener((view,event) -> {
             if (!tab.id.equals(activeId) || web != tab.view) return false;
             int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN && !web.hasFocus()) web.requestFocus();
             if (!Boolean.TRUE.equals(settings.get("edgeSwipe")) || !visiblePage(tab,web) || event.getPointerCount() != 1
                     || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER || web.canScrollHorizontally(-1) || web.canScrollHorizontally(1)
                     || (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP)) {
@@ -1081,7 +1093,7 @@ public final class MainActivity extends Activity {
             if (!tab.error.isEmpty()) value.put("error",tab.error);
             values.add(value);
         }
-        result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision); result.put("searchQueryRevision",searchQueryRevision);
+        result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision); result.put("searchQueryRevision",searchQueryRevision); result.put("credentialRevision",credentialRevision); result.put("credentialsLocked",credentialsLocked); result.put("credentials",CredentialVault.publicList(credentials));
         result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("searchQueries",new ArrayList<>(searchQueries)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
         List<Map<String,Object>> summaries = new ArrayList<>(); for (MicaProxy.Profile profile : profiles) summaries.add(profile.summary()); result.put("profiles",summaries); result.put("proxy",proxy == null ? Map.of("enabled",false,"status","未连接","coreAvailable",false) : proxy.snapshot()); result.put("settings",new LinkedHashMap<>(settings)); return result;
     }
@@ -1105,7 +1117,7 @@ public final class MainActivity extends Activity {
                         reply(id,null,null); return; // Late cleanups cannot stop a newer query or a different page.
                     }
                     if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new IllegalStateException("标签页已切换，请重新操作");
-                    if (active().isPrivate && List.of("bookmark","removeBookmark","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","removeSearchQuery","clearSearchQueries","download","setAdBlock").contains(action))
+                    if (active().isPrivate && List.of("bookmark","removeBookmark","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","removeSearchQuery","clearSearchQueries","saveCredential","removeCredential","download","setAdBlock").contains(action))
                         throw new IllegalStateException("请切换到普通标签页后再管理收藏、历史、下载或过滤规则");
                     if (action.equals("settings") && viewportState.protectedWindow && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
                         throw new IllegalStateException("请等待无痕页完全关闭后再启用 WebView 调试");
@@ -1121,6 +1133,10 @@ public final class MainActivity extends Activity {
                         sleepTab(payload,id);
                     } else if (action.equals("searchSelection")) {
                         searchSelection(payload,id);
+                    } else if (action.equals("fillCredential")) {
+                        fillCredentialAsync(payload,id);
+                    } else if (action.equals("captureCredential")) {
+                        captureCredentialAsync(payload,id);
                     } else if (action.equals("runUserScriptCommand")) {
                         runUserScriptCommand(payload,id);
                     } else if (action.equals("pickWallpaper")) {
@@ -1371,6 +1387,36 @@ public final class MainActivity extends Activity {
                     ? List.of() : BrowserLibrary.removeQuery(searchQueries,payload.get("index"));
                 searchQueries.clear(); searchQueries.addAll(next);
                 searchQueryRevision++; saveLocal(); changed(); return null;
+            }
+            case "saveCredential": {
+                BrowserLibrary.checkRevision(payload,credentialRevision);
+                if (!payload.has("credential") || !payload.get("credential").isJsonObject()) throw new IllegalArgumentException("密码记录格式无效");
+                List<String> oldIds = new ArrayList<>();
+                for (Map<String,Object> r : credentials) oldIds.add(String.valueOf(r.get("id")));
+                List<Map<String,Object>> next = CredentialVault.upsert(credentials,payload.getAsJsonObject("credential"),System.currentTimeMillis());
+                persistCredentials(next);
+                String savedId = String.valueOf(next.get(0).get("id"));
+                for (Map<String,Object> r : next) if (!oldIds.contains(String.valueOf(r.get("id")))) { savedId = String.valueOf(r.get("id")); break; }
+                credentials.clear(); credentials.addAll(next);
+                credentialRevision++; saveLocal(); changed();
+                return Map.of("id",savedId);
+            }
+            case "removeCredential": {
+                BrowserLibrary.checkRevision(payload,credentialRevision);
+                List<Map<String,Object>> next = CredentialVault.removeById(credentials,string(payload,"id",""));
+                persistCredentials(next);
+                credentials.clear(); credentials.addAll(next);
+                credentialRevision++; saveLocal(); changed(); return null;
+            }
+            case "copyCredential": {
+                String wanted = string(payload,"id","");
+                for (Map<String,Object> row : credentials) if (wanted.equals(row.get("id")) && !credentialsLocked) {
+                    ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                    if (clipboard == null) throw new IllegalStateException("系统剪贴板不可用");
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Mica 密码",String.valueOf(row.get("password"))));
+                    return Map.of("label",String.valueOf(row.get("label")));
+                }
+                throw new IllegalArgumentException("密码记录不可用");
             }
             case "settings": updateSettings(payload); return null;
             case "previewUserScript": return UserScripts.parse(string(payload,"source","")).metadata();
@@ -1684,6 +1730,16 @@ public final class MainActivity extends Activity {
             JsonArray savedQueries = SafeHttp.JSON.fromJson(preferences.getString("searchQueries","[]"),JsonArray.class);
             searchQueries.addAll(BrowserLibrary.normalizeQueries(savedQueries));
         } catch (Exception ignored) {}
+        vaultKey = CredentialVault.openKey();
+        if (vaultKey == null) credentialsLocked = true;
+        String storedVault = preferences.getString("credentialVault","");
+        if (!storedVault.isEmpty()) {
+            try {
+                JsonArray parsed = vaultKey == null ? null : SafeHttp.JSON.fromJson(new String(CredentialVault.decrypt(storedVault,vaultKey),java.nio.charset.StandardCharsets.UTF_8),JsonArray.class);
+                if (parsed == null) { credentials.clear(); credentialsLocked = true; }
+                else credentials.addAll(CredentialVault.parse(parsed));
+            } catch (Exception failure) { credentials.clear(); credentialsLocked = true; }
+        }
     }
     private void readRecords(String key, List<Map<String,Object>> target, int limit) {
         try {
@@ -1742,6 +1798,79 @@ public final class MainActivity extends Activity {
         searchQueries.clear(); searchQueries.addAll(next);
         searchQueryRevision++; saveLocal();
     }
+    private void persistCredentials(List<Map<String,Object>> next) {
+        if (credentialsLocked || vaultKey == null) throw new IllegalStateException("密码本已锁定或本机密钥不可用，未修改任何记录");
+        try {
+            String encoded = CredentialVault.encrypt(SafeHttp.JSON.toJson(next).getBytes(java.nio.charset.StandardCharsets.UTF_8), vaultKey);
+            preferences.edit().putString("credentialVault",encoded).apply();
+        } catch (Exception e) { throw new IllegalStateException("密码本加密保存失败，未修改记录"); }
+    }
+    private String credentialProgram() {
+        if (credentialFormProgram == null) {
+            try (InputStream input = getAssets().open("credential-form.js")) {
+                credentialFormProgram = SafeHttp.text(SafeHttp.limited(input,64 * 1024));
+            } catch (IOException unavailable) { throw new IllegalStateException("未能加载表单填充组件"); }
+        }
+        return credentialFormProgram;
+    }
+    private void runCredentialScript(Tab tab, JsonObject payload, String request, String program, java.util.function.Consumer<JsonObject> callback) {
+        credentialRequest = request;
+        WebView web = tab.view;
+        try {
+            web.evaluateJavascript(program, raw -> {
+                if (destroyed || !request.equals(credentialRequest)) return;
+                credentialRequest = null;
+                if (tab != active() || web != tab.view || !foreground || !matchesPage(tab,payload)) {
+                    reply(request,null,"网页已变化，请重试"); return;
+                }
+                JsonObject value = null;
+                try { value = SafeHttp.JSON.fromJson(raw == null ? "null" : raw, JsonObject.class); } catch (RuntimeException ignored) {}
+                callback.accept(value);
+            });
+        } catch (RuntimeException failure) {
+            credentialRequest = null;
+            throw new IllegalStateException("未能执行网页表单操作");
+        }
+        main.postDelayed(() -> {
+            if (request.equals(credentialRequest)) { credentialRequest = null; reply(request,null,"网页表单操作超时"); }
+        }, 15000);
+    }
+    private void fillCredentialAsync(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        String id = string(payload,"id","");
+        Map<String,Object> found = null;
+        for (Map<String,Object> row : credentials) if (id.equals(row.get("id"))) { found = row; break; }
+        if (found == null || credentialsLocked) throw new IllegalStateException("密码记录不可用");
+        if (credentialRequest != null) throw new IllegalStateException("正在处理另一个表单操作");
+        Map<String,Object> cred = new LinkedHashMap<>();
+        cred.put("username",found.get("username")); cred.put("password",found.get("password"));
+        String encoded = SafeHttp.JSON.toJson(SafeHttp.JSON.toJson(cred));
+        final String rowLabel = String.valueOf(found.get("label"));
+        runCredentialScript(tab, payload, request, credentialProgram() + "\nwindow.__micaCredentialForm.fill(" + encoded + ");", value -> {
+            if (value == null) { reply(request,null,"未能读取当前页面的输入框"); return; }
+            Map<String,Object> out = new LinkedHashMap<>();
+            out.put("filledUser",value.has("filledUser") && value.get("filledUser").getAsBoolean());
+            out.put("filledPassword",value.has("filledPassword") && value.get("filledPassword").getAsBoolean());
+            out.put("hasPasswordField",value.has("hasPasswordField") && value.get("hasPasswordField").getAsBoolean());
+            out.put("label",rowLabel);
+            reply(request,out,null);
+        });
+    }
+    private void captureCredentialAsync(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        if (credentialRequest != null) throw new IllegalStateException("正在处理另一个表单操作");
+        runCredentialScript(tab, payload, request, credentialProgram() + "\nwindow.__micaCredentialForm.capture();", value -> {
+            if (value == null) { reply(request,null,"未能读取当前页面的输入框"); return; }
+            String url = tab.url;
+            Map<String,Object> out = new LinkedHashMap<>();
+            out.put("url",url);
+            String host = Uri.parse(url).getHost();
+            out.put("label",host == null ? "" : host);
+            out.put("username",value.has("username") && value.get("username").isJsonPrimitive() ? value.get("username").getAsString() : "");
+            out.put("password",value.has("password") && value.get("password").isJsonPrimitive() ? value.get("password").getAsString() : "");
+            reply(request,out,null);
+        });
+    }
     private static String cleanTitle(String title, String url) { String value = title; if (value == null || value.isBlank()) { try { value = SafeHttp.url(url,false).host(); } catch (Exception e) { value = "新标签页"; } } value = value.replaceAll("[\\p{Cntrl}]", " "); return value.substring(0,Math.min(160,value.length())); }
     private static String string(JsonObject object,String key,String fallback) { try { if (object != null && object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isString()) return object.get(key).getAsString(); } catch (Exception ignored) {} return fallback; }
     private static double number(JsonObject object,String key,double fallback) { try { if (object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isNumber()) { double value = object.get(key).getAsDouble(); return Double.isFinite(value) ? value : fallback; } } catch (Exception ignored) {} return fallback; }
@@ -1755,6 +1884,29 @@ public final class MainActivity extends Activity {
     }
     private void openOfficialRelease(String raw) { String url = SafeHttp.url(raw,true).toString(); if (!(url.equals(RELEASE_PAGE) || url.equals(RELEASE_PAGE + "/") || url.startsWith(RELEASE_PAGE + "/tag/"))) throw new IllegalArgumentException("只允许打开 Mica 官方 GitHub Release 页面"); confirmExternal(url); }
     private void confirmExternal(String url) { new AlertDialog.Builder(this).setTitle("打开官方项目页面？").setMessage("将在系统浏览器打开 GitHub 上的 Mica 页面。更新不会静默下载或安装。").setNegativeButton("取消",null).setPositiveButton("打开",(dialog,which) -> { try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); } catch (ActivityNotFoundException e) { toast("没有可打开链接的外部浏览器"); } }).show(); }
+    private void confirmExternalScheme(String url, String sourcePage) {
+        if (!foreground || destroyed || externalDialog != null) return;
+        String safe = SafeHttp.externalSchemeUrl(url);
+        if (safe == null) return;
+        String scheme = safe.split(":")[0].toLowerCase(java.util.Locale.ROOT);
+        String host = ""; try { host = Uri.parse(sourcePage).getHost(); } catch (RuntimeException ignored) {}
+        String shown = safe.length() > 240 ? safe.substring(0,240) + "…" : safe;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("打开外部应用？")
+            .setMessage("来源：" + (host == null || host.isEmpty() ? "浏览器页面" : host) + "\n协议：" + scheme + "\n\n" + shown + "\n\n外部程序可能读取链接中的参数（如订阅或配置密钥），请仅在你信任来源页面时继续。")
+            .setNegativeButton("取消",null)
+            .setPositiveButton("打开",(d,which) -> launchExternalScheme(safe))
+            .setOnDismissListener(d -> externalDialog = null)
+            .create();
+        externalDialog = dialog;
+        dialog.show();
+    }
+    private void launchExternalScheme(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException e) { toast("没有安装能打开此链接的应用"); }
+        catch (SecurityException e) { toast("系统阻止打开该外部应用"); }
+    }
     private Map<String,Object> checkUpdate() throws IOException {
         byte[] bytes;
         try { bytes = SafeHttp.fetchPublic(UPDATE_API,1024 * 1024,"application/vnd.github+json"); }
@@ -1865,7 +2017,7 @@ public final class MainActivity extends Activity {
         } else super.onBackPressed();
     }
     @Override protected void onDestroy() {
-        setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel();
+        setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (externalDialog != null) externalDialog.dismiss();
         if (pageSave != null) pageSave.cancel();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> proxy.shutdown()); operations.shutdown();
         for (Tab tab : tabs) disposePage(tab);

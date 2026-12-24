@@ -33,10 +33,11 @@ if (window.MicaAndroid) {
   };
 }
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.7.2', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
+  platform: 'preview', version: '0.7.2', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, credentialRevision: 0, credentialsLocked: false,
+  tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
-  bookmarks: [], history: [], searchQueries: [], downloads: [], profiles: [], scripts: [],
+  bookmarks: [], history: [], searchQueries: [], credentials: [], downloads: [], profiles: [], scripts: [],
   proxy: { enabled: false, status: '未连接', coreAvailable: false },
   settings: { theme: 'system', connections: 8, searchEngine: 'bing', restoreSession: true, developerMode: false, webDebugging: false },
 };
@@ -125,6 +126,28 @@ const preview: NativeBridge = {
         ? []
         : previewState.searchQueries.filter((_, i) => i !== index);
       previewState.searchQueryRevision++;
+    }
+    else if (action === 'fillCredential' || action === 'captureCredential')
+      throw new Error('网页表单读取与填充需要 Mica 原生应用。');
+    else if (action === 'saveCredential' || action === 'removeCredential' || action === 'copyCredential') {
+      if (payload.revision !== previewState.credentialRevision && action !== 'copyCredential') throw new Error('密码本已更新，请重试');
+      const list = previewState.credentials;
+      if (action === 'saveCredential') {
+        const input = (payload.credential ?? {}) as { id?: string; label?: string; url?: string; username?: string; note?: string };
+        const id = input.id || crypto.randomUUID();
+        const host = (() => { try { return new URL(String(input.url || '')).hostname; } catch { return ''; } })();
+        const next = { id, label: input.label || host, url: String(input.url || ''), host, username: String(input.username || ''), note: String(input.note || ''), updated: Date.now() };
+        const pos = list.findIndex(r => r.id === id);
+        if (pos >= 0) list[pos] = next; else list.unshift(next);
+        previewState.credentialRevision++;
+        return { id };
+      }
+      if (action === 'removeCredential') {
+        previewState.credentials = list.filter(r => r.id !== payload.id);
+        previewState.credentialRevision++;
+        return null;
+      }
+      throw new Error('界面预览不保存真实密码，请在 Mica 原生应用中使用。');
     }
     else if (action === 'switchTab') previewState.activeId = String(payload.id);
     else if (action === 'closeTab') { previewState.tabs = previewState.tabs.filter(t => t.id !== payload.id); if (!previewState.tabs.length) previewState.tabs.push({ id: 'home', title: '新标签页', url: 'mica://newtab' }); if (!previewState.tabs.some(t => t.id === previewState.activeId)) previewState.activeId = previewState.tabs[0].id; }

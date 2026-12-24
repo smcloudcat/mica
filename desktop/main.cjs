@@ -8,6 +8,7 @@ const {
   clipboard,
   dialog,
   nativeImage,
+  safeStorage,
   nativeTheme,
   Menu,
   net,
@@ -71,6 +72,8 @@ const {
   parseReleaseUpdate,
   publicAddress,
   publicHostname,
+  externalSchemeUrl,
+  isClipboardWritePermission,
 } = require("../shared/core.cjs");
 const {
   parseUserScript,
@@ -99,6 +102,9 @@ const library = require("./library.cjs");
 const { dueForAutoSleep, allowList: autoSleepAllowList, AUTO_SLEEP_MINUTES } = require("../shared/auto-sleep.cjs");
 const { selectionQuery, selectionSearchUrl } = require("../shared/selection.cjs");
 const browserHistory = require("../shared/history.cjs");
+const credentialStoreLib = require("../shared/credentials.cjs");
+const { VaultStore } = require("./vault.cjs");
+const credentialForm = fs.readFileSync(path.join(__dirname, "../shared/credential-form.js"), "utf8");
 const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
 const { contextMenuTemplate, MAX_COPY, MAX_TRANSLATE } = require("./context-menu.cjs");
 const pageFind = new PageFind(send);
@@ -124,6 +130,9 @@ let mainWindow = null,
     historyRevision: 0,
     searchQueries: [],
     searchQueryRevision: 0,
+    credentials: [],
+    credentialRevision: 0,
+    credentialsLocked: false,
     downloads: [],
     profiles: [],
     proxy: { enabled: false, status: "未连接", coreAvailable: false },
@@ -176,6 +185,7 @@ let coreCfgFile = null;
 let lastTelemetry = Date.now();
 let historiesByUrl = new Map();
 let historyWriteTimer = null;
+let passwordVault = null;
 let viewportRevision = 0;
 const PRIVATE_CLEANUP_TIMEOUT_MS = 5000;
 const privateCleanupTasks = new Set();
@@ -186,6 +196,36 @@ function send(data) {
 }
 function notify(message, global = false) {
   send({ type: "toast", message: String(message).slice(0, 500), global });
+}
+let externalPromptOpen = false;
+async function requestExternalOpen(url, tab) {
+  const safe = externalSchemeUrl(url);
+  if (!safe) return;
+  if (externalPromptOpen) { notify("请先处理当前的外部应用确认提示"); return; }
+  externalPromptOpen = true;
+  const scheme = safe.split(":")[0].toLowerCase() + ":";
+  const detailUrl = safe.length > 320 ? safe.slice(0, 320) + "…" : safe;
+  const source = (() => { try { return new URL(tab?.url || "").host || "浏览器页面"; } catch { return "浏览器页面"; } })();
+  const options = {
+    type: "question",
+    buttons: ["打开外部应用", "取消"],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: "打开外部应用？",
+    message: `是否允许打开 ${scheme} 协议对应的程序？`,
+    detail: `来源：${source}\n地址：${detailUrl}\n\n外部程序可能读取地址中的参数，请仅在你信任来源页面时继续。`,
+  };
+  try {
+    const result = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showMessageBox(mainWindow, options)
+      : await dialog.showMessageBox(options);
+    if (result?.response === 0) await shell.openExternal(safe);
+  } catch {
+    notify("未能打开外部应用，请确认已安装对应程序");
+  } finally {
+    externalPromptOpen = false;
+  }
 }
 function snapshot() {
   return {
@@ -225,6 +265,7 @@ function snapshot() {
     bookmarks: state.bookmarks.slice(0, 2000),
     history: state.history.slice(0, browserHistory.MAX_HISTORY),
     searchQueries: state.searchQueries.slice(0, browserHistory.MAX_SEARCH_QUERIES),
+    credentials: state.credentialsLocked ? [] : credentialStoreLib.publicList(state.credentials),
   };
 }
 function emitSnapshot() {
@@ -666,6 +707,12 @@ function replaceSearchQueries(next) {
   state.searchQueryRevision++;
   emitSnapshot();
 }
+function persistCredentials(next) {
+  if (!passwordVault) passwordVault = new VaultStore({ safeStorage, file: dataPath("passwords.enc") });
+  if (state.credentialsLocked)
+    throw new Error("密码本已锁定或文件无法解密，未修改任何记录");
+  return passwordVault.save(next);
+}
 function saveBrowserState(bookmarks = state.bookmarks) {
   atomicJson(dataPath("browser.json"), { bookmarks, settings: state.settings });
 }
@@ -1103,8 +1150,8 @@ function beginPrivateGroup() {
   if (privateGroup) return;
   const ses = session.fromPartition(`mica-private-${crypto.randomUUID()}`, { cache: false });
   if (ses.isPersistent() || ses === partition) throw new Error("无法建立独立内存会话");
-  ses.setPermissionCheckHandler(() => false);
-  ses.setPermissionRequestHandler((_wc, _permission, reply) => reply(false));
+  ses.setPermissionCheckHandler((_wc, permission) => isClipboardWritePermission(permission));
+  ses.setPermissionRequestHandler((_wc, permission, reply) => reply(isClipboardWritePermission(permission)));
   ses.on("will-download", (event) => {
     event.preventDefault();
     notify("无痕页不保存下载记录，请切换到普通标签页再下载");
@@ -1185,7 +1232,8 @@ function attachView(tab) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const wv = new WebContentsView({
     webPreferences: {
-      ...(tab.isPrivate ? { session: privateGroup.session, devTools: false } : { partition: WEB_PARTITION, preload: path.join(__dirname, "page-preload.cjs") }),
+      ...(tab.isPrivate ? { session: privateGroup.session, devTools: false } : { partition: WEB_PARTITION }),
+      preload: path.join(__dirname, "page-preload.cjs"),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -1290,18 +1338,21 @@ function attachView(tab) {
   });
   wc.setWindowOpenHandler(({ url }) => {
     if (state.tabs.includes(tab) && validTabUrl(url)) requestNewTab(url, !!tab.isPrivate);
+    else if (externalSchemeUrl(url)) void requestExternalOpen(url, tab);
     return { action: "deny" };
   });
   onPage("will-navigate", (event, url) => {
     if (!validTabUrl(url)) {
       event.preventDefault();
-      notify("安全保护：只允许加载 HTTP／HTTPS 网页。");
+      if (externalSchemeUrl(url)) void requestExternalOpen(url, tab);
+      else if (!url.startsWith("about:")) notify("安全保护：只允许加载 HTTP／HTTPS 网页。");
     }
   });
   onPage("will-redirect", (event, url) => {
     if (!validTabUrl(url)) {
       event.preventDefault();
-      notify("已阻止跳转至不安全或本地地址。");
+      if (externalSchemeUrl(url)) void requestExternalOpen(url, tab);
+      else if (!url.startsWith("about:")) notify("已阻止跳转至不安全或本地地址。");
     }
   });
   onPage("did-start-loading", () => {
@@ -2073,6 +2124,10 @@ function initializeState() {
     .map(({url,title,time,visits}) => ({ url, title: typeof title === 'string' ? title : hostLabel(url), time, visits }))
     .slice(0, browserHistory.MAX_HISTORY);
   state.searchQueries = browserHistory.normalizeQueries(loadJson(dataPath("search-queries.json"), []));
+  passwordVault = new VaultStore({ safeStorage, file: dataPath("passwords.enc") });
+  const vaultState = passwordVault.load();
+  state.credentials = vaultState.items;
+  state.credentialsLocked = vaultState.locked;
   loadUserScripts();
   loadUserScriptValues();
   loadProfiles();
@@ -2260,7 +2315,7 @@ async function dispatch(action, payload = {}) {
   }
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
-  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "clearSearchQueries", "download", "setAdBlock"].includes(action))
+  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "clearSearchQueries", "saveCredential", "removeCredential", "download", "setAdBlock"].includes(action))
     throw new Error("无痕页不能修改收藏、历史、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
@@ -2323,6 +2378,8 @@ async function dispatch(action, payload = {}) {
     case 'videoControl':
     case 'savePage':
     case 'copyScreenshot':
+    case 'fillCredential':
+    case 'captureCredential':
     case 'searchSelection':
     case 'readArticle':
     case 'setSiteMedia':
@@ -2337,6 +2394,23 @@ async function dispatch(action, payload = {}) {
         } catch { return false; }
       };
       if (action === 'videoControl') return videoControl(wc, payload, isCurrent);
+      if (action === 'fillCredential') {
+        const row = state.credentials.find(item => item.id === payload.id);
+        if (!row || state.credentialsLocked) throw new Error('密码记录不可用');
+        await wc.executeJavaScript(credentialForm, true);
+        if (!isCurrent()) throw new Error('网页已变化，请重试');
+        const encoded = JSON.stringify(JSON.stringify({ username: row.username, password: row.password }));
+        const filled = await wc.executeJavaScript(`window.__micaCredentialForm.fill(${encoded})`, true);
+        if (!isCurrent()) throw new Error('网页已变化，请重试');
+        return { filledUser: !!filled?.filledUser, filledPassword: !!filled?.filledPassword, hasPasswordField: !!filled?.hasPasswordField, label: row.label };
+      }
+      if (action === 'captureCredential') {
+        await wc.executeJavaScript(credentialForm, true);
+        if (!isCurrent()) throw new Error('网页已变化，请重试');
+        const captured = await wc.executeJavaScript('window.__micaCredentialForm.capture()', true);
+        if (!isCurrent()) throw new Error('网页已变化，请重试');
+        return { url: tab.url, label: hostLabel(tab.url), username: String(captured?.username || '').slice(0, 200), password: String(captured?.password || '').slice(0, 512) };
+      }
       if (action === 'savePage') {
         if (payload.viewport !== undefined && typeof payload.viewport !== 'boolean') throw new Error('截图模式无效');
         if (payload.viewport === true && payload.format !== 'png') throw new Error('网页或格式无效');
@@ -2512,6 +2586,31 @@ async function dispatch(action, payload = {}) {
         ? []
         : browserHistory.removeQuery(state.searchQueries, payload.index));
       return null;
+    case "saveCredential": {
+      library.checkRevision(payload.revision, state.credentialRevision);
+      const next = credentialStoreLib.upsertCredential(state.credentials, payload.credential);
+      const rows = persistCredentials(next);
+      state.credentials = rows;
+      state.credentialRevision++;
+      emitSnapshot();
+      const id = payload.credential?.id ?? rows[0]?.id;
+      return { id };
+    }
+    case "removeCredential": {
+      library.checkRevision(payload.revision, state.credentialRevision);
+      const next = credentialStoreLib.removeCredentialById(state.credentials, payload.id);
+      const rows = persistCredentials(next);
+      state.credentials = rows;
+      state.credentialRevision++;
+      emitSnapshot();
+      return null;
+    }
+    case "copyCredential": {
+      const row = state.credentials.find(item => item.id === payload.id);
+      if (!row || state.credentialsLocked) throw new Error("密码记录不可用");
+      clipboard.writeText(row.password);
+      return { label: row.label };
+    }
     case "previewUserScript":
       return userScriptMetadata(parseUserScript(payload.source));
     case "installUserScript":
@@ -2947,7 +3046,60 @@ async function featureTest() {
     await assert.rejects(dispatch("settings", { dns: "127.0.0.1" }), /公网/);
     await assert.rejects(dispatch("settings", { dns: "dns.example.com" }), /公网/);
     assert.equal(state.settings.dns, "");
-    console.log(`MICA_FEATURES_OK version=${app.getVersion()} userscripts=validated developerMode=webpage-only theme=system-aware network=local-memory dns=validated`);
+
+    // Clipboard write permission for ordinary pages, password fill/capture and
+    // confirmed custom-scheme handoff (never opens a real external program).
+    const featureCredentialsTabId = await newTab(undefined, false);
+    const featureCredentialsTab = state.tabs.find(t => t.id === featureCredentialsTabId);
+    await navigateTab(featureCredentialsTab, "https://feature.mica.example/credential-form");
+    await waitFor(featureCredentialsTab.view.webContents, "location.pathname === '/credential-form' && document.readyState === 'complete'", "credential-fixture");
+    // Automated runs can hold the background-window foreground lock; focus
+    // emulation isolates permission behavior from the OS window activation state.
+    const credentialDebugger = featureCredentialsTab.view.webContents.debugger;
+    try {
+      credentialDebugger.attach("1.3");
+      await credentialDebugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    } catch {}
+    await featureCredentialsTab.view.webContents.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<form><input name=login type=text><input name=pw type=password></form>')");
+    try {
+      const clipWrite = await featureCredentialsTab.view.webContents.executeJavaScript(
+        "navigator.clipboard.writeText('mica-clipboard-ok').then(() => 'ok', e => 'err:' + e.name + ':' + e.message)", true);
+      assert.equal(clipWrite, "ok", `FEATURE_CLIPBOARD_WRITE_DENIED:${clipWrite}`);
+      assert.equal(await clipboard.readText(), "mica-clipboard-ok");
+      const clipRead = await featureCredentialsTab.view.webContents.executeJavaScript(
+        "navigator.clipboard.readText().then(() => 'allowed', e => 'denied')", true);
+      assert.equal(clipRead, "denied", "FEATURE_CLIPBOARD_READ_MUST_STAY_DENIED");
+    } finally {
+      try { credentialDebugger.detach(); } catch {}
+    }
+
+    const savedCredential = await dispatch("saveCredential", { revision: state.credentialRevision, credential: { label: "Feature Login", url: "https://feature.mica.example/login", username: "feature-user", password: "Feature-Pass-9" } });
+    const pageArgs = { tabId: featureCredentialsTab.id, viewportRevision, documentRevision: featureCredentialsTab.documentRevision ?? 0, expectedUrl: featureCredentialsTab.url };
+    const fillResult = await dispatch("fillCredential", { ...pageArgs, id: savedCredential.id });
+    assert.equal(fillResult.filledPassword, true);
+    assert.equal(await featureCredentialsTab.view.webContents.executeJavaScript("document.querySelector('input[type=password]').value"), "Feature-Pass-9");
+    const captureResult = await dispatch("captureCredential", pageArgs);
+    assert.equal(captureResult.username, "feature-user");
+    assert.ok(!("password" in snapshot().credentials[0]) && JSON.stringify(snapshot()).indexOf("Feature-Pass-9") === -1);
+
+    const externalOpened = [];
+    const originalShellOpen = shell.openExternal;
+    const credentialDialogMock = dialog.showMessageBox;
+    shell.openExternal = async url => { externalOpened.push(url); };
+    dialog.showMessageBox = async () => ({ response: 0 });
+    try {
+      let schemePrevented = false;
+      featureCredentialsTab.view.webContents.emit("will-navigate", { preventDefault() { schemePrevented = true; } }, "magpie://import?name=Krill&key=feature-demo");
+      assert.equal(schemePrevented, true);
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.deepEqual(externalOpened, ["magpie://import?name=Krill&key=feature-demo"]);
+    } finally {
+      shell.openExternal = originalShellOpen;
+      dialog.showMessageBox = credentialDialogMock;
+    }
+    await dispatch("removeCredential", { revision: state.credentialRevision, id: savedCredential.id });
+    closeTab(featureCredentialsTabId);
+    console.log(`MICA_FEATURES_OK version=${app.getVersion()} userscripts=validated developerMode=webpage-only theme=system-aware network=local-memory dns=validated clipboard=write-ok credential=fill-capture externalScheme=confirmed`);
   } finally {
     dialog.showMessageBox = originalDialog;
     partition.protocol.unhandle("https");

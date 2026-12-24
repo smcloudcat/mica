@@ -27,6 +27,7 @@ import {
   FolderOpen,
   Globe2,
   History,
+  KeyRound,
   Home,
   LayoutGrid,
   Link2,
@@ -62,6 +63,7 @@ import UserScriptsPanel from "./UserScriptsPanel";
 import PrivacyPanel from "./PrivacyPanel";
 import AddressBar from "./AddressBar";
 import LibraryPanel from "./LibraryPanel";
+import CredentialsPanel from "./CredentialsPanel";
 import { TabSidebar, TabOverview } from "./TabWorkspace";
 import { FindBar, PageTools, pageBinding, pageKey } from "./PageTools";
 import { StartPage } from './StartPage';
@@ -71,13 +73,15 @@ import { SidebarToggle, SidebarWidth, useSidebar, usePageBars, MobileSettings } 
 import type { Snapshot } from "./types";
 
 type Panel =
-  "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
+  "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "credentials" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
   version: "0.7.2",
   bookmarkRevision: 0,
   historyRevision: 0,
   searchQueryRevision: 0,
+  credentialRevision: 0,
+  credentialsLocked: false,
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   tabs: [],
@@ -85,6 +89,7 @@ const initial: Snapshot = {
   bookmarks: [],
   history: [],
   searchQueries: [],
+  credentials: [],
   downloads: [],
   profiles: [],
   scripts: [],
@@ -105,6 +110,9 @@ function normalizeSnapshot(snapshot: Snapshot): Snapshot {
     privateAvailable: snapshot.privateAvailable === true,
     searchQueries: Array.isArray(snapshot.searchQueries) ? snapshot.searchQueries : [],
     searchQueryRevision: snapshot.searchQueryRevision ?? 0,
+    credentials: Array.isArray(snapshot.credentials) ? snapshot.credentials : [],
+    credentialRevision: snapshot.credentialRevision ?? 0,
+    credentialsLocked: snapshot.credentialsLocked === true,
     scripts: Array.isArray(snapshot.scripts) ? snapshot.scripts : [],
     settings: { ...initial.settings, ...snapshot.settings },
   };
@@ -923,6 +931,7 @@ export default function App() {
     proxy: "连接与订阅",
     bookmarks: "我的收藏",
     history: "浏览足迹",
+    credentials: "密码本",
     scripts: "插件与用户脚本",
     privacy: "隐私与广告拦截",
     settings: "偏好设置",
@@ -985,6 +994,16 @@ export default function App() {
         >
           <History size={17} />
           <span>浏览足迹</span>
+        </button>
+        <button
+          className={`side-item ${panel === "credentials" ? "selected" : ""}`}
+          data-testid="open-credentials"
+          aria-label="密码本"
+          onClick={() => openPanel("credentials")}
+        >
+          <KeyRound size={17} />
+          <span>密码本</span>
+          <span className="count">{state.credentials.length || ""}</span>
         </button>
         <button
           className={`side-item ${panel === "scripts" ? "selected" : ""}`}
@@ -1748,6 +1767,10 @@ export default function App() {
                 <LibraryPanel key={`${panel}:${state.activeId}`} kind={panel} state={state}
                   readOnly={privateMode} navigate={navigate} invoke={invoke}
                   historyTab={historyTab} onHistoryTab={setHistoryTab} />
+              )}
+              {panel === "credentials" && (
+                <CredentialsPanel state={state} readOnly={privateMode} invoke={invoke}
+                  close={showTab} notify={m => notify(m, null)} />
               )}
               {panel === "scripts" && (
                 <UserScriptsPanel
