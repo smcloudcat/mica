@@ -53,6 +53,7 @@ final class MicaDownloads {
         transient volatile boolean cancelled;
         transient AtomicLong bytes = new AtomicLong();
         transient List<Call> calls = new CopyOnWriteArrayList<>();
+        transient List<Long> samples = new CopyOnWriteArrayList<>();
         transient long started, lastBytes, lastSample, speed;
     }
     private static final Pattern RANGE = Pattern.compile("^bytes (\\d+)-(\\d+)/(\\d+)$");
@@ -83,6 +84,7 @@ final class MicaDownloads {
             for (Item item : saved) {
                 if (items.size() >= 200 || item == null || item.id == null || !item.id.matches("[a-f0-9-]{36}") || !SafeHttp.webUrl(item.url)) continue;
                 item.name = SafeHttp.filename(item.name); item.calls = new CopyOnWriteArrayList<>(); item.bytes = new AtomicLong(); item.cancelled = false;
+                item.samples = new CopyOnWriteArrayList<>();
                 if ("completed".equals(item.status) && finished(item).isFile()) { item.received = finished(item).length(); item.total = item.received; item.bytes.set(item.received); }
                 else { item.status = "paused"; item.error = "上次会话已结束；继续时校验服务器后重新下载"; item.segments = new ArrayList<>(); item.bytes.set(0); item.received = 0; item.validator = null; item.finalUrl = null; item.ranged = false; partial(item).delete(); }
                 items.add(item);
@@ -99,6 +101,26 @@ final class MicaDownloads {
     synchronized Item byId(String id) { for (Item item : items) if (item.id.equals(id)) return item; throw new IllegalArgumentException("下载任务不存在"); }
     synchronized File completed(String id) {
         Item item = byId(id); if (!"completed".equals(item.status) || !finished(item).isFile()) throw new IllegalStateException("文件尚未完成或已被移除"); return finished(item);
+    }
+    private final DownloadGate gate=new DownloadGate();
+    void setRateLimit(int kib) { gate.set(kib); }
+    synchronized Map<String,Integer> batch(List<String> ids, String command) {
+        if (queue.isShutdown() || !DownloadGate.supports(command) || ids==null || ids.isEmpty() || ids.size()>100
+                || ids.stream().anyMatch(id->id==null || id.isBlank() || id.length()>64) || new java.util.HashSet<>(ids).size()!=ids.size())
+            throw new IllegalArgumentException("请选择 1 至 100 个不同的下载任务");
+        int changed=0;
+        for (Item item:new ArrayList<>(items)) {
+            if (!ids.contains(item.id) || !DownloadGate.eligible(command,item.status)) continue;
+            if ("removeCompleted".equals(command)) items.remove(item);
+            else if ("pause".equals(command)) pause(item);
+            else {
+                if (running.containsKey(item.id)) continue;
+                item.cancelled=false; item.error=null; item.status="queued"; schedule(item);
+            }
+            changed++;
+        }
+        if (changed>0) {save(); owner.changed(); postNotification();}
+        return Map.of("changed",changed,"skipped",ids.size()-changed);
     }
     synchronized void action(String id, String command) throws Exception {
         Item item = byId(id);
@@ -119,7 +141,7 @@ final class MicaDownloads {
     }
     private void pause(Item item) {
         if ("completed".equals(item.status)) return;
-        item.cancelled = true; for (Call call : item.calls) call.cancel(); item.status = "paused"; item.speed = 0;
+        item.cancelled = true; for (Call call : item.calls) call.cancel(); item.status = "paused"; item.speed = 0; gate.wake();
     }
     synchronized void pauseAll() { for (Item item : items) if ("downloading".equals(item.status) || "queued".equals(item.status)) pause(item); save(); notifications.cancel(71); owner.changed(); }
     void shutdown() { pauseAll(); queue.shutdownNow(); }
@@ -157,6 +179,7 @@ final class MicaDownloads {
         try {
             if (item.cancelled) return;
             item.status = "downloading"; item.started = System.currentTimeMillis(); item.lastSample = item.started; item.lastBytes = item.bytes.get();
+            item.samples = new CopyOnWriteArrayList<>();
             wakeLock.acquire(2 * 60 * 60 * 1000L); acquired = true; owner.changed();
             client = client(owner.proxyForDownloads());
             long size = 0; String validator = null, target, filename = item.name; boolean canRange = false;
@@ -250,7 +273,13 @@ final class MicaDownloads {
                 while ((read = stream.read(buffer)) != -1) {
                     if (item.cancelled || Thread.currentThread().isInterrupted()) return;
                     if (expected > 0 && transferred + read > expected || item.bytes.get() + read > MAX_FILE) throw new java.io.IOException("服务器发送了超出声明长度的文件");
-                    output.write(buffer, 0, read); transferred += read; segment.done += read; item.bytes.addAndGet(read);
+                    for (int index = 0; index < read; ) {
+                        if (item.cancelled || Thread.currentThread().isInterrupted()) return;
+                        int slice = Math.min(16384, read - index);
+                        gate.take(slice, () -> item.cancelled || Thread.currentThread().isInterrupted());
+                        output.write(buffer, index, slice);
+                        index += slice; transferred += slice; segment.done += slice; item.bytes.addAndGet(slice);
+                    }
                     sample(item);
                 }
                 if (expected > 0 && transferred != expected) throw new java.io.IOException("下载连接提前结束，请继续或重试");
@@ -260,12 +289,13 @@ final class MicaDownloads {
     }
     private void sample(Item item) {
         long now = System.currentTimeMillis();
-        synchronized (item) { if (now - item.lastSample < 500) return; long bytes = item.bytes.get(); item.speed = (bytes - item.lastBytes) * 1000 / Math.max(1, now - item.lastSample); item.lastBytes = bytes; item.lastSample = now; item.received = bytes; }
+        synchronized (item) { if (now - item.lastSample < 500) return; long bytes = item.bytes.get(); item.speed = (bytes - item.lastBytes) * 1000 / Math.max(1, now - item.lastSample); item.lastBytes = bytes; item.lastSample = now; item.received = bytes;
+            item.samples.add(item.speed); while (item.samples.size() > 40) item.samples.remove(0); }
         owner.changed(); postNotification();
     }
     synchronized List<Map<String, Object>> snapshot() {
         List<Map<String, Object>> result = new ArrayList<>();
-        for (Item item : items) { Map<String, Object> value = new LinkedHashMap<>(); value.put("id", item.id); value.put("name", item.name); value.put("url", item.url); value.put("total", item.total); value.put("received", item.bytes.get()); value.put("speed", item.speed); value.put("connections", item.connections); value.put("status", item.status); if (item.error != null) value.put("error", item.error); if ("completed".equals(item.status)) value.put("path", finished(item).getAbsolutePath()); result.add(value); }
+        for (Item item : items) { Map<String, Object> value = new LinkedHashMap<>(); value.put("id", item.id); value.put("name", item.name); value.put("url", item.url); value.put("total", item.total); value.put("received", item.bytes.get()); value.put("speed", item.speed); value.put("samples", new ArrayList<>(item.samples)); value.put("connections", item.connections); value.put("status", item.status); if (item.error != null) value.put("error", item.error); if ("completed".equals(item.status)) value.put("path", finished(item).getAbsolutePath()); result.add(value); }
         return result;
     }
     private synchronized void save() {

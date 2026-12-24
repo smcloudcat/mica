@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  ArrowDown, ArrowUp, Globe2, LayoutGrid, LoaderCircle, LocateFixed, Pin, PinOff,
+  ArrowDown, ArrowUp, Globe2, LayoutGrid, LoaderCircle, LocateFixed, Moon, Pin, PinOff,
   Plus, Undo2, VenetianMask, X,
 } from 'lucide-react';
 import { label, webAddress } from './library';
@@ -30,7 +30,9 @@ function visibleTabs(tabs: Tab[], privateMode: boolean, icons: Record<string,str
     const site = hidden ? '切换后查看网站' : home ? 'Mica 起始页' : webAddress(tab.url)?.hostname || '网页';
     const url = isPrivate || home ? null : webAddress(tab.url);
     const icon = url ? icons[url.origin] : undefined;
-    return { id: tab.id, index, isPrivate, pinned: !!tab.pinned, home, loading: !hidden && tab.loading, title, site, icon };
+    const sleeping = !!tab.sleeping && !isPrivate && !home;
+    return { id:tab.id, index, isPrivate, pinned:!!tab.pinned, home, loading:!hidden && tab.loading, title,
+      sleeping, site:sleeping?'休眠 · '+site:site, icon };
   });
 }
 type Item = ReturnType<typeof visibleTabs>[number];
@@ -87,6 +89,7 @@ type Controls = { ui: Workspace; sidebar?: boolean };
 
 function TabIcon({ tab }: { tab: Item }) {
   if (tab.isPrivate) return <VenetianMask size={18} aria-label="无痕" />;
+  if (tab.sleeping) return <Moon size={16} aria-label="已休眠" />;
   if (tab.loading) return <LoaderCircle size={16} className="spin" />;
   if (tab.home) return <span className="mica-mark small" aria-hidden="true"><i /><i /><i /></span>;
   if (tab.icon) return <img alt="" src={tab.icon} draggable={false} width="18" height="18" />;
@@ -232,6 +235,13 @@ export function TabOverview(props: Props) {
             <button type="button" className="tw-close" title="关闭标签页" aria-label={`关闭 ${tab.title}`}
               data-testid="tab-close" onClick={() => void ui.close(tab)}><X size={17} /></button>
           </div>
+          {!active && !ui.privateMode && !tab.isPrivate && !tab.home && !tab.sleeping && !tab.loading && !tab.pinned && props.state.platform!=='preview' &&
+            <button className="tw-sleep" data-testid="tab-sleep" onClick={()=>{
+              const row=props.state.tabs[tab.index];
+              if (window.confirm('休眠这个后台页？下次切换时会重新加载，页面位置、未提交内容和页内导航记录可能丢失。'))
+                void props.invoke('sleepTab',{id:row.id,tabId:props.state.activeId,viewportRevision:props.state.viewportRevision,
+                  documentRevision:row.documentRevision,expectedUrl:row.url});
+            }}>休眠此页 · 释放内存</button>}
           <div className="tw-card-tools">
             {tab.isPrivate ? <span className="tw-private"><VenetianMask size={16} />无痕</span> : <PinButton ui={ui} tab={tab} />}
             <button type="button" data-testid="tab-move-prev" disabled={!canMove(tab, tabs[tab.index - 1])}

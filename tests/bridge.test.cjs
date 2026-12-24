@@ -81,3 +81,58 @@ test('Android postMessage synchronous failure clears its timer and rejects invok
   assert.deepEqual(cleared, timers);
   assert.deepEqual(maps.map(map => map.size), [0]);
 });
+
+test('save page keeps the long picker timeout and batch, video and sleep payloads reach the native side', async () => {
+  const { bridge, host, timers, cleared, maps } = loadBridgeWithFailingAndroidPostMessage();
+  const sent = [];
+  host.MicaAndroid.postMessage = raw => sent.push(JSON.parse(raw));
+  const save = bridge.invoke('savePage', { tabId: 'tab-1', format: 'png' });
+  const batch = bridge.invoke('downloadBatch', { ids: ['a', 'b'], command: 'pause' });
+  const video = bridge.invoke('videoControl', { tabId: 'tab-1', command: 'seek', seconds: 12, duration: 120 });
+  const sleep = bridge.invoke('sleepTab', { id: 'tab-2', tabId: 'tab-1', viewportRevision: 3, documentRevision: 7, expectedUrl: 'https://news.example/' });
+  assert.deepEqual(timers.map(t => t.delay), [300000, 90000, 90000, 90000]);
+  assert.deepEqual(sent.map(m => m.action), ['savePage', 'downloadBatch', 'videoControl', 'sleepTab']);
+  assert.deepEqual(sent[0].payload, { tabId: 'tab-1', format: 'png' });
+  assert.deepEqual(sent[1].payload, { ids: ['a', 'b'], command: 'pause' });
+  assert.deepEqual(sent[2].payload, { tabId: 'tab-1', command: 'seek', seconds: 12, duration: 120 });
+  assert.equal(sent[3].payload.expectedUrl, 'https://news.example/');
+  const respond = (i, fields) => host.micaReceive(JSON.stringify({ requestId: sent[i].requestId, ...fields }));
+  respond(0, { result: true });
+  respond(1, { result: { changed: 1, skipped: 1 } });
+  respond(2, { result: { position: 12, duration: 120, playing: true } });
+  respond(3, { result: true });
+  assert.equal(await save, true);
+  assert.deepEqual({ ...(await batch) }, { changed: 1, skipped: 1 });
+  assert.deepEqual({ ...(await video) }, { position: 12, duration: 120, playing: true });
+  assert.equal(await sleep, true);
+  assert.deepEqual(cleared, timers);
+  assert.deepEqual(maps.map(map => map.size), [0]);
+});
+
+test('desktop preload exposes 0.7.0 actions and rejects anything outside the allow list', async () => {
+  const preload = fs.readFileSync(path.join(__dirname, '../desktop/preload.cjs'), 'utf8');
+  let exposed;
+  const invoked = [];
+  const context = vm.createContext({
+    require(name) {
+      assert.equal(name, 'electron');
+      return {
+        contextBridge: { exposeInMainWorld(name, api) { exposed = { name, api }; } },
+        ipcRenderer: {
+          invoke(...args) { invoked.push(args); return Promise.resolve('ok'); },
+          on() {},
+          removeListener() {},
+        },
+      };
+    },
+  });
+  vm.runInContext(preload, context, { filename: 'desktop/preload.cjs' });
+  assert.equal(exposed.name, 'mica');
+  for (const action of ['videoControl', 'savePage', 'sleepTab', 'downloadBatch', 'pickWallpaper', 'readArticle', 'translatePage', 'setSiteMedia', 'clearSiteData']) {
+    assert.equal(await exposed.api.invoke(action, { sample: action }), 'ok');
+  }
+  assert.equal(invoked.length, 9);
+  assert.deepEqual(invoked[3], ['mica:invoke', 'downloadBatch', { sample: 'downloadBatch' }]);
+  await assert.rejects(exposed.api.invoke('executeJavaScript'), /Unknown action/);
+  assert.equal(invoked.length, 9);
+});

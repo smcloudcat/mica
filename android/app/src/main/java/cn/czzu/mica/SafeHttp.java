@@ -52,13 +52,40 @@ final class SafeHttp {
         return value;
     }
     static boolean webUrl(String value) { try { url(value, false); return true; } catch (Exception e) { return false; } }
-    static String normalize(String input, String engine) {
+    static String searchTemplate(String value) {
+        if (value == null) throw new IllegalArgumentException("搜索模板必须为文本");
+        String template = value.trim();
+        if (template.isEmpty() || template.length() > 2048) throw new IllegalArgumentException("搜索模板为空或过长");
+        if (template.matches("(?s).*\\p{Cntrl}.*")) throw new IllegalArgumentException("搜索模板包含无效字符");
+        int first = template.indexOf("%s");
+        if (first < 0 || template.indexOf("%s", first + 2) >= 0)
+            throw new IllegalArgumentException("搜索模板必须包含且仅包含一个 %s 占位符");
+        HttpUrl a = null, b = null;
+        try {
+            a = HttpUrl.parse(template.replace("%s", "mica"));
+            b = HttpUrl.parse(template.replace("%s", "mica-test"));
+        } catch (RuntimeException invalid) { /* reported below */ }
+        if (a == null || b == null || !(a.isHttps() || a.scheme().equals("http"))
+                || !a.username().isEmpty() || !a.password().isEmpty()
+                || !a.scheme().equals(b.scheme()) || !a.host().equals(b.host()) || a.port() != b.port())
+            throw new IllegalArgumentException("搜索模板只允许不含用户名密码的 HTTP／HTTPS 地址，且 %s 不能位于域名中");
+        return template;
+    }
+    static String searchUrl(String value, String engine, String template) {
+        if ("custom".equals(engine)) {
+            if (template == null || template.trim().isEmpty()) throw new IllegalArgumentException("请先在设置中填写自定义搜索模板");
+            return searchTemplate(template).replace("%s", Uri.encode(value));
+        }
+        return ("duckduckgo".equals(engine) ? "https://duckduckgo.com/?q=" : "https://www.bing.com/search?q=") + Uri.encode(value);
+    }
+    static String normalize(String input, String engine) { return normalize(input, engine, ""); }
+    static String normalize(String input, String engine, String template) {
         String value = input == null ? "" : input.trim();
         if (value.isEmpty() || value.length() > 8192) throw new IllegalArgumentException("请输入网址或搜索内容");
         if (value.equals("mica://newtab")) return value;
         if (!value.matches("(?is)^[a-z][a-z0-9+.-]*:.*")) {
             if (value.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$")) value = "https://" + value;
-            else value = ("duckduckgo".equals(engine) ? "https://duckduckgo.com/?q=" : "https://www.bing.com/search?q=") + Uri.encode(value);
+            else value = searchUrl(value, engine, template);
         }
         return url(value, false).toString();
     }

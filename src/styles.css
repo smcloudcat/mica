@@ -1227,6 +1227,84 @@ button:active:not(:disabled) {
   display: flex;
   gap: 3px;
 }
+.download-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #e8edf440;
+  font-size: 9px;
+  color: var(--sub);
+}
+.download-select-all,
+.download-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.download-select-all input,
+.download-check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.download-check {
+  padding: 0 2px;
+}
+.download-batch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-right: auto;
+}
+.download-batch .subtle {
+  padding: 6px 9px;
+  font-size: 9px;
+  gap: 4px;
+}
+.download-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.download-limit select {
+  max-width: 110px;
+  padding: 6px 22px 6px 8px;
+  font-size: 9px;
+}
+.download-list .download-item.selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-soft);
+}
+.download-chart {
+  display: block;
+  width: 100%;
+  height: 26px;
+  margin: 2px 0 7px;
+  overflow: visible;
+}
+.download-chart polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.download-chart polygon {
+  fill: var(--accent-soft);
+  opacity: 0.85;
+}
 .proxy-status {
   border: 1px solid #fff;
   border-radius: 13px;
@@ -1333,6 +1411,45 @@ button:active:not(:disabled) {
   font-size: 10px;
   cursor: pointer;
   margin-bottom: 14px;
+}
+.custom-search {
+  border-top: 1px solid var(--line);
+  padding: 16px 0 0;
+}
+.custom-search label {
+  margin-bottom: 10px;
+}
+.custom-search label > input {
+  font-family: Consolas, monospace;
+  font-size: 10px;
+}
+.custom-search p {
+  font-size: 9px;
+  line-height: 1.8;
+  color: var(--muted);
+}
+.custom-search code {
+  font-family: Consolas, monospace;
+  font-size: 9px;
+  color: var(--sub);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.custom-search .custom-search-error {
+  color: #c06565;
+  margin-top: 8px;
+}
+.custom-search .custom-search-hint {
+  color: var(--sub);
+  margin-top: 8px;
+}
+.custom-search-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
 }
 .form-actions {
   margin-top: 20px;
@@ -1728,6 +1845,15 @@ select {
 }
 [data-theme="dark"] .info-note {
   background: #718bad06;
+}
+[data-theme="dark"] .download-controls {
+  background: #718bad06;
+}
+[data-theme="dark"] .download-chart polygon {
+  fill: var(--accent-soft);
+}
+[data-theme="dark"] .custom-search .custom-search-error {
+  color: #e08f8f;
 }
 [data-theme="dark"] .tab-row.active {
   box-shadow: none;
@@ -2389,6 +2515,50 @@ select {
   }
   .download-actions .icon-btn {
     width: 24px;
+  }
+  .download-controls {
+    gap: 8px;
+    padding: 8px;
+    font-size: 8px;
+  }
+  .download-batch {
+    order: 3;
+    width: 100%;
+    margin-right: 0;
+  }
+  .download-batch .subtle {
+    flex: 1;
+    padding: 6px 4px;
+    font-size: 8px;
+    gap: 4px;
+  }
+  .download-batch .subtle svg {
+    width: 12px;
+  }
+  .download-limit {
+    margin-left: auto;
+  }
+  .download-limit select {
+    font-size: 8px;
+    padding: 6px 16px 6px 6px;
+    max-width: 86px;
+  }
+  .download-check {
+    padding: 0;
+  }
+  .download-chart {
+    height: 22px;
+  }
+  .custom-search label > input {
+    font-size: 9px;
+    padding: 10px;
+  }
+  .custom-search p {
+    font-size: 8px;
+  }
+  .custom-search-actions .primary,
+  .custom-search-actions .subtle {
+    font-size: 9px;
   }
   .collection-item > button:first-child {
     gap: 10px;

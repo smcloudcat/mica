@@ -65,6 +65,7 @@ import LibraryPanel from "./LibraryPanel";
 import { TabSidebar, TabOverview } from "./TabWorkspace";
 import { FindBar, PageTools, pageBinding, pageKey } from "./PageTools";
 import { StartPage } from './StartPage';
+import { WatchPanel, useWatch } from './WatchPanel';
 import { useSiteIcons } from './icons';
 import { SidebarToggle, SidebarWidth, useSidebar, usePageBars, MobileSettings } from './Appearance';
 import type { Snapshot } from "./types";
@@ -73,7 +74,7 @@ type Panel =
   "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
-  version: "0.6.0",
+  version: "0.7.0",
   bookmarkRevision: 0,
   historyRevision: 0,
   privateAvailable: false,
@@ -119,6 +120,214 @@ const date = (time: number) =>
     hour: "2-digit",
     minute: "2-digit",
   });
+const DOWNLOAD_LIMITS = [0, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
+const limitLabel = (kib: number) =>
+  kib === 0 ? "不限速" : kib >= 1024 ? `${kib / 1024} MB/s` : `${kib} KB/s`;
+function templateProblem(value: string) {
+  const template = value.trim();
+  if (!template) return "请填写搜索模板，例如 https://example.com/search?q=%s";
+  if (template.length > 2048) return "搜索模板过长";
+  if (/[\u0000-\u001f\u007f]/.test(template)) return "搜索模板包含无效字符";
+  if (template.split("%s").length !== 2)
+    return "搜索模板必须包含且仅包含一个 %s 占位符";
+  try {
+    const first = new URL(template.replace("%s", "mica"));
+    const second = new URL(template.replace("%s", "mica-test"));
+    if (
+      !["http:", "https:"].includes(first.protocol) ||
+      !first.hostname ||
+      first.username ||
+      first.password ||
+      first.origin !== second.origin
+    )
+      return "只允许不含用户名密码的 HTTP／HTTPS 地址，且 %s 不能位于域名中";
+  } catch {
+    return "搜索模板不是有效的网址";
+  }
+  return "";
+}
+function SpeedChart({ samples }: { samples?: number[] }) {
+  const points = (samples ?? []).slice(-40);
+  if (points.length < 2) return null;
+  const max = Math.max(1, ...points);
+  const coords = points.map((value, index) => {
+    const x = (index / (points.length - 1)) * 120;
+    const y = 27 - (Math.max(0, value) / max) * 24;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  return (
+    <svg
+      className="download-chart"
+      viewBox="0 0 120 28"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={`最近 ${(points.length * 0.5).toFixed(1)} 秒速度曲线，峰值 ${bytes(max)}/s`}
+    >
+      <polygon points={`0,28 ${coords.join(" ")} 120,28`} />
+      <polyline points={coords.join(" ")} />
+    </svg>
+  );
+}
+function SearchSettings({
+  state,
+  invoke,
+}: {
+  state: Snapshot;
+  invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const saved = state.settings.searchTemplate ?? "";
+  const [draft, setDraft] = useState(saved);
+  const [wantCustom, setWantCustom] = useState(false);
+  const [problem, setProblem] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const active = state.settings.searchEngine === "custom";
+  const custom = active || wantCustom;
+  const dirty = draft.trim() !== saved.trim();
+  useEffect(() => {
+    setDraft(saved);
+  }, [saved]);
+  async function choose(engine: string) {
+    setProblem("");
+    if (engine === "custom") {
+      if (!saved) {
+        setWantCustom(true);
+        requestAnimationFrame(() => input.current?.focus());
+        return;
+      }
+      setWantCustom(true);
+      const result = await invoke("settings", { searchEngine: "custom" });
+      if (result === undefined && !active) setWantCustom(false);
+      return;
+    }
+    setWantCustom(false);
+    await invoke("settings", { searchEngine: engine });
+  }
+  async function saveTemplate() {
+    const error = templateProblem(draft);
+    if (error) {
+      setProblem(error);
+      input.current?.focus();
+      return;
+    }
+    setProblem("");
+    const template = draft.trim();
+    const result = await invoke(
+      "settings",
+      active
+        ? { searchTemplate: template }
+        : { searchEngine: "custom", searchTemplate: template },
+    );
+    if (result !== undefined) {
+      setWantCustom(false);
+      setDraft(template);
+    }
+  }
+  async function clearTemplate() {
+    const result = await invoke(
+      "settings",
+      active
+        ? { searchEngine: "bing", searchTemplate: "" }
+        : { searchTemplate: "" },
+    );
+    if (result !== undefined) {
+      setWantCustom(false);
+      setDraft("");
+      setProblem("");
+    }
+  }
+  return (
+    <>
+      <div className="setting-row">
+        <div>
+          <strong>默认搜索引擎</strong>
+          <p>从地址栏，发现更多。</p>
+        </div>
+        <select
+          aria-label="默认搜索引擎"
+          data-testid="search-engine"
+          value={custom ? "custom" : state.settings.searchEngine}
+          onChange={(event) => void choose(event.target.value)}
+        >
+          <option value="bing">Bing</option>
+          <option value="duckduckgo">DuckDuckGo</option>
+          <option value="custom">自定义</option>
+        </select>
+      </div>
+      {custom && (
+        <form
+          className="custom-search"
+          data-testid="custom-search"
+          autoComplete="off"
+          spellCheck={false}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveTemplate();
+          }}
+        >
+          <label>
+            自定义搜索模板
+            <input
+              ref={input}
+              aria-label="自定义搜索模板"
+              data-testid="search-template"
+              dir="ltr"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              inputMode="url"
+              maxLength={2048}
+              placeholder="https://example.com/search?q=%s"
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setProblem("");
+              }}
+            />
+          </label>
+          <p>
+            用 <code>%s</code> 代表搜索词，例如{" "}
+            <code>https://www.google.com/search?q=%s</code>
+            。只支持不含用户名密码的 HTTP／HTTPS 地址，%s 不能位于域名中。
+          </p>
+          {problem && (
+            <p
+              className="custom-search-error"
+              role="alert"
+              data-testid="search-template-error"
+            >
+              {problem}
+            </p>
+          )}
+          {wantCustom && !saved && !problem && (
+            <p className="custom-search-hint" role="status">
+              填写并保存后，地址栏就会使用自定义搜索。
+            </p>
+          )}
+          <div className="custom-search-actions">
+            {saved && (
+              <button
+                type="button"
+                className="subtle"
+                data-testid="clear-search-template"
+                onClick={() => void clearTemplate()}
+              >
+                清除模板
+              </button>
+            )}
+            <button
+              type="submit"
+              className="primary"
+              data-testid="save-search-template"
+              disabled={active && !dirty}
+            >
+              {active ? (dirty ? "保存模板" : "已启用") : "保存并启用"}
+            </button>
+          </div>
+        </form>
+      )}
+    </>
+  );
+}
 function MicaMark({ small = false }: { small?: boolean }) {
   return (
     <span className={`mica-mark ${small ? "small" : ""}`}>
@@ -283,6 +492,7 @@ export default function App() {
   const [profileUrl, setProfileUrl] = useState("");
   const [profileYaml, setProfileYaml] = useState("");
   const [downloadUrl, setDownloadUrl] = useState("");
+  const [selectedDownloads, setSelectedDownloads] = useState<string[]>([]);
   const [update, setUpdate] = useState<{
     available: boolean;
     version?: string;
@@ -306,6 +516,7 @@ export default function App() {
   const notify = useCallback((message: string, tabId: string | null = currentTabId.current) => {
     if (tabId === null || tabId === currentTabId.current) setToast({ message, tabId });
   }, []);
+  const watch = useWatch(state, active, documentKey, notify);
   const openFind = useCallback(() => {
     if (!documentKey || active?.loading) {
       if (!finding) notify(home ? "请先打开网页" : "请在网页加载完成后查找");
@@ -332,6 +543,10 @@ export default function App() {
   const activeDownloads = state.downloads.filter(
     (d) => d.status === "downloading",
   ).length;
+  const chosenDownloads = state.downloads.filter((item) =>
+    selectedDownloads.includes(item.id),
+  );
+  const downloadLimit = state.settings.downloadLimit ?? 0;
   const invoke = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
       const origin = currentTabId.current;
@@ -553,6 +768,42 @@ export default function App() {
     } finally {
       busyLock.current = false;
       setBusy("");
+    }
+  };
+  const toggleDownload = (id: string) =>
+    setSelectedDownloads((list) =>
+      list.includes(id) ? list.filter((value) => value !== id) : [...list, id],
+    );
+  const batchDownloads = async (
+    command: "pause" | "resume" | "retry" | "removeCompleted",
+  ) => {
+    const eligible = chosenDownloads.filter((item) =>
+      command === "pause"
+        ? ["queued", "downloading"].includes(item.status)
+        : command === "resume"
+          ? item.status === "paused"
+          : command === "retry"
+            ? item.status === "failed"
+            : item.status === "completed",
+    );
+    if (!eligible.length) {
+      notify("所选任务中没有可执行该操作的项目");
+      return;
+    }
+    const result = await invoke("downloadBatch", {
+      ids: eligible.map((item) => item.id),
+      command,
+    });
+    if (result && typeof result === "object") {
+      const { changed = 0, skipped = 0 } = result as {
+        changed?: number;
+        skipped?: number;
+      };
+      notify(
+        changed || skipped
+          ? `已处理 ${changed} 个任务${skipped ? `，跳过 ${skipped} 个` : ""}`
+          : "没有需要处理的下载任务",
+      );
     }
   };
   const titles: Record<NonNullable<Panel>, string> = {
@@ -885,7 +1136,8 @@ export default function App() {
                       快一点，也稳一点。Range 分段并行，不支持时自动回退单连接。
                     </p>
                     <span className="pill">
-                      {state.settings.connections} 连接／任务
+                      {state.settings.connections} 连接／任务 ·{" "}
+                      {limitLabel(downloadLimit)}
                     </span>
                   </div>
                   {privateMode ? <p className="panel-description">无痕页不能新建下载，请切换到普通标签页。下方是普通下载记录。</p> : <form
@@ -934,94 +1186,213 @@ export default function App() {
                       description="在网页中点击下载，或在上方粘贴文件链接。"
                     />
                   ) : (
-                    <div className="download-list">
-                      {state.downloads.map((item) => (
-                        <article className="download-item" key={item.id}>
-                          <div className="file-icon">
-                            <DownloadIcon size={23} />
-                          </div>
-                          <div className="download-info">
-                            <div className="download-name">
-                              <strong>{item.name}</strong>
-                              <span>
-                                {item.status === "completed"
-                                  ? "已完成"
-                                  : item.status === "paused"
-                                    ? "已暂停"
-                                    : item.status === "failed"
-                                      ? "失败"
-                                      : item.status === "queued"
-                                        ? "等待中"
-                                        : `${bytes(item.speed)}/s`}
-                              </span>
-                            </div>
-                            <div className="progress">
-                              <i
-                                style={{
-                                  width: `${item.total ? Math.min(100, (item.received / item.total) * 100) : 0}%`,
-                                }}
+                    <>
+                      <div className="download-controls" data-testid="download-controls">
+                        <label className="download-select-all">
+                          <input
+                            type="checkbox"
+                            aria-label="全选下载任务"
+                            checked={chosenDownloads.length === state.downloads.length}
+                            ref={(element) => {
+                              if (element)
+                                element.indeterminate =
+                                  chosenDownloads.length > 0 &&
+                                  chosenDownloads.length < state.downloads.length;
+                            }}
+                            onChange={(event) =>
+                              setSelectedDownloads(
+                                event.target.checked
+                                  ? state.downloads.map((item) => item.id)
+                                  : [],
+                              )
+                            }
+                          />
+                          <span>
+                            {chosenDownloads.length
+                              ? `已选 ${chosenDownloads.length} / ${state.downloads.length}`
+                              : "全选"}
+                          </span>
+                        </label>
+                        <div className="download-batch" role="group" aria-label="批量操作">
+                          <button
+                            type="button"
+                            className="subtle"
+                            data-testid="batch-pause"
+                            disabled={
+                              !chosenDownloads.some((item) =>
+                                ["queued", "downloading"].includes(item.status),
+                              )
+                            }
+                            onClick={() => void batchDownloads("pause")}
+                          >
+                            <Pause size={14} />
+                            暂停
+                          </button>
+                          <button
+                            type="button"
+                            className="subtle"
+                            data-testid="batch-resume"
+                            disabled={
+                              !chosenDownloads.some((item) => item.status === "paused")
+                            }
+                            onClick={() => void batchDownloads("resume")}
+                          >
+                            <Play size={14} />
+                            继续
+                          </button>
+                          <button
+                            type="button"
+                            className="subtle"
+                            data-testid="batch-retry"
+                            disabled={
+                              !chosenDownloads.some((item) => item.status === "failed")
+                            }
+                            onClick={() => void batchDownloads("retry")}
+                          >
+                            <RefreshCw size={14} />
+                            重试
+                          </button>
+                          <button
+                            type="button"
+                            className="subtle"
+                            data-testid="batch-remove-completed"
+                            disabled={
+                              !chosenDownloads.some((item) => item.status === "completed")
+                            }
+                            onClick={() => void batchDownloads("removeCompleted")}
+                          >
+                            <Trash2 size={14} />
+                            清理已完成
+                          </button>
+                        </div>
+                        <label className="download-limit">
+                          <span>整体限速</span>
+                          <select
+                            aria-label="整体下载限速"
+                            data-testid="download-limit"
+                            value={downloadLimit}
+                            onChange={(event) =>
+                              void invoke("settings", {
+                                downloadLimit: Number(event.target.value),
+                              })
+                            }
+                          >
+                            {DOWNLOAD_LIMITS.map((value) => (
+                              <option key={value} value={value}>
+                                {limitLabel(value)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="download-list">
+                        {state.downloads.map((item) => (
+                          <article
+                            className={`download-item${selectedDownloads.includes(item.id) ? " selected" : ""}`}
+                            key={item.id}
+                          >
+                            <label className="download-check">
+                              <input
+                                type="checkbox"
+                                aria-label={`选择 ${item.name}`}
+                                checked={selectedDownloads.includes(item.id)}
+                                onChange={() => toggleDownload(item.id)}
                               />
+                            </label>
+                            <div className="file-icon">
+                              <DownloadIcon size={23} />
                             </div>
-                            <div className="download-meta">
-                              <span>
-                                {bytes(item.received)}
-                                {item.total ? ` / ${bytes(item.total)}` : ""}
-                              </span>
-                              <span>
-                                {item.connections} 个连接
-                                {item.error ? ` · ${item.error}` : ""}
-                              </span>
+                            <div className="download-info">
+                              <div className="download-name">
+                                <strong>{item.name}</strong>
+                                <span>
+                                  {item.status === "completed"
+                                    ? "已完成"
+                                    : item.status === "paused"
+                                      ? "已暂停"
+                                      : item.status === "failed"
+                                        ? "失败"
+                                        : item.status === "queued"
+                                          ? "等待中"
+                                          : `${bytes(item.speed)}/s`}
+                                </span>
+                              </div>
+                              <div className="progress">
+                                <i
+                                  style={{
+                                    width: `${item.total ? Math.min(100, (item.received / item.total) * 100) : 0}%`,
+                                  }}
+                                />
+                              </div>
+                              <SpeedChart samples={item.samples} />
+                              <div className="download-meta">
+                                <span>
+                                  {bytes(item.received)}
+                                  {item.total ? ` / ${bytes(item.total)}` : ""}
+                                </span>
+                                <span>
+                                  {item.connections} 个连接
+                                  {item.error ? ` · ${item.error}` : ""}
+                                </span>
+                              </div>
                             </div>
-                          </div>
-                          <div className="download-actions">
-                            {item.status === "completed" ? (
+                            <div className="download-actions">
+                              {item.status === "completed" ? (
+                                <IconButton
+                                  label="打开文件"
+                                  onClick={() =>
+                                    void invoke("openDownload", { id: item.id })
+                                  }
+                                >
+                                  <FolderOpen size={18} />
+                                </IconButton>
+                              ) : item.status === "failed" ? (
+                                <IconButton
+                                  label="重试下载"
+                                  testId={`retry-download-${item.id}`}
+                                  onClick={() =>
+                                    void invoke("downloadAction", {
+                                      id: item.id,
+                                      command: "retry",
+                                    })
+                                  }
+                                >
+                                  <RefreshCw size={17} />
+                                </IconButton>
+                              ) : (
+                                <IconButton
+                                  label={item.status === "paused" ? "继续" : "暂停"}
+                                  onClick={() =>
+                                    void invoke("downloadAction", {
+                                      id: item.id,
+                                      command:
+                                        item.status === "paused" ? "resume" : "pause",
+                                    })
+                                  }
+                                >
+                                  {item.status === "paused" ? (
+                                    <Play size={17} />
+                                  ) : (
+                                    <Pause size={17} />
+                                  )}
+                                </IconButton>
+                              )}
                               <IconButton
-                                label="打开文件"
-                                onClick={() =>
-                                  void invoke("openDownload", { id: item.id })
-                                }
-                              >
-                                <FolderOpen size={18} />
-                              </IconButton>
-                            ) : (
-                              <IconButton
-                                label={
-                                  item.status === "downloading"
-                                    ? "暂停"
-                                    : "继续"
-                                }
+                                label="移除任务（保留已完成文件）"
                                 onClick={() =>
                                   void invoke("downloadAction", {
                                     id: item.id,
-                                    command:
-                                      item.status === "downloading"
-                                        ? "pause"
-                                        : "resume",
+                                    command: "remove",
                                   })
                                 }
                               >
-                                {item.status === "downloading" ? (
-                                  <Pause size={17} />
-                                ) : (
-                                  <Play size={17} />
-                                )}
+                                <X size={16} />
                               </IconButton>
-                            )}
-                            <IconButton
-                              label="移除任务（保留已完成文件）"
-                              onClick={() =>
-                                void invoke("downloadAction", {
-                                  id: item.id,
-                                  command: "remove",
-                                })
-                              }
-                            >
-                              <X size={16} />
-                            </IconButton>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    </>
                   )}
                   <div className="info-note">
                     <Shield size={16} />
@@ -1258,6 +1629,10 @@ export default function App() {
                   </div>
                 </>
               )}
+              {panel === 'history' && !privateMode && <WatchPanel watch={watch} open={row=>{
+                watch.continueAt(row);
+                if (row.url===active?.url && !active.error) showTab(); else navigate(row.url);
+              }}/>}
               {(panel === "bookmarks" || panel === "history") && (
                 <LibraryPanel key={`${panel}:${state.activeId}`} kind={panel} state={state}
                   readOnly={privateMode} navigate={navigate} invoke={invoke} />
@@ -1311,24 +1686,7 @@ export default function App() {
                         )}
                       </div>
                     </div>
-                    <div className="setting-row">
-                      <div>
-                        <strong>默认搜索引擎</strong>
-                        <p>从地址栏，发现更多。</p>
-                      </div>
-                      <select
-                        aria-label="默认搜索引擎"
-                        value={state.settings.searchEngine}
-                        onChange={(event) =>
-                          void invoke("settings", {
-                            searchEngine: event.target.value,
-                          })
-                        }
-                      >
-                        <option value="bing">Bing</option>
-                        <option value="duckduckgo">DuckDuckGo</option>
-                      </select>
-                    </div>
+                    <SearchSettings state={state} invoke={invoke} />
                     <div className="setting-row">
                       <div>
                         <strong>每个任务的下载连接数</strong>
@@ -1346,6 +1704,27 @@ export default function App() {
                         {[2, 4, 8, 16].map((n) => (
                           <option value={n} key={n}>
                             {n} 个连接
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>整体下载限速</strong>
+                        <p>限制所有下载任务合计速度；下载中心也可随时调整。</p>
+                      </div>
+                      <select
+                        aria-label="整体下载限速"
+                        value={downloadLimit}
+                        onChange={(event) =>
+                          void invoke("settings", {
+                            downloadLimit: Number(event.target.value),
+                          })
+                        }
+                      >
+                        {DOWNLOAD_LIMITS.map((value) => (
+                          <option value={value} key={value}>
+                            {limitLabel(value)}
                           </option>
                         ))}
                       </select>

@@ -95,7 +95,44 @@ const FIELDS = new Set([
   "request-timeout",
   "max-udp-relay-packet-size",
 ]);
-function normalizeUrl(input, searchEngine = "bing") {
+function searchTemplate(value) {
+  if (typeof value !== "string") throw new Error("搜索模板必须为文本");
+  const template = value.trim();
+  if (!template || template.length > 2048) throw new Error("搜索模板为空或过长");
+  if (/[\u0000-\u001f\u007f]/.test(template)) throw new Error("搜索模板包含无效字符");
+  if (template.split("%s").length !== 2)
+    throw new Error("搜索模板必须包含且仅包含一个 %s 占位符");
+  const probe = template.replace("%s", "mica");
+  let first, second;
+  try {
+    first = new URL(probe);
+    second = new URL(template.replace("%s", "mica-test"));
+  } catch {
+    throw new Error("搜索模板不是有效的网址");
+  }
+  if (
+    !["https:", "http:"].includes(first.protocol) ||
+    !first.hostname ||
+    first.username ||
+    first.password ||
+    first.origin !== second.origin
+  )
+    throw new Error("搜索模板只允许不含用户名密码的 HTTP／HTTPS 地址，且 %s 不能位于域名中");
+  return template;
+}
+function searchUrl(value, engine = "bing", template = "") {
+  if (engine === "custom") {
+    if (typeof template !== "string" || !template.trim())
+      throw new Error("请先在设置中填写自定义搜索模板");
+    return searchTemplate(template).replace("%s", encodeURIComponent(value));
+  }
+  return (
+    (engine === "duckduckgo"
+      ? "https://duckduckgo.com/?q="
+      : "https://www.bing.com/search?q=") + encodeURIComponent(value)
+  );
+}
+function normalizeUrl(input, searchEngine = "bing", searchTemplateValue = "") {
   const value = String(input ?? "").trim();
   if (!value || value.length > 8192) throw new Error("网址为空或过长");
   if (value === "mica://newtab") return value;
@@ -112,9 +149,7 @@ function normalizeUrl(input, searchEngine = "bing") {
         candidate,
       )
         ? `https://${candidate}`
-        : (searchEngine === "duckduckgo"
-            ? "https://duckduckgo.com/?q="
-            : "https://www.bing.com/search?q=") + encodeURIComponent(value);
+        : searchUrl(value, searchEngine, searchTemplateValue);
   }
   const url = new URL(candidate);
   if (
@@ -316,6 +351,8 @@ module.exports = {
   publicAddress,
   publicHostname,
   normalizeUrl,
+  searchTemplate,
+  searchUrl,
   httpUrl,
   safeFilename,
   parseProfile,

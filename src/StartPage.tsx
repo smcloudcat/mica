@@ -71,7 +71,15 @@ export function StartPage({ state, search, setSearch, navigate, openPanel, invok
   const close = useCallback(() => setDraft(null), []);
   const split = greeting.indexOf('，') + 1;
   const downloading = state.downloads.filter(item => item.status === 'downloading').length;
-  const engine = state.settings.searchEngine === 'bing' ? 'Bing' : 'DuckDuckGo';
+  const engine = state.settings.searchEngine === 'bing'
+    ? 'Bing'
+    : state.settings.searchEngine === 'duckduckgo'
+      ? 'DuckDuckGo'
+      : (() => {
+          try {
+            return new URL((state.settings.searchTemplate ?? '').replace('%s', 'mica')).hostname.replace(/^www\./, '') || '自定义搜索';
+          } catch { return '自定义搜索'; }
+        })();
   return <div className="home-page start-page" data-testid="start-page" data-layout={layout} data-wallpaper={wallpaper.kind}>
     <div className="start-frame">
       <header className="start-dateline">

@@ -95,6 +95,8 @@
 .tw-actions, .tw-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tw-actions .primary, .tw-actions .subtle { font-size: 12px; min-height: 42px; padding-inline: 11px; }
 .tab-overview .tw-private, .tab-card[data-private="true"] .tw-symbol { color: var(--tw-violet); }
+.tw-sleep { display:block; width:100%; font-size:12px; color:var(--tw-blue); padding:10px; border-radius:9px; margin-bottom:5px; }
+.tw-sleep:hover { background:var(--accent-soft); }
 .tw-summary {
   margin: 14px 0 10px;
   min-height: 40px;

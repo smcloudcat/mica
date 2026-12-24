@@ -52,6 +52,7 @@ function focusExistingWindow() {
 app.on("second-instance", () => { if (ownsProfile) focusExistingWindow(); });
 const {
   normalizeUrl,
+  searchTemplate,
   httpUrl,
   parseProfile,
   parseProfileImport,
@@ -100,6 +101,8 @@ let mainWindow = null,
       theme: "system",
       connections: 8,
       searchEngine: "bing",
+      searchTemplate: "",
+      downloadLimit: 0,
       restoreSession: true,
       developerMode: false,
       webDebugging: false,
@@ -110,13 +113,17 @@ const DEFAULT_SETTINGS = {
   theme: "system",
   connections: 8,
   searchEngine: "bing",
+  searchTemplate: "",
+  downloadLimit: 0,
   restoreSession: true,
   developerMode: false,
   webDebugging: false,
 };
+const { limits: DOWNLOAD_LIMITS } = require("./rate.cjs");
 // Code is kept separately from the public state/snapshot and from browser settings.
 let userScripts = [];
 let userScriptStorageBlocked = false;
+const {videoControl,sleepTab} = require('./playback.cjs');
 const { SiteControls } = require('./sites.cjs');
 const { readArticle, requestIcon, pickWallpaper, translationUrl } = require('./comfort.cjs');
 const sites = new SiteControls({ activeTab, getWindow: () => mainWindow, dialog, changed: emitSnapshot, getRevision: () => viewportRevision });
@@ -161,6 +168,7 @@ function snapshot() {
     tabs: state.tabs.map(({ view, ...tab }, index) => ({
       ...tab,
       mediaPermission: tab.id === state.activeId ? sites.status(state.tabs[index]) : 'denied',
+      sleeping: !!tab.restored && !tab.isPrivate,
       pinned: !!tab.pinned,
       documentRevision: tab.documentRevision ?? 0,
       zoom: zoomFor(tab)?.get(tab.url) ?? 100,
@@ -892,7 +900,9 @@ function attachView(tab) {
     }
   }
   // Only ordinary pages can opt into debugging. Private views disable it at creation.
-  wc.on("did-start-navigation", details => {
+  // Ignore callbacks held by a retired view after a background page is put to sleep.
+  const onPage = (event,fn)=>wc.on(event,(...args)=>{ if (tab.view===wv) return fn(...args); });
+  onPage("did-start-navigation", details => {
     if (!details.isMainFrame) return;
     pageFind.stop(tab);
     if (!details.isSameDocument) {
@@ -901,35 +911,35 @@ function attachView(tab) {
       if (activeTab() === tab) publishSnapshotSoon();
     }
   });
-  wc.on("found-in-page", (_event, result) => {
+  onPage("found-in-page", (_event, result) => {
     if (activeTab() === tab) pageFind.found(tab, result);
   });
-  wc.on("devtools-opened", () => {
+  onPage("devtools-opened", () => {
     if (!state.settings.developerMode || wc !== webpageDevToolsTarget()) wc.closeDevTools();
   });
   wc.setWindowOpenHandler(({ url }) => {
     if (state.tabs.includes(tab) && validTabUrl(url)) requestNewTab(url, !!tab.isPrivate);
     return { action: "deny" };
   });
-  wc.on("will-navigate", (event, url) => {
+  onPage("will-navigate", (event, url) => {
     if (!validTabUrl(url)) {
       event.preventDefault();
       notify("安全保护：只允许加载 HTTP／HTTPS 网页。");
     }
   });
-  wc.on("will-redirect", (event, url) => {
+  onPage("will-redirect", (event, url) => {
     if (!validTabUrl(url)) {
       event.preventDefault();
       notify("已阻止跳转至不安全或本地地址。");
     }
   });
-  wc.on("did-start-loading", () => {
+  onPage("did-start-loading", () => {
     if(tab.url==='mica://newtab')return;
     tab.loading = true;
     tab.error = "";
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
-  wc.on("did-stop-loading", () => {
+  onPage("did-stop-loading", () => {
     if(tab.url==='mica://newtab')return;
     tab.loading = false;
     if (!tab.error) tab.title = (wc.getTitle() || tab.title || hostLabel(tab.url)).slice(0,160);
@@ -940,13 +950,13 @@ function attachView(tab) {
     }
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
-  wc.on("page-title-updated", (_e, title) => {
+  onPage("page-title-updated", (_e, title) => {
     if(tab.url==='mica://newtab' || tab.error)return;
     tab.title = (title || tab.title || hostLabel(tab.url)).slice(0, 160);
     updateVisitTitle();
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
-  wc.on("did-navigate", (_e, url) => {
+  onPage("did-navigate", (_e, url) => {
     if(tab.url==='mica://newtab' || !state.tabs.includes(tab))return;
     pageFind.stop(tab);
     tab.url = validTabUrl(url) ? url : tab.url;
@@ -964,14 +974,14 @@ function attachView(tab) {
     }
     if (!tab.isPrivate || tab.id === state.activeId) publishSnapshotSoon();
   });
-  wc.on("did-navigate-in-page", (_e, url, isMainFrame) => {
+  onPage("did-navigate-in-page", (_e, url, isMainFrame) => {
     if (isMainFrame && tab.url!=='mica://newtab' && validTabUrl(url)) {
       if (tab.url !== url) pageFind.stop(tab);
       tab.url = url;
       if (tab.id === state.activeId) publishSnapshotSoon();
     }
   });
-  wc.on("did-fail-load", (_e, errorCode, description, url, isMainFrame) => {
+  onPage("did-fail-load", (_e, errorCode, description, url, isMainFrame) => {
     if (!isMainFrame || errorCode === -3 || tab.url==='mica://newtab') return;
     tab.loading = false;
     tab.error =
@@ -984,7 +994,7 @@ function attachView(tab) {
             : `无法加载此网页（${String(description || "网络错误").slice(0, 100)}）`;
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
-  wc.on("render-process-gone", (_e, details) => {
+  onPage("render-process-gone", (_e, details) => {
     tab.loading = false;
     tab.error =
       details.reason === "crashed"
@@ -992,10 +1002,10 @@ function attachView(tab) {
         : `网页渲染进程已退出（${details.reason}）。`;
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
-  wc.on("will-prevent-unload", (event) => {
+  onPage("will-prevent-unload", (event) => {
     event.preventDefault();
   });
-  wc.on("before-input-event", (event, input) => {
+  onPage("before-input-event", (event, input) => {
     if (input.type !== "keyDown" || activeTab() !== tab) return;
     if (developerShortcut(event, input) || pageShortcut(event, input)) return;
     if ((input.control || input.meta) && !input.alt) {
@@ -1035,14 +1045,14 @@ function attachView(tab) {
       wc.navigationHistory.goForward();
     }
   });
-  wc.on("destroyed", () => windowViews.delete(tab.id));
-  wc.on("did-finish-load", () => {
+  onPage("destroyed", () => windowViews.delete(tab.id));
+  onPage("did-finish-load", () => {
     if (tab.id === state.activeId) positionViews();
     // Chromium can still report isLoadingMainFrame() during did-finish-load;
     // defer to did-stop-loading below, which also covers full document reloads.
   });
-  wc.on("did-stop-loading", () => { void injectUserScripts(tab); });
-  wc.once("did-finish-load", () => {
+  onPage("did-stop-loading", () => { void injectUserScripts(tab); });
+  onPage("did-finish-load", () => {
     void wc.setVisualZoomLevelLimits(1, 3).catch(() => {});
   });
   return wv;
@@ -1098,7 +1108,11 @@ function positionViews() {
 }
 async function navigateTab(tab, input) {
   if (!tab) throw new Error("没有活动标签页");
-  const url = normalizeUrl(input, state.settings.searchEngine);
+  const url = normalizeUrl(
+    input,
+    state.settings.searchEngine,
+    state.settings.searchTemplate,
+  );
   pageFind.stop(tab);
   tab.error = "";
   tab.blockedCount = 0;
@@ -1477,6 +1491,7 @@ function createDownloadManager() {
       partition.fetch(url, { ...options, redirect: "follow" }),
     emit: emitSnapshot,
   });
+  downloadManager.setRateLimit(state.settings.downloadLimit || 0);
 }
 async function addDownload(url, metadata = {}) {
   url = httpUrl(url);
@@ -1494,6 +1509,14 @@ function initializeState() {
   normalZoom = new SiteZoom(loadJson(dataPath('site-zoom.json'), []));
   const saved = record(loadJson(dataPath("browser.json"), {}));
   const settings = record(saved.settings);
+  let customTemplate = "";
+  try {
+    customTemplate = settings.searchTemplate
+      ? searchTemplate(settings.searchTemplate)
+      : "";
+  } catch {
+    customTemplate = "";
+  }
   state.settings = {
     ...DEFAULT_SETTINGS,
     ...settings,
@@ -1504,7 +1527,15 @@ function initializeState() {
       ? settings.connections
       : 8,
     searchEngine:
-      settings.searchEngine === "duckduckgo" ? "duckduckgo" : "bing",
+      settings.searchEngine === "custom" && customTemplate
+        ? "custom"
+        : settings.searchEngine === "duckduckgo"
+          ? "duckduckgo"
+          : "bing",
+    searchTemplate: customTemplate,
+    downloadLimit: DOWNLOAD_LIMITS.includes(settings.downloadLimit)
+      ? settings.downloadLimit
+      : 0,
     restoreSession: settings.restoreSession !== false,
     developerMode: settings.developerMode === true,
     webDebugging: settings.webDebugging === true,
@@ -1755,6 +1786,15 @@ async function dispatch(action, payload = {}) {
       if (!valid()) throw new Error('请在普通起始页选择壁纸');
       return pickWallpaper(dialog, mainWindow, nativeImage, valid);
     }
+    case 'sleepTab': {
+      if (payload.viewportRevision !== viewportRevision || activeTab()?.isPrivate) throw new Error('当前页面已变化或为无痕页');
+      const tab = state.tabs.find(t=>t.id===payload.id);
+      await sleepTab(tab,payload,()=>viewportRevision===payload.viewportRevision && shutdownPhase==='running' ? activeTab() : null,disposeTabView);
+      positionViews();
+      saveSessionState(); emitSnapshot(); return true;
+    }
+    case 'videoControl':
+    case 'savePage':
     case 'readArticle':
     case 'setSiteMedia':
     case 'clearSiteData':
@@ -1767,6 +1807,8 @@ async function dispatch(action, payload = {}) {
           return shutdownPhase === 'running' && activeTab() === tab && currentPage(tab, viewportRevision, payload) === wc;
         } catch { return false; }
       };
+      if (action === 'videoControl') return videoControl(wc, payload, isCurrent);
+      if (action === 'savePage') return require('./page-save.cjs').savePage(wc,mainWindow,dialog,payload.format,isCurrent);
       if (action === 'readArticle') return readArticle(wc, isCurrent);
       if (action === 'setSiteMedia') return sites.set(tab, payload.mode);
       if (action === 'clearSiteData') return sites.clear(tab, partition, isCurrent);
@@ -1864,8 +1906,21 @@ async function dispatch(action, payload = {}) {
         next.theme = payload.theme;
       if ([2, 4, 8, 16].includes(Number(payload.connections)))
         next.connections = Number(payload.connections);
-      if (["bing", "duckduckgo"].includes(payload.searchEngine))
+      if (Object.hasOwn(payload, "searchTemplate")) {
+        const value = String(payload.searchTemplate ?? "").trim();
+        next.searchTemplate = value ? searchTemplate(value) : "";
+      }
+      if (payload.searchEngine === "custom") {
+        if (!next.searchTemplate)
+          throw new Error("请先填写自定义搜索模板");
+        next.searchEngine = "custom";
+      } else if (["bing", "duckduckgo"].includes(payload.searchEngine))
         next.searchEngine = payload.searchEngine;
+      if (Object.hasOwn(payload, "downloadLimit")) {
+        if (!DOWNLOAD_LIMITS.includes(payload.downloadLimit))
+          throw new Error("无效的下载限速");
+        next.downloadLimit = payload.downloadLimit;
+      }
       if (typeof payload.restoreSession === "boolean")
         next.restoreSession = payload.restoreSession;
       if (typeof payload.developerMode === "boolean")
@@ -1873,8 +1928,11 @@ async function dispatch(action, payload = {}) {
       if (typeof payload.webDebugging === "boolean")
         next.webDebugging = payload.webDebugging;
       if (!next.developerMode) next.webDebugging = false;
+      if (next.searchEngine === "custom" && !next.searchTemplate)
+        throw new Error("自定义搜索需要有效的搜索模板");
       const developerModeChanged = next.developerMode !== state.settings.developerMode;
       state.settings = next;
+      downloadManager?.setRateLimit(next.downloadLimit);
       saveBrowserState();
       if (!next.developerMode) closePageDevTools();
       if (developerModeChanged) Menu.setApplicationMenu(createMicaMenu());
@@ -1892,6 +1950,8 @@ async function dispatch(action, payload = {}) {
         String(payload.id || ""),
         String(payload.command || ""),
       );
+    case "downloadBatch":
+      return downloadManager.batch(payload.ids, String(payload.command || ""));
     case "openDownload": {
       const item = downloadManager.items.find(
         (x) => x.id === String(payload.id),

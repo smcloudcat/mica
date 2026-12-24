@@ -49,7 +49,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private String liveSubscription;
     private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested;
-    private String upgradeStage, expectedUpgradeVersion = "0.6.0", expectedUpgradeVersionCode = "8";
+    private String upgradeStage, expectedUpgradeVersion = "0.7.0", expectedUpgradeVersionCode = "9";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
     private String sessionStage, sessionStep = "bootstrap";
     private static final String SESSION_RECORD = "mica-session-restart-test.json";
@@ -64,8 +64,8 @@ public final class MicaInstrumentation extends Instrumentation {
         upgradeRequested = arguments != null && arguments.containsKey("upgradeStage");
         upgradeStage = upgradeRequested ? arguments.getString("upgradeStage","") : null;
         if (upgradeRequested) {
-            expectedUpgradeVersion = arguments.getString("expectedVersion","0.6.0");
-            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","8");
+            expectedUpgradeVersion = arguments.getString("expectedVersion","0.7.0");
+            expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","9");
         }
         sessionStage = arguments != null ? arguments.getString("sessionStage") : null;
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
@@ -268,7 +268,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private void runSessionRestart(JsonObject initial) throws Exception {
         require(List.of("prepare","verify","cleanup").contains(sessionStage),"explicit session restart stage");
         PackageInfo identity = upgradeIdentity();
-        require("0.6.0".equals(identity.versionName) && identity.getLongVersionCode() == 8,"current release identity");
+        require("0.7.0".equals(identity.versionName) && identity.getLongVersionCode() == 9,"current release identity");
         File file = new File(activity.getFilesDir(),SESSION_RECORD);
         sessionStep = "record";
         if ("prepare".equals(sessionStage)) {
@@ -297,7 +297,7 @@ public final class MicaInstrumentation extends Instrumentation {
             record.addProperty("expectedActiveId",state.get("activeId").getAsString());
             record.addProperty("tabsSha256",upgradeHash(sessionProjection(state)));
             record.addProperty("ready",true); writeSessionRecord(file,record);
-            note("SESSION_RESTART_PREPARED version=0.6.0 schema=2 fixtureTabs=4 network=none cleanupPending=true");
+            note("SESSION_RESTART_PREPARED version=0.7.0 schema=2 fixtureTabs=4 network=none cleanupPending=true");
             return;
         }
         require(file.isFile() && file.length() < 16384,"dedicated session fixture exists");
@@ -326,7 +326,7 @@ public final class MicaInstrumentation extends Instrumentation {
             SharedPreferences prefs = (SharedPreferences)privateField(activity,"preferences");
             JsonObject stored = SafeHttp.JSON.fromJson(prefs.getString("session","{}"),JsonObject.class);
             require(stored.get("schemaVersion").getAsInt() == 2,"native versioned session persisted");
-            note("SESSION_RESTART_VERIFIED version=0.6.0 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
+            note("SESSION_RESTART_VERIFIED version=0.7.0 ids=true home=true order=true duplicateUrls=true active=true lazy=true");
             return;
         }
         sessionStep = "cleanup";
@@ -391,12 +391,16 @@ public final class MicaInstrumentation extends Instrumentation {
             require("0.2.0".equals(record.get("previousVersion").getAsString()) && record.get("previousVersionCode").getAsLong() == 2 && installed.getLongVersionCode() > 2,"real old-to-new upgrade");
             require("ready".equals(record.get("status").getAsString()),"prepare finished before upgrade");
             upgradeStep = "preservation";
-            // The 0.2.0 digest covers every old setting. Check the new 0.6.0 defaults separately,
+            // The 0.2.0 digest covers every old setting. Check the new 0.7.0 defaults separately,
             // and compare the unchanged legacy projection without weakening cleanup verification.
             JsonObject legacy = state.deepCopy(), settings = legacy.getAsJsonObject("settings");
             if (installed.getLongVersionCode() >= 8) {
                 require(new com.google.gson.JsonPrimitive(false).equals(settings.remove("edgeSwipe"))
                     && new com.google.gson.JsonPrimitive(true).equals(settings.remove("autoHide")),"new settings have safe upgrade defaults");
+            }
+            if (installed.getLongVersionCode() >= 9) {
+                require(settings.has("downloadLimit") && settings.remove("downloadLimit").getAsInt()==0,"no initial download cap");
+                require(settings.has("searchTemplate") && settings.remove("searchTemplate").getAsString().isEmpty(),"no initial custom search");
             }
             JsonObject current = upgradeDigests(legacy,record);
             boolean oldPreserved = upgradeCompare(record.getAsJsonObject("oldData"),current);

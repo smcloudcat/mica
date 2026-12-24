@@ -2,7 +2,29 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { safeFilename, httpUrl } = require("../shared/core.cjs");
+const {RateGate,selected} = require('./rate.cjs');
 class DownloadManager {
+  gate = new RateGate();
+  setRateLimit(kib) { this.gate.set(kib); }
+  async batch(ids,command) {
+    if (this.shuttingDown) throw new Error('浏览器正在退出');
+    const rows=selected(this.items,ids,command);
+    if (command==='removeCompleted') this.items=this.items.filter(row=>!rows.includes(row));
+    else if (command==='pause') {
+      const jobs=[];
+      for (const item of rows) {
+        item.status='paused';item.speed=0;
+        const job=this.running.get(item.id);
+        if (job) {job.controller.abort(new Error('用户暂停'));jobs.push(job.finished);}
+      }
+      await Promise.allSettled(jobs);
+    } else {
+      for (const row of rows) {row.status='queued';delete row.error;}
+      this.pump();
+    }
+    this.persist(true);
+    return {changed:rows.length,skipped:ids.length-rows.length};
+  }
   constructor({ directory, statePath, fetcher, emit, connections = () => 8 }) {
     this.directory = directory;
     this.statePath = statePath;
@@ -19,6 +41,7 @@ class DownloadManager {
         (item) => ({
           ...item,
           speed: 0,
+          samples: [],
           status: ["downloading", "queued"].includes(item.status)
             ? "paused"
             : item.status,
@@ -29,7 +52,10 @@ class DownloadManager {
   }
   snapshot() {
     return this.items.map(
-      ({ chunks, etag, lastModified, headers, ...item }) => item,
+      ({ chunks, etag, lastModified, headers, ...item }) => ({
+        ...item,
+        samples: Array.isArray(item.samples) ? item.samples.slice(-40) : [],
+      }),
     );
   }
   persist(force = false) {
@@ -38,7 +64,9 @@ class DownloadManager {
     const temp = `${this.statePath}.${process.pid}.tmp`;
     fs.writeFileSync(
       temp,
-      JSON.stringify(this.items.map(({ headers, ...item }) => item)),
+      JSON.stringify(
+        this.items.map(({ headers, samples, ...item }) => item),
+      ),
     );
     fs.renameSync(temp, this.statePath);
     this.emit();
@@ -66,6 +94,7 @@ class DownloadManager {
       total: 0,
       received: 0,
       speed: 0,
+      samples: [],
       connections: 1,
       status: "queued",
       chunks: [],
@@ -116,6 +145,8 @@ class DownloadManager {
   async run(item, job) {
     item.status = "downloading";
     delete item.error;
+    item.speed = 0;
+    item.samples = [];
     this.persist(true);
     const signal = job.controller.signal;
     let probe = await this.request(
@@ -198,6 +229,7 @@ class DownloadManager {
         item.speed = Math.round(
           ((item.received - sampleBytes) * 1000) / (now - sampleTime),
         );
+        item.samples = [...(item.samples || []), item.speed].slice(-40);
         sampleBytes = item.received;
         sampleTime = now;
       }
@@ -216,18 +248,16 @@ class DownloadManager {
             throw new Error("分段响应超出预期边界");
           let offset = 0;
           while (offset < value.byteLength) {
-            const result = await handle.write(
-              value,
-              offset,
-              value.byteLength - offset,
-              pos + offset,
-            );
+            const size = Math.min(16384, value.byteLength - offset);
+            await this.gate.take(size, signal);
+            if (signal.aborted) throw signal.reason;
+            const result = await handle.write(value, offset, size, pos + offset);
             if (!result.bytesWritten) throw new Error("磁盘写入失败");
             offset += result.bytesWritten;
+            if (chunk) chunk.done += result.bytesWritten;
+            else item.received += result.bytesWritten;
+            progress();
           }
-          if (chunk) chunk.done += value.byteLength;
-          else item.received += value.byteLength;
-          progress();
         }
       } finally {
         await reader.cancel().catch(() => {});
@@ -310,12 +340,16 @@ class DownloadManager {
     }
   }
   async action(id, command) {
-    if (this.shuttingDown && command === "resume") throw new Error("浏览器正在退出，不能继续下载");
+    if (this.shuttingDown && (command === "resume" || command === "retry"))
+      throw new Error("浏览器正在退出，不能继续下载");
     const item = this.items.find((i) => i.id === id);
     if (!item) throw new Error("下载任务不存在");
     const job = this.running.get(id);
     if (command === "pause" || command === "remove") {
-      if (item.status !== "completed") item.status = "paused";
+      if (["queued", "downloading"].includes(item.status)) {
+        item.status = "paused";
+        item.speed = 0;
+      }
       if (job) {
         job.controller.abort(new Error("用户暂停"));
         await job.finished;
@@ -325,10 +359,14 @@ class DownloadManager {
         await fs.promises.rm(`${item.path}.part`, { force: true });
       }
     } else if (
-      command === "resume" &&
-      ["paused", "failed"].includes(item.status)
+      (command === "resume" || command === "retry") &&
+      (command === "retry"
+        ? item.status === "failed"
+        : ["paused", "failed"].includes(item.status))
     ) {
       item.status = "queued";
+      item.speed = 0;
+      delete item.error;
       this.pump();
     }
     this.persist(true);

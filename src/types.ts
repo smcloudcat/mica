@@ -5,6 +5,7 @@ export type Tab = {
   loading?: boolean;
   isPrivate?: boolean;
   pinned?: boolean;
+  sleeping?: boolean;
   zoom?: number;
   desktopMode?: boolean;
   mediaPermission?: 'ask' | 'allow' | 'block' | 'denied';
@@ -26,6 +27,7 @@ export type Download = {
   status: "queued" | "downloading" | "paused" | "completed" | "failed";
   error?: string;
   path?: string;
+  samples?: number[];
 };
 export type Bookmark = { title: string; url: string; time: number; folder?: string };
 export type Profile = {
@@ -81,6 +83,8 @@ export type Snapshot = {
     webDebugging: boolean;
     edgeSwipe?: boolean;
     autoHide?: boolean;
+    downloadLimit?: number;
+    searchTemplate?: string;
   };
 };
 export type NativeEvent =

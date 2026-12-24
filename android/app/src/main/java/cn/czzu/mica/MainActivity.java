@@ -102,6 +102,10 @@ public final class MainActivity extends Activity {
     private final PrivateSession privateSession = new PrivateSession();
     private final ViewportState viewportState = new ViewportState();
     private AlertDialog pendingInstall, pendingDebugging, pendingSiteClear;
+    private PageSave pageSave;
+    private VideoRoom videoRoom;
+    private String videoProgram, videoRequest, sleepRequest;
+    private boolean pipCover;
     private String activeId;
     private boolean ready, destroyed, foreground, changeQueued, viewportVisible, webDebuggingEnabled;
     private boolean restoringSession = true;
@@ -133,7 +137,7 @@ public final class MainActivity extends Activity {
     }
     static final class Tab {
         String id = UUID.randomUUID().toString(), title = "新标签页", url = HOME, error = "";
-        boolean loading, loaded, scriptBlocked, titleReady, isPrivate, pinned, desktopMode;
+        boolean loading, loaded, scriptBlocked, titleReady, isPrivate, pinned, desktopMode, sleeping;
         boolean loadedIcon;
         long documentRevision;
         int zoom = 100;
@@ -158,8 +162,11 @@ public final class MainActivity extends Activity {
         try { adFilter = adFilter.updated(SafeHttp.JSON.fromJson(preferences.getString("adBlock","{}"),JsonObject.class)); }
         catch (RuntimeException ignored) { /* Use the built-in policy for old or invalid preferences. */ }
         loadState(); userScripts = new UserScripts(getFilesDir()); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
+        downloads.setRateLimit(downloadLimit());
         applyNativeTheme();
         root = new FrameLayout(this); setContentView(root);
+        videoRoom = new VideoRoom(this,root,this::skipVideo);
+        pageSave = new PageSave(this,operations);
         assets = new WebViewAssetLoader.Builder().addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
         ui = new WebView(this); configure(ui, true);
         applyNativeTheme();
@@ -265,6 +272,12 @@ public final class MainActivity extends Activity {
             }
         });
         view.setWebChromeClient(new WebChromeClient() {
+            @Override public void onShowCustomView(View custom, CustomViewCallback done) {
+                if (tab.isPrivate || viewportState.protectedWindow || !visiblePage(tab,view) || !tab.titleReady || tab.scriptBlocked
+                        || !tab.url.equals(view.getUrl()) || videoRoom.active()) { if (done!=null) done.onCustomViewHidden(); return; }
+                revealBars(tab); videoRoom.show(view,custom,done);
+            }
+            @Override public void onHideCustomView() { if (videoRoom.owns(view)) finishVideo(); }
             @Override public void onReceivedIcon(WebView web, Bitmap bitmap) {
                 if (destroyed || tab.isPrivate || tab.loadedIcon || web != tab.view || !tabs.contains(tab)
                         || !tab.loaded || tab.documentRevision <= 0 || tab.scriptBlocked || !tab.error.isEmpty()
@@ -376,8 +389,99 @@ public final class MainActivity extends Activity {
         // untrusted WebView above a panel or remove Android's system bars/back affordance.
         pageEvent(tab,"immersive","enabled",enabled);
     }
+    private String videoCode(Map<String,Object> action) {
+        if (videoProgram==null) {
+            try (InputStream in=getAssets().open("video.js")) { videoProgram=SafeHttp.text(SafeHttp.limited(in,32768)); }
+            catch (IOException e) { throw new IllegalStateException("视频工具暂不可用"); }
+        }
+        return "("+videoProgram+")("+SafeHttp.JSON.toJson(action)+")";
+    }
+    private void skipVideo(int seconds) {
+        Tab tab=active();
+        if (tab==null || tab.isPrivate || !foreground || !videoRoom.owns(tab.view) || !tab.url.equals(tab.view.getUrl())) return;
+        try {
+            tab.view.evaluateJavascript(videoCode(Map.of("command","skip","seconds",seconds)),raw->{
+                if (destroyed || tab!=active() || !videoRoom.owns(tab.view)) return;
+                android.widget.Toast.makeText(this,VideoRoom.parse(raw)==null?"该视频暂不支持跳转":seconds>0?"前进 10 秒":"后退 10 秒",android.widget.Toast.LENGTH_SHORT).show();
+            });
+        } catch (RuntimeException ignored) { }
+    }
+    private void videoControl(JsonObject payload,String request) {
+        Tab tab=regularPage(payload); WebView web=tab.view;
+        if (videoRequest!=null) { reply(request,null,null); return; }
+        String code=videoCode(VideoRoom.action(payload));
+        videoRequest=request;
+        try {
+            web.evaluateJavascript(code,raw->{
+                if (destroyed || !request.equals(videoRequest)) return;
+                videoRequest=null;
+                boolean current=tab==active() && foreground && tab.view==web && !tab.isPrivate && tab.titleReady && !tab.scriptBlocked && matchesPage(tab,payload);
+                reply(request,current?VideoRoom.parse(raw):null,null);
+            });
+        } catch (RuntimeException ex) { videoRequest=null; throw new IllegalStateException("视频不可用"); }
+        main.postDelayed(()->{ if (request.equals(videoRequest)) { videoRequest=null; reply(request,null,null); } },4500);
+    }
+    private static final String SLEEP_GUARD = "(()=>!document.querySelector('input:not([type=hidden]), textarea, select, [contenteditable], iframe, object, embed')&&!document.pictureInPictureElement&&!document.fullscreenElement&&Array.from(document.querySelectorAll('video,audio')).every(v=>v.paused||v.ended))()";
+    private void sleepTab(JsonObject payload, String request) {
+        Tab current = active();
+        if (!foreground || current == null || current.isPrivate || viewportState.protectedWindow || hasPrivateTabs()
+                || !viewportState.matches(payload, activeId))
+            throw new IllegalStateException("当前页面已变化或为无痕页");
+        Tab tab = tabById(string(payload, "id", ""));
+        String expected = string(payload, "expectedUrl", "");
+        double document = number(payload, "documentRevision", -1);
+        if (tab == current || tab.isPrivate || tab.pinned || HOME.equals(tab.url) || tab.view == null || tab.popup != null
+                || !tab.loaded || tab.loading || !tab.titleReady || tab.scriptBlocked || !tab.error.isEmpty()
+                || !SafeHttp.webUrl(tab.url) || !tab.url.equals(expected)
+                || !Double.isFinite(document) || tab.documentRevision != (long) document
+                || !tab.url.equals(tab.view.getUrl()))
+            throw new IllegalStateException("该页正在使用、含表单或无法安全休眠");
+        if (sleepRequest != null) throw new IllegalStateException("正在处理另一个休眠请求");
+        WebView web = tab.view;
+        sleepRequest = request;
+        try {
+            web.evaluateJavascript(SLEEP_GUARD, raw -> {
+                if (!request.equals(sleepRequest)) return;
+                sleepRequest = null;
+                if (destroyed || !"true".equals(raw)) { reply(request, false, null); return; }
+                boolean still = foreground && !viewportState.protectedWindow && !hasPrivateTabs() && active() == current
+                        && viewportState.matches(payload, activeId) && tabs.contains(tab) && tab != current && tab.view == web
+                        && !tab.isPrivate && !tab.pinned && !HOME.equals(tab.url) && tab.loaded && !tab.loading
+                        && tab.titleReady && !tab.scriptBlocked && tab.error.isEmpty() && SafeHttp.webUrl(tab.url)
+                        && tab.url.equals(expected) && tab.documentRevision == (long) document
+                        && tab.url.equals(web.getUrl());
+                if (!still) { reply(request, false, null); return; }
+                try {
+                    disposePage(tab);
+                    tab.loaded = false; tab.loading = false; tab.titleReady = false; tab.sleeping = true; tab.error = "";
+                    saveSession(); changed(); positionPages();
+                    reply(request, true, null);
+                } catch (RuntimeException failure) { reply(request, null, "无法休眠此页"); }
+            });
+        } catch (RuntimeException unavailable) { sleepRequest = null; throw new IllegalStateException("无法休眠此页"); }
+        main.postDelayed(() -> { if (request.equals(sleepRequest)) { sleepRequest = null; reply(request, null, "休眠操作超时"); } }, 4000);
+    }
+    private void savePage(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        if (pageSave.busy()) throw new IllegalStateException("上次保存尚未完成");
+        WebView web = tab.view;
+        pageSave.start(web, string(payload, "format", ""), () -> !destroyed && tab == active() && tab.view == web
+                && matchesPage(tab, payload) && !tab.scriptBlocked && tab.titleReady,
+            (ok, error) -> reply(request, ok, error));
+    }
+    private int downloadLimit() {
+        Object value = settings.get("downloadLimit");
+        return value instanceof Number ? ((Number) value).intValue() : 0;
+    }
+    private void finishVideo() {
+        if (videoRoom==null || !videoRoom.active()) return;
+        if (videoRoom.inPip()) { pipCover=true; ui.setVisibility(View.INVISIBLE); }
+        videoRoom.close(); positionPages();
+    }
     private void leavePage(Tab tab) {
         if (tab == null || !tab.id.equals(activeId)) return;
+        finishVideo();
+        if (videoRequest!=null) { reply(videoRequest,null,null); videoRequest=null; }
         if (immersive) setImmersive(tab,false); else revealBars(tab);
         if (pendingSiteClear != null) pendingSiteClear.cancel();
         if (readerRequest != null) {
@@ -570,7 +674,7 @@ public final class MainActivity extends Activity {
         return tab.id;
     }
     private void navigate(Tab tab, String input) {
-        String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine")));
+        String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine")), String.valueOf(settings.getOrDefault("searchTemplate","")));
         leavePage(tab); clearFind(tab); tab.url = url; tab.error = ""; tab.titleReady = false; tab.scriptBlocked = false;
         tab.topHost = HOME.equals(url) ? "" : AdBlock.domain(Uri.parse(url).getHost()); tab.blockedCount.set(0);
         if (HOME.equals(url)) { applyZoom(tab); if (tab.view != null) { tab.view.stopLoading(); tab.view.loadUrl("about:blank"); } tab.loading = false; tab.loaded = false; tab.title = tab.isPrivate ? "无痕标签页" : "新标签页"; viewportVisible = false; }
@@ -580,6 +684,7 @@ public final class MainActivity extends Activity {
     /** Restore/switch lazy pages without replacing their persisted title or rewriting the session mid-restore. */
     private void loadExisting(Tab tab) {
         if (HOME.equals(tab.url) || tab.loaded) return;
+        tab.sleeping = false;
         tab.topHost = AdBlock.domain(Uri.parse(tab.url).getHost());
         attach(tab); applyZoom(tab); tab.loaded = true; tab.loading = true; tab.titleReady = false; tab.scriptBlocked = false; tab.error = ""; tab.view.loadUrl(tab.url);
     }
@@ -708,7 +813,7 @@ public final class MainActivity extends Activity {
         for (Tab tab : tabs) {
             Map<String,Object> value = new LinkedHashMap<>();
             value.put("isPrivate",tab.isPrivate); value.put("pausedHost",tab.pausedHost); value.put("blockedCount",tab.blockedCount.get());
-            value.put("pinned",tab.pinned); value.put("zoom",tab.zoom); value.put("desktopMode",tab.desktopMode); value.put("documentRevision",tab.documentRevision);
+            value.put("pinned",tab.pinned); value.put("sleeping",tab.sleeping && !tab.isPrivate && !HOME.equals(tab.url)); value.put("zoom",tab.zoom); value.put("desktopMode",tab.desktopMode); value.put("documentRevision",tab.documentRevision);
             value.put("id",tab.id); value.put("title",tab.title); value.put("url",tab.url); value.put("loading",tab.loading);
             value.put("canGoBack",tab.view != null && tab.view.canGoBack()); value.put("canGoForward",tab.view != null && tab.view.canGoForward());
             if (!tab.error.isEmpty()) value.put("error",tab.error);
@@ -746,6 +851,12 @@ public final class MainActivity extends Activity {
                         readArticle(payload,id);
                     } else if (action.equals("clearSiteData")) {
                         clearSiteData(payload,id);
+                    } else if (action.equals("videoControl")) {
+                        videoControl(payload,id);
+                    } else if (action.equals("savePage")) {
+                        savePage(payload,id);
+                    } else if (action.equals("sleepTab")) {
+                        sleepTab(payload,id);
                     } else if (action.equals("pickWallpaper")) {
                         chooseWallpaper(payload,id);
                     } else if (action.equals("pickBookmarkFile") || action.equals("exportBookmarks")) {
@@ -816,6 +927,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == PageSave.CODE) {
+            if (pageSave != null) pageSave.complete(result, data);
+            return;
+        }
         if (code != pickerCode || pickerRequest == null || destroyed) return;
         String request = pickerRequest; pickerRequest = null;
         if (result != RESULT_OK || data == null) { reply(request,null,null); return; }
@@ -968,6 +1083,15 @@ public final class MainActivity extends Activity {
                 if (!Boolean.TRUE.equals(settings.get("developerMode"))) throw new IllegalStateException("请先在设置中开启开发者模式");
                 throw new IllegalStateException("Android 不提供内嵌开发者工具。仅在信任的电脑上开启 Android USB 调试，并在此处临时开启 WebView 调试后，使用桌面 Chrome 的 chrome://inspect 检查。调试对所有 WebView（含浏览器界面）生效；离开应用即关闭。");
             case "downloadAction": downloads.action(string(payload,"id",""),string(payload,"command",string(payload,"action",""))); return null;
+            case "downloadBatch": {
+                if (!payload.has("ids") || !payload.get("ids").isJsonArray()) throw new IllegalArgumentException("请选择 1 至 100 个不同的下载任务");
+                List<String> ids = new ArrayList<>();
+                for (JsonElement entry : payload.getAsJsonArray("ids")) {
+                    if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) throw new IllegalArgumentException("请选择 1 至 100 个不同的下载任务");
+                    ids.add(entry.getAsString());
+                }
+                return downloads.batch(ids,string(payload,"command",""));
+            }
             case "openDownload": openDownload(string(payload,"id","")); return null;
             case "openFolder": {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.externalstorage.documents/root/primary")).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -1016,9 +1140,39 @@ public final class MainActivity extends Activity {
         for (String key : List.of("developerMode","webDebugging")) if (payload.has(key) && !hasBoolean(payload,key)) throw new IllegalArgumentException("开发者设置必须为布尔值");
         boolean developer = hasBoolean(payload,"developerMode") ? payload.get("developerMode").getAsBoolean() : Boolean.TRUE.equals(settings.get("developerMode"));
         if (hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean() && !developer) throw new IllegalStateException("请先开启开发者模式，再临时开启 WebView 调试");
-        String theme = string(payload,"theme",""); if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme);
-        int connections = (int) number(payload,"connections",connectionCount); if (List.of(2,4,8,16).contains(connections)) { connectionCount = connections; settings.put("connections",connections); }
-        String engine = string(payload,"searchEngine",""); if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine);
+        String theme = string(payload,"theme","");
+        String nextTheme = List.of("light","dark","system").contains(theme) ? theme : null;
+        int nextConnections = (int) number(payload,"connections",connectionCount);
+        if (!List.of(2,4,8,16).contains(nextConnections)) nextConnections = -1;
+        String nextTemplate = String.valueOf(settings.getOrDefault("searchTemplate",""));
+        if (payload.has("searchTemplate")) {
+            if (!payload.get("searchTemplate").isJsonPrimitive() || !payload.get("searchTemplate").getAsJsonPrimitive().isString())
+                throw new IllegalArgumentException("搜索模板必须为文本");
+            String template = payload.get("searchTemplate").getAsString().trim();
+            nextTemplate = template.isEmpty() ? "" : SafeHttp.searchTemplate(template);
+        }
+        String nextEngine = String.valueOf(settings.getOrDefault("searchEngine","bing"));
+        String engine = string(payload,"searchEngine","");
+        if (engine.equals("custom")) {
+            if (nextTemplate.isEmpty()) throw new IllegalStateException("请先填写自定义搜索模板");
+            nextEngine = "custom";
+        } else if (List.of("bing","duckduckgo").contains(engine)) nextEngine = engine;
+        if ("custom".equals(nextEngine) && nextTemplate.isEmpty())
+            throw new IllegalStateException("自定义搜索需要有效的搜索模板");
+        Integer nextLimit = null;
+        if (payload.has("downloadLimit")) {
+            if (!payload.get("downloadLimit").isJsonPrimitive() || !payload.get("downloadLimit").getAsJsonPrimitive().isNumber())
+                throw new IllegalArgumentException("无效的下载限速");
+            double value = payload.get("downloadLimit").getAsDouble();
+            if (!Double.isFinite(value) || value != Math.rint(value) || value < 0 || value > 16384 || !DownloadGate.RATES.contains((int) value))
+                throw new IllegalArgumentException("无效的下载限速");
+            nextLimit = (int) value;
+        }
+        if (nextTheme != null) settings.put("theme",nextTheme);
+        if (nextConnections > 0) { connectionCount = nextConnections; settings.put("connections",nextConnections); }
+        settings.put("searchTemplate",nextTemplate);
+        settings.put("searchEngine",nextEngine);
+        if (nextLimit != null) { settings.put("downloadLimit",nextLimit); downloads.setRateLimit(nextLimit); }
         for (String key : List.of("restoreSession","edgeSwipe","autoHide")) if (hasBoolean(payload,key)) settings.put(key,payload.get(key).getAsBoolean());
         if (!Boolean.TRUE.equals(settings.get("autoHide"))) revealBars(active());
         if (!Boolean.TRUE.equals(settings.get("edgeSwipe"))) motion.cancel();
@@ -1113,14 +1267,21 @@ public final class MainActivity extends Activity {
         } changed();
     }
     private void loadState() {
-        settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("restoreSession",true); settings.put("developerMode",false); settings.put("webDebugging",false);
+        settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("searchTemplate",""); settings.put("downloadLimit",0); settings.put("restoreSession",true); settings.put("developerMode",false); settings.put("webDebugging",false);
         settings.put("edgeSwipe",false); settings.put("autoHide",true);
         try {
             JsonObject saved = SafeHttp.JSON.fromJson(preferences.getString("settings","{}"),JsonObject.class);
             if (saved != null) {
-                String theme = string(saved,"theme","system"), engine = string(saved,"searchEngine","bing");
+                String theme = string(saved,"theme","system"), engine = string(saved,"searchEngine","bing"), template = string(saved,"searchTemplate","");
                 if (List.of("light","dark","system").contains(theme)) settings.put("theme",theme);
-                if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine);
+                try { template = template.isEmpty() ? "" : SafeHttp.searchTemplate(template); }
+                catch (IllegalArgumentException invalid) { template = ""; }
+                settings.put("searchTemplate", template);
+                if (engine.equals("custom") && !template.isEmpty()) settings.put("searchEngine","custom");
+                else if (List.of("bing","duckduckgo").contains(engine)) settings.put("searchEngine",engine);
+                double limit = number(saved,"downloadLimit",0);
+                if (Double.isFinite(limit) && limit == Math.rint(limit) && DownloadGate.RATES.contains((int) limit))
+                    settings.put("downloadLimit",(int) limit);
                 int count = (int) number(saved,"connections",8);
                 if (List.of(2,4,8,16).contains(count)) connectionCount = count;
                 settings.put("connections",connectionCount);
@@ -1256,19 +1417,44 @@ public final class MainActivity extends Activity {
         String left = x.group(4), right = y.group(4); if (java.util.Objects.equals(left,right)) return 0; if (left == null) return 1; if (right == null) return -1;
         String[] ls = left.split("\\.",-1), rs = right.split("\\.",-1); for (int i = 0; i < Math.max(ls.length,rs.length); i++) { if (i >= ls.length) return -1; if (i >= rs.length) return 1; if (ls[i].equals(rs[i])) continue; boolean ln = ls[i].matches("[0-9]+"), rn = rs[i].matches("[0-9]+"); if (ln && rn) return new BigInteger(ls[i]).compareTo(new BigInteger(rs[i])); if (ln != rn) return ln ? -1 : 1; return ls[i].compareTo(rs[i]); } return 0;
     }
+    @Override public void onPictureInPictureModeChanged(boolean enabled,Configuration config) {
+        super.onPictureInPictureModeChanged(enabled,config);
+        if (videoRoom==null) return;
+        videoRoom.pipChanged(enabled);
+        pipCover=enabled && !videoRoom.active();
+        if (ui!=null) ui.setVisibility(pipCover ? View.INVISIBLE : View.VISIBLE);
+        positionPages();
+    }
+    @Override protected void onStop() {
+        if (videoRoom!=null && videoRoom.active()) {
+            finishVideo();
+            for (Tab tab:tabs) if (tab.view!=null) tab.view.onPause();
+        }
+        super.onStop();
+    }
     @Override protected void onResume() {
         super.onResume(); foreground = true; applyNativeTheme();
+        if (!isInPictureInPictureMode()) { pipCover=false; if (ui!=null) ui.setVisibility(View.VISIBLE); }
         if (ui != null) ui.onResume();
         for (Tab tab : tabs) if (tab.view != null) tab.view.onResume();
         if (viewportState.protectedWindow && !hasPrivateTabs()) { invalidateViewport(); changed(); }
         positionPages();
     }
     @Override protected void onPause() {
-        leavePage(active()); foreground = false;
+        boolean pip=videoRoom!=null && videoRoom.inPip();
+        if (!pip) leavePage(active());
+        foreground=false;
         if (viewportState.protectedWindow) invalidateViewport();
-        setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (downloads != null) downloads.pauseAll(); if (ui != null) ui.onPause(); for (Tab tab : tabs) if (tab.view != null) tab.view.onPause(); saveLocal(); saveSession(); changed(); positionPages(); super.onPause();
+        setWebDebugging(false);
+        if (pendingInstall!=null) pendingInstall.cancel();
+        if (pendingDebugging!=null) pendingDebugging.cancel();
+        if (downloads!=null) downloads.pauseAll();
+        if (ui!=null) ui.onPause();
+        for (Tab tab:tabs) if (tab.view!=null && !(pip && videoRoom.owns(tab.view))) tab.view.onPause();
+        saveLocal(); saveSession(); changed(); positionPages(); super.onPause();
     }
     @Override public void onBackPressed() {
+        if (videoRoom!=null && videoRoom.active()) { finishVideo(); return; }
         if (immersive && active() != null) { setImmersive(active(),false); return; }
         // Trusted chrome closes its top overlay before the non-occluding find bar.
         if (chromeOverlay || chromeFinding) { send(Map.of("type","ui","command","backOverlay")); return; }
@@ -1280,6 +1466,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel();
+        if (pageSave != null) pageSave.cancel();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> { try { proxy.disconnect(); } catch (Exception ignored) {} }); operations.shutdown();
         for (Tab tab : tabs) disposePage(tab);
         tabs.clear(); workspace.clear(); siteZoom.clearPrivate(); privateSession.end();

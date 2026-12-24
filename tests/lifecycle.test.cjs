@@ -83,6 +83,7 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     isDestroyed() { return false; }, isMinimized() { return this.minimized; },
     restore() { this.minimized = false; }, show() { this.shown++; }, focus() { this.focused++; },
     contentView: { addChildView() {}, removeChildView() {} },
+    setBackgroundColor() {},
   };
   context.lifecycle.setWindow(window);
   return { api: context.lifecycle, app, window, dir, sessions, clipboard, createdViews: () => createdViews, startup: () => startup() };
@@ -597,4 +598,35 @@ test('download shutdown is idempotent, pauses queued work and rejects new or res
   const restarted = new DownloadManager({ directory: path.join(dir, 'files'), statePath: path.join(dir, 'downloads.json'), emit() {}, fetcher() { throw new Error('unexpected request'); } });
   assert.equal(restarted.snapshot().every(item => item.status === 'paused'), true);
   await restarted.shutdown();
+});
+
+test('desktop settings validate custom search templates and download caps before saving', async t => {
+  const { api, dir } = desktopHarness(t);
+  await assert.rejects(api.dispatch('settings', { searchEngine: 'custom' }), /搜索模板/);
+  for (const searchTemplate of [
+    'javascript:%s', 'https://%s.example/', 'https://search.example/?q=plain',
+    'https://search.example/?q=%s&r=%s', 'https://user:pass@search.example/?q=%s',
+  ])
+    await assert.rejects(api.dispatch('settings', { searchTemplate }), undefined, searchTemplate);
+  assert.equal(api.snapshot().settings.searchTemplate, '');
+  await api.dispatch('settings', { searchTemplate: '  https://search.mica.example/find?q=%s  ' });
+  assert.equal(api.snapshot().settings.searchTemplate, 'https://search.mica.example/find?q=%s');
+  assert.equal(api.snapshot().settings.searchEngine, 'bing');
+  await api.dispatch('settings', { searchEngine: 'custom' });
+  assert.equal(api.snapshot().settings.searchEngine, 'custom');
+  await assert.rejects(api.dispatch('settings', { searchTemplate: '' }), /自定义搜索需要有效的搜索模板/);
+  assert.equal(api.snapshot().settings.searchEngine, 'custom');
+  assert.equal(api.snapshot().settings.searchTemplate, 'https://search.mica.example/find?q=%s');
+  for (const downloadLimit of [-1, 100, 300, '128', null, 16385, 128.5])
+    await assert.rejects(api.dispatch('settings', { downloadLimit }), /无效的下载限速/, String(downloadLimit));
+  await api.dispatch('settings', { downloadLimit: 1024 });
+  assert.equal(api.snapshot().settings.downloadLimit, 1024);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'browser.json'), 'utf8'));
+  assert.equal(saved.settings.searchTemplate, 'https://search.mica.example/find?q=%s');
+  assert.equal(saved.settings.searchEngine, 'custom');
+  assert.equal(saved.settings.downloadLimit, 1024);
+  await api.dispatch('settings', { searchEngine: 'bing', searchTemplate: '' });
+  assert.equal(api.snapshot().settings.searchEngine, 'bing');
+  assert.equal(api.snapshot().settings.searchTemplate, '');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'browser.json'), 'utf8')).settings.searchTemplate, '');
 });

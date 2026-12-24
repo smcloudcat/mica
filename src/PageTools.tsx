@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, Minus, Monitor, Plus, QrCode, Search, Share2, VenetianMask, X } from 'lucide-react';
+import { Camera, FileDown, PictureInPicture2, Check, ChevronDown, ChevronUp, Copy, Minus, Monitor, Plus, QrCode, Search, Share2, VenetianMask, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { bridge } from './bridge';
 import { webAddress } from './library';
@@ -95,6 +95,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
 }) {
   const [reading,setReading] = useState<Article | null>(null);
   const [readMessage,setReadMessage] = useState('');
+  const [saveMessage,setSaveMessage]=useState('');
   const [siteMessage, setSiteMessage] = useState('');
   const [showQR, setShowQR] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -116,6 +117,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
   async function change(action: string, payload = {}) {
     if (busy) return;
     setBusy(true);
+    if (action === 'savePage') setSaveMessage('请确认保存位置…');
     if (action === 'clearSiteData') setSiteMessage('');
     if (action === 'readArticle') setReadMessage('正在从本页提取正文…');
     try {
@@ -125,7 +127,9 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         if (article(value)) setReading(value);
         else setReadMessage(value === undefined ? '读取失败，请稍后再试。' : '未找到足够的正文，请在文章页试试。');
       }
+      if (action === 'savePage') setSaveMessage(value===true ? (android && (payload as {format:string}).format==='pdf' ? '已打开系统打印，请选择“另存为 PDF”。':'已保存到所选位置。') : value===false ? '已取消保存。' : '保存未完成。');
       if (value === undefined) return;
+      if (action === 'videoControl' && value===true) back();
       if (action === 'copyLink') setCopied(true);
       if (action === 'clearSiteData' && value === true) {
         clearIcon(new URL(tab.url).origin);
@@ -174,6 +178,16 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         </figure>}
       </>}
     </div>
+    {!tab.isPrivate && <div className="tool-card" data-testid="export-tools">
+      <strong>视频与保存</strong>
+      {android ? <p>点网页播放器的全屏按钮，再从上方选择横竖屏、画中画或双击跳转。关闭无痕标签后可用。</p> :
+        <button className="tool-action" disabled={busy} onClick={()=>void change('videoControl',{command:'pip'})}><PictureInPicture2 size={17}/>视频画中画</button>}
+      <p>在「浏览足迹 → 继续观看」查看支持续播的视频。直播和跨站嵌入播放器可能不可用。</p>
+      <button className="tool-action" data-testid="save-png" disabled={busy} onClick={()=>void change('savePage',{format:'png'})}><Camera size={17}/>保存网页长截图</button>
+      <button className="tool-action" data-testid="save-pdf" disabled={busy} onClick={()=>void change('savePage',{format:'pdf'})}><FileDown size={17}/>{android?'打印 / 另存为 PDF':'保存网页 PDF'}</button>
+      <p>仅保存当前已加载的网页内容，可能包含个人信息。超长网页请使用 PDF。</p>
+      {saveMessage && <p role="status" data-testid="save-message">{saveMessage}</p>}
+    </div>}
     {!tab.isPrivate && <SiteControls state={state} tab={tab} busy={busy} change={change} message={siteMessage}/>}
   </section>;
 }
