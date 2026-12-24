@@ -3,6 +3,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { safeFilename, httpUrl } = require("../shared/core.cjs");
 const {RateGate,selected} = require('./rate.cjs');
+const requestStates = new WeakMap();
 class DownloadManager {
   gate = new RateGate();
   setRateLimit(kib) { this.gate.set(kib); }
@@ -25,12 +26,13 @@ class DownloadManager {
     this.persist(true);
     return {changed:rows.length,skipped:ids.length-rows.length};
   }
-  constructor({ directory, statePath, fetcher, emit, connections = () => 8 }) {
+  constructor({ directory, statePath, fetcher, emit, connections = () => 8, timeout = 60000 }) {
     this.directory = directory;
     this.statePath = statePath;
     this.fetcher = fetcher;
     this.emit = emit;
     this.connections = connections;
+    this.timeout = Number.isFinite(timeout) && timeout > 0 ? timeout : 60000;
     this.items = [];
     this.running = new Map();
     this.shuttingDown = false;
@@ -135,12 +137,43 @@ class DownloadManager {
       }
   }
   async request(url, options, signal) {
-    const response = await this.fetcher(url, {
-      ...options,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
-      redirect: "follow",
-    });
-    return response;
+    const controller = new AbortController();
+    const forward = () => controller.abort(signal.reason);
+    if (signal.aborted) forward();
+    else signal.addEventListener("abort", forward, { once: true });
+    // This timer only guards connecting and receiving response headers. Bodies
+    // are streamed under an idle timeout so long or rate-limited downloads are
+    // never cut off just because they take more than a minute.
+    const timer = setTimeout(
+      () => controller.abort(new Error("连接超时，请重试")),
+      this.timeout,
+    );
+    try {
+      const response = await this.fetcher(url, {
+        ...options,
+        signal: controller.signal,
+        redirect: "follow",
+      });
+      requestStates.set(response, { controller, forward, signal });
+      return response;
+    } catch (error) {
+      signal.removeEventListener("abort", forward);
+      if (signal.aborted) throw signal.reason;
+      if (controller.signal.aborted) throw new Error("连接超时，请重试");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  release(response) {
+    const state = requestStates.get(response);
+    if (!state) return;
+    requestStates.delete(response);
+    state.signal.removeEventListener("abort", state.forward);
+  }
+  async discard(response) {
+    this.release(response);
+    try { await response?.body?.cancel(); } catch {}
   }
   async run(item, job) {
     item.status = "downloading";
@@ -161,7 +194,7 @@ class DownloadManager {
       signal,
     );
     if (![200, 206].includes(probe.status)) {
-      await probe.body?.cancel();
+      await this.discard(probe);
       throw new Error(`服务器返回 HTTP ${probe.status}`);
     }
     const match = /^bytes 0-0\/(\d+)$/.exec(
@@ -179,7 +212,7 @@ class DownloadManager {
       ? Number(match[1])
       : Number(probe.headers.get("content-length") || 0);
     if (ranged && (!Number.isSafeInteger(total) || total < 1)) {
-      await probe.body?.cancel();
+      await this.discard(probe);
       throw new Error("服务器返回无效的文件长度");
     }
     const resume =
@@ -236,13 +269,34 @@ class DownloadManager {
       this.persist();
     };
     const stream = async (response, chunk) => {
-      if (!response.body) throw new Error("服务器没有返回文件内容");
+      if (!response.body) {
+        this.release(response);
+        throw new Error("服务器没有返回文件内容");
+      }
+      const state = requestStates.get(response);
       const reader = response.body.getReader();
+      let idle;
       try {
         while (true) {
           if (signal.aborted) throw signal.reason;
-          const { done, value } = await reader.read();
-          if (done) break;
+          if (state) {
+            clearTimeout(idle);
+            idle = setTimeout(
+              () => state.controller.abort(new Error("下载超时，请重试")),
+              this.timeout,
+            );
+          }
+          let result;
+          try {
+            result = await reader.read();
+          } catch (error) {
+            if (signal.aborted) throw signal.reason;
+            throw error;
+          } finally {
+            clearTimeout(idle);
+          }
+          if (result.done) break;
+          const value = result.value;
           const pos = chunk ? chunk.start + chunk.done : item.received;
           if (chunk && value.byteLength > chunk.end - pos + 1)
             throw new Error("分段响应超出预期边界");
@@ -251,23 +305,25 @@ class DownloadManager {
             const size = Math.min(16384, value.byteLength - offset);
             await this.gate.take(size, signal);
             if (signal.aborted) throw signal.reason;
-            const result = await handle.write(value, offset, size, pos + offset);
-            if (!result.bytesWritten) throw new Error("磁盘写入失败");
-            offset += result.bytesWritten;
-            if (chunk) chunk.done += result.bytesWritten;
-            else item.received += result.bytesWritten;
+            const written = await handle.write(value, offset, size, pos + offset);
+            if (!written.bytesWritten) throw new Error("磁盘写入失败");
+            offset += written.bytesWritten;
+            if (chunk) chunk.done += written.bytesWritten;
+            else item.received += written.bytesWritten;
             progress();
           }
         }
       } finally {
+        clearTimeout(idle);
         await reader.cancel().catch(() => {});
+        this.release(response);
       }
       if (chunk && chunk.done !== chunk.end - chunk.start + 1)
         throw new Error("分段提前结束，请继续下载");
     };
     try {
       if (ranged) {
-        await probe.body?.cancel();
+        await this.discard(probe);
         const tasks = item.chunks.map(async (chunk) => {
           if (chunk.done === chunk.end - chunk.start + 1) return;
           let lastError;
@@ -291,7 +347,7 @@ class DownloadManager {
                 response.status !== 206 ||
                 response.headers.get("content-range") !== expected
               ) {
-                await response.body?.cancel();
+                await this.discard(response);
                 throw new Error("服务器分段信息已变化，请删除任务后重新下载");
               }
               await stream(response, chunk);
@@ -308,14 +364,14 @@ class DownloadManager {
         if (failed) throw failed.reason;
       } else {
         if (probe.status === 206) {
-          await probe.body?.cancel();
+          await this.discard(probe);
           probe = await this.request(
             item.url,
             { headers: { ...item.headers, "Accept-Encoding": "identity" } },
             signal,
           );
           if (probe.status !== 200) {
-            await probe.body?.cancel();
+            await this.discard(probe);
             throw new Error("无法回退单连接");
           }
         }

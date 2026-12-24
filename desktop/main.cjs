@@ -1934,7 +1934,9 @@ async function dispatch(action, payload = {}) {
       if ([2, 4, 8, 16].includes(Number(payload.connections)))
         next.connections = Number(payload.connections);
       if (Object.hasOwn(payload, "searchTemplate")) {
-        const value = String(payload.searchTemplate ?? "").trim();
+        if (typeof payload.searchTemplate !== "string")
+          throw new Error("搜索模板必须为文本");
+        const value = payload.searchTemplate.trim();
         next.searchTemplate = value ? searchTemplate(value) : "";
       }
       if (payload.searchEngine === "custom") {

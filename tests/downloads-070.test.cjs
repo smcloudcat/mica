@@ -196,3 +196,106 @@ test("download manager applies its configured rate limit to real transfers", asy
   assert.ok(elapsed < 8000, `unexpected stall, took ${elapsed}ms`);
   assert.deepEqual(fs.readFileSync(item.path), data);
 });
+
+async function waitForDownload(manager, id, statuses, timeout = 6000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const item = manager.items.find((x) => x.id === id);
+    if (item && statuses.includes(item.status)) return item;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const item = manager.items.find((x) => x.id === id);
+  assert.fail(`download did not reach ${statuses.join("/")}: ${item?.status} ${item?.error || ""}`);
+}
+
+async function withDownloadServer(t, handler, managerOptions = {}) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mica-stream-download-"));
+  const manager = new DownloadManager({
+    directory: path.join(dir, "files"),
+    statePath: path.join(dir, "downloads.json"),
+    fetcher: (url, options) => fetch(url, options),
+    emit() {},
+    ...managerOptions,
+  });
+  t.after(async () => {
+    await manager.shutdown();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return { server, manager, url: (pathname = "/file") => `http://127.0.0.1:${server.address().port}${pathname}` };
+}
+
+test("download manager keeps streaming bodies alive beyond the header timeout", async (t) => {
+  const data = Buffer.alloc(64 * 1024, 9);
+  // Ignore Range so the probe response itself is streamed as the full body.
+  const { manager, url } = await withDownloadServer(t, (req, res) => {
+    res.writeHead(200, { "Content-Length": data.length });
+    let offset = 0;
+    const timer = setInterval(() => {
+      const end = Math.min(data.length, offset + 4096);
+      res.write(data.subarray(offset, end));
+      offset = end;
+      if (offset === data.length) { clearInterval(timer); res.end(); }
+    }, 25);
+    res.on("close", () => clearInterval(timer));
+  }, { timeout: 120 });
+  const id = await manager.add(url());
+  const item = await waitForDownload(manager, id, ["completed", "failed"]);
+  assert.equal(item.status, "completed", item.error);
+  assert.deepEqual(fs.readFileSync(item.path), data);
+});
+
+test("ranged downloads survive slow chunks without exhausting retries", async (t) => {
+  const data = Buffer.alloc(1024 * 1024, 5);
+  const etag = '"mica-slow-range"';
+  const { manager, url } = await withDownloadServer(t, (req, res) => {
+    const match = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || "");
+    if (!match) {
+      res.writeHead(200, { "Content-Length": data.length, ETag: etag });
+      res.end(data);
+      return;
+    }
+    const start = Number(match[1]);
+    const end = Math.min(Number(match[2]), data.length - 1);
+    res.writeHead(206, {
+      "Content-Length": end - start + 1,
+      "Content-Range": `bytes ${start}-${end}/${data.length}`,
+      ETag: etag,
+    });
+    let offset = start;
+    const timer = setInterval(() => {
+      const next = Math.min(end + 1, offset + 4096);
+      res.write(data.subarray(offset, next));
+      offset = next;
+      if (offset === end + 1) { clearInterval(timer); res.end(); }
+    }, 10);
+    res.on("close", () => clearInterval(timer));
+  }, { timeout: 100, connections: () => 4 });
+  const id = await manager.add(url());
+  const item = await waitForDownload(manager, id, ["completed", "failed"]);
+  assert.equal(item.status, "completed", item.error);
+  assert.deepEqual(fs.readFileSync(item.path), data);
+  assert.equal(item.connections, 2);
+});
+
+test("download manager still times out when response headers never arrive", async (t) => {
+  const { manager, url } = await withDownloadServer(t, () => {}, { timeout: 120 });
+  const id = await manager.add(url());
+  const item = await waitForDownload(manager, id, ["failed", "completed"]);
+  assert.equal(item.status, "failed");
+  assert.match(item.error, /连接超时/);
+});
+
+test("download manager times out a body that stalls mid-transfer", async (t) => {
+  const { manager, url } = await withDownloadServer(t, (req, res) => {
+    res.writeHead(200, { "Content-Length": 1024 });
+    res.write(Buffer.alloc(16, 1));
+  }, { timeout: 150 });
+  const id = await manager.add(url());
+  const item = await waitForDownload(manager, id, ["failed", "completed"]);
+  assert.equal(item.status, "failed");
+  assert.match(item.error, /下载超时/);
+});
