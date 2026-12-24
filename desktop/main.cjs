@@ -66,6 +66,8 @@ const {
   parseProfile,
   parseProfileImport,
   runtimeConfig,
+  dnsServers,
+  mihomoDns,
   parseReleaseUpdate,
   publicAddress,
   publicHostname,
@@ -97,6 +99,7 @@ const library = require("./library.cjs");
 const { dueForAutoSleep, allowList: autoSleepAllowList, AUTO_SLEEP_MINUTES } = require("../shared/auto-sleep.cjs");
 const { selectionQuery, selectionSearchUrl } = require("../shared/selection.cjs");
 const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
+const { contextMenuTemplate, MAX_COPY, MAX_TRANSLATE } = require("./context-menu.cjs");
 const pageFind = new PageFind(send);
 let normalZoom = new SiteZoom();
 const zoomFor = tab => tab?.isPrivate ? privateGroup?.zoom : normalZoom;
@@ -139,6 +142,7 @@ const DEFAULT_SETTINGS = {
   searchEngine: "bing",
   searchTemplate: "",
   downloadLimit: 0,
+  dns: "",
   restoreSession: true,
   developerMode: false,
   webDebugging: false,
@@ -700,13 +704,15 @@ async function readBodyLimited(response, limit, timeout = 15000) {
   }
   return Buffer.concat(chunks);
 }
+let dnsResolver = null, dnsCore = null, dnsCorePort = 0, dnsCoreController = 0, dnsCoreSecret = "", dnsCoreCfg = "";
+let activeProxyProfile = null, activeProxyNode = "";
 async function publicLookup(host) {
   host = host.replace(/^\[|\]$/g, "");
   if (!publicHostname(host))
     throw new Error("订阅或节点地址不能指向本机或私有网络");
-  const addresses = await require("node:dns").promises.lookup(host, {
-    all: true,
-  });
+  const addresses = dnsResolver
+    ? await dnsResolver.lookup(host, { all: true })
+    : await require("node:dns").promises.lookup(host, { all: true });
   if (
     !addresses.length ||
     addresses.some((item) => !publicAddress(item.address))
@@ -1206,31 +1212,57 @@ function attachView(tab) {
     if (tab.view === wv) emitSnapshot();
   });
   onPage("context-menu", (_event, params) => {
-    const selected = selectionQuery(params.selectionText || "");
-    const template = [];
-    if (selected) {
-      const preview = selected.length > 24 ? selected.slice(0, 24) + "…" : selected;
-      template.push({
-        label: `搜索“${preview}”`,
-        click: () => {
-          try {
-            const url = selectionSearchUrl(selected, state.settings.searchEngine, state.settings.searchTemplate);
-            if (url) requestNewTab(url, !!tab.isPrivate);
-          } catch {
-            notify("无法搜索所选文字");
-          }
-        },
-      });
-    }
-    if (params.isEditable) {
-      template.push({ label: "剪切", role: "cut", enabled: !!params.editFlags?.canCut });
-      template.push({ label: "复制", role: "copy", enabled: !!params.editFlags?.canCopy });
-      template.push({ label: "粘贴", role: "paste", enabled: !!params.editFlags?.canPaste });
-      template.push({ type: "separator" });
-      template.push({ label: "全选", role: "selectAll" });
-    } else if (selected) {
-      template.push({ label: "复制", role: "copy" });
-    }
+    if (tab !== activeTab() || !validTabUrl(tab.url) || wc.getURL() !== tab.url) return;
+    const openSafe = (value, isPrivate) => {
+      try { if (value) requestNewTab(value, isPrivate); }
+      catch { notify("无法打开该地址"); }
+    };
+    const template = contextMenuTemplate(params, {
+      isPrivate: !!tab.isPrivate,
+      privateAvailable: state.privateAvailable,
+      developerMode: state.settings.developerMode,
+      canGoBack: !!wc.navigationHistory?.canGoBack(),
+      canGoForward: !!wc.navigationHistory?.canGoForward(),
+      title: tab.title,
+      searchSelection: (text) => {
+        try {
+          const url = selectionSearchUrl(text, state.settings.searchEngine, state.settings.searchTemplate);
+          openSafe(url, !!tab.isPrivate);
+        } catch { notify("无法搜索所选文字"); }
+      },
+      translateSelection: (text) => {
+        try {
+          const url = `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(text.slice(0, MAX_TRANSLATE))}`;
+          openSafe(url, !!tab.isPrivate);
+        } catch { notify("无法翻译所选文字"); }
+      },
+      openLink: (url, isPrivate) => openSafe(url, isPrivate),
+      copy: (text) => {
+        try { clipboard.writeText(String(text).slice(0, MAX_COPY)); }
+        catch { notify("无法复制到剪贴板"); }
+      },
+      bookmarkLink: (url, title) => {
+        try {
+          if (!url) return;
+          addBookmark({ url, title: typeof title === "string" ? title.slice(0, 160) : undefined });
+          notify(state.bookmarks.some(b => b.url === url) ? "已移除收藏。" : "已添加到收藏。");
+        } catch (error) { notify(error.message || "无法收藏该链接"); }
+      },
+      download: (url) => {
+        void addDownload(url, { referrer: tab.url, userAgent: wc.getUserAgent() })
+          .catch((error) => notify(error.message || "图片下载失败"));
+      },
+      back: () => { try { wc.navigationHistory.goBack(); } catch {} },
+      forward: () => { try { wc.navigationHistory.goForward(); } catch {} },
+      reload: () => { if (!wc.isDestroyed()) wc.reload(); },
+      savePage: (format) => {
+        void dispatch("savePage", {
+          tabId: tab.id, expectedUrl: tab.url, viewportRevision,
+          documentRevision: tab.documentRevision ?? 0, format,
+        }).catch((error) => notify(error.message || "保存未完成"));
+      },
+      devTools: () => { if (state.settings.developerMode && !wc.isDestroyed()) wc.openDevTools({ mode: "detach" }); },
+    });
     if (template.length) Menu.buildFromTemplate(template).popup({ window: mainWindow });
   });
   onPage("devtools-opened", () => {
@@ -1735,7 +1767,10 @@ async function startCore(profile, selected) {
       randomPort(22000, 48000),
       crypto.randomBytes(24).toString("hex"),
       nodeName,
+      state.settings.dns,
     );
+    activeProxyProfile = profile;
+    activeProxyNode = nodeName;
     coreController = Number(yaml["external-controller"].split(":").pop());
     coreSecret = yaml.secret;
     const dir = dataPath("core");
@@ -1845,6 +1880,93 @@ async function stopCore() {
   }
   emitSnapshot();
 }
+// A DNS-only mihomo instance in direct mode: no proxy node, no VPN/TUN, only
+// custom upstream DNS resolution for the browser session and built-in fetches.
+async function startDnsCore(servers) {
+  if (dnsCore) return;
+  const exe = coreExecutable();
+  if (!fs.existsSync(exe)) throw new Error("当前构建未包含 mihomo 内核；请运行 npm run cores 后重建");
+  const port = randomPort(22000, 48000);
+  const controller = randomPort(22000, 48000);
+  const secret = crypto.randomBytes(24).toString("hex");
+  const dir = dataPath("dns-core");
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  dnsCoreCfg = path.join(dir, "runtime.yaml");
+  const yaml = {
+    "mixed-port": port,
+    "allow-lan": false,
+    "bind-address": "127.0.0.1",
+    mode: "direct",
+    "log-level": "silent",
+    ipv6: false,
+    "external-controller": `127.0.0.1:${controller}`,
+    secret,
+    "external-ui": "",
+    "find-process-mode": "off",
+    tun: { enable: false },
+    dns: mihomoDns(servers),
+    profile: { "store-selected": false, "store-fake-ip": false },
+    proxies: [{ name: "DIRECT-DNS", type: "direct" }],
+    "proxy-groups": [{ name: "Mica", type: "select", proxies: ["DIRECT-DNS"] }],
+    rules: ["MATCH,DIRECT-DNS"],
+  };
+  await fsp.writeFile(dnsCoreCfg, require("js-yaml").dump(yaml, { noRefs: true }), { mode: 0o600 });
+  const { spawn } = require("node:child_process");
+  const proc = spawn(exe, ["-d", dir, "-f", dnsCoreCfg, "-ext-ctl", `127.0.0.1:${controller}`], {
+    windowsHide: true, stdio: "ignore",
+  });
+  proc.once("error", () => { if (dnsCore === proc) dnsCore = null; });
+  proc.once("exit", () => { if (dnsCore === proc) dnsCore = null; });
+  dnsCore = proc;
+  dnsCorePort = port;
+  dnsCoreController = controller;
+  dnsCoreSecret = secret;
+  for (let i = 0; i < 40; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${controller}/version`, {
+        headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(400),
+      });
+      if (res.ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (dnsCore !== proc) throw new Error("自定义 DNS 内核启动失败");
+  await setBrowserProxy({
+    proxyRules: `http=127.0.0.1:${port};https=127.0.0.1:${port};socks5=127.0.0.1:${port}`,
+    proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
+  });
+}
+async function stopDnsCore() {
+  const proc = dnsCore;
+  dnsCore = null;
+  if (proc) {
+    try { proc.kill(); } catch {}
+    await new Promise((resolve) => {
+      if (proc.exitCode != null) return resolve();
+      proc.once("exit", resolve);
+      setTimeout(resolve, 2000);
+    });
+  }
+  if (dnsCoreCfg) await fsp.rm(dnsCoreCfg, { force: true }).catch(() => {});
+  dnsCoreCfg = "";
+  if (!coreProcess) await setBrowserProxy({ mode: "system" }).catch(() => {});
+}
+async function applyDnsSetting() {
+  const servers = dnsServers(state.settings.dns);
+  dnsResolver = servers.length ? new (require("node:dns").Resolver)() : null;
+  if (dnsResolver) dnsResolver.setServers(servers);
+  if (servers.length) {
+    if (coreProcess && activeProxyProfile) {
+      await startCore(activeProxyProfile, activeProxyNode);
+    } else {
+      await stopDnsCore();
+      await startDnsCore(servers);
+    }
+  } else {
+    await stopDnsCore();
+    if (coreProcess && activeProxyProfile) await startCore(activeProxyProfile, activeProxyNode);
+  }
+}
 async function sendController(method, route, body) {
   if (!coreProcess) throw new Error("代理内核尚未启动");
   const response = await fetch(`http://127.0.0.1:${coreController}${route}`, {
@@ -1920,6 +2042,7 @@ function initializeState() {
     downloadLimit: DOWNLOAD_LIMITS.includes(settings.downloadLimit)
       ? settings.downloadLimit
       : 0,
+    dns: (() => { try { return dnsServers(settings.dns).join(","); } catch { return ""; } })(),
     restoreSession: settings.restoreSession !== false,
     developerMode: settings.developerMode === true,
     webDebugging: settings.webDebugging === true,
@@ -2064,11 +2187,10 @@ async function addBookmark(payload = {}) {
   }
   if (state.bookmarks.length >= 2000)
     throw new Error("收藏已满，请先清理一些项目");
-  replaceBookmarks([{
-    title: tab?.url === url ? tab.title : hostLabel(url),
-    url,
-    time: Date.now(),
-  }, ...state.bookmarks]);
+  const title = typeof payload.title === "string" && payload.title.trim()
+    ? payload.title.trim().slice(0, 160)
+    : tab?.url === url ? tab.title : hostLabel(url);
+  replaceBookmarks([{ title, url, time: Date.now() }, ...state.bookmarks]);
   return true;
 }
 async function downloadFromPage() {
@@ -2122,7 +2244,7 @@ async function dispatch(action, payload = {}) {
   }
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
-  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "editBookmark", "pickBookmarkFile", "importBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "download", "setAdBlock"].includes(action))
+  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "download", "setAdBlock"].includes(action))
     throw new Error("无痕页不能修改收藏、历史、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
@@ -2310,6 +2432,17 @@ async function dispatch(action, payload = {}) {
       library.checkRevision(payload.revision, state.bookmarkRevision);
       replaceBookmarks(action === "editBookmark" ? library.edit(state.bookmarks, payload) : library.merge(state.bookmarks, payload.records));
       return null;
+    case "removeBookmarks":
+    case "moveBookmarks": {
+      library.checkRevision(payload.revision, state.bookmarkRevision);
+      if (state.isPrivate || activeTab()?.isPrivate) throw new Error("无痕浏览不修改收藏");
+      const urls = Array.isArray(payload.urls) ? payload.urls : [];
+      const next = action === "removeBookmarks"
+        ? library.removeByUrls(state.bookmarks, urls)
+        : library.moveByUrls(state.bookmarks, urls, payload.folder);
+      replaceBookmarks(next);
+      return next.length;
+    }
     case "pickBookmarkFile":
     case "exportBookmarks": {
       library.checkRevision(payload.revision, state.bookmarkRevision);
@@ -2319,6 +2452,35 @@ async function dispatch(action, payload = {}) {
       const text = await library.pick(dialog, mainWindow);
       if (!unchanged()) throw new Error("标签页或收藏已变化，请重新选择");
       return text;
+    }
+    case "importChromeBookmarks": {
+      library.checkRevision(payload.revision, state.bookmarkRevision);
+      if (state.isPrivate || activeTab()?.isPrivate) throw new Error("无痕浏览不导入收藏");
+      const found = await library.readChromeBookmarks(app.getPath("localAppData"));
+      if (!found) throw new Error("未在本机找到可导入的 Chrome／Edge 书签");
+      const existing = new Set(state.bookmarks.map((b) => new URL(b.url).href));
+      const additions = found.records.filter((row) => !existing.has(row.url));
+      const duplicate = found.records.length - additions.length;
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: "question",
+        title: "从 Chrome／Edge 导入书签",
+        message: `从本机 ${found.name}（${found.profile}）导入书签？`,
+        detail: [
+          `可导入 ${additions.length} 条新收藏，跳过重复 ${duplicate} 条、无效 ${found.invalid} 条；合计最多 2,000 条。`,
+          "仅读取书签文件，不修改或删除 Chrome／Edge 的任何数据；导入后可随时在收藏面板编辑或删除。",
+        ].join("\n"),
+        buttons: ["取消", "确认导入"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response !== 1) return null;
+      library.checkRevision(payload.revision, state.bookmarkRevision);
+      if (!additions.length) return { added: 0, duplicate, invalid: found.invalid, source: found.name };
+      replaceBookmarks(library.merge(state.bookmarks, additions));
+      emitSnapshot();
+      notify(`已从 ${found.name} 导入 ${additions.length} 条收藏。`);
+      return { added: additions.length, duplicate, invalid: found.invalid, source: found.name };
     }
     case "removeHistory":
     case "clearHistory":
@@ -2388,6 +2550,8 @@ async function dispatch(action, payload = {}) {
           throw new Error("无效的下载限速");
         next.downloadLimit = payload.downloadLimit;
       }
+      if (Object.hasOwn(payload, "dns"))
+        next.dns = dnsServers(payload.dns).join(",");
       if (typeof payload.restoreSession === "boolean")
         next.restoreSession = payload.restoreSession;
       if (typeof payload.developerMode === "boolean")
@@ -2407,7 +2571,13 @@ async function dispatch(action, payload = {}) {
       if (next.searchEngine === "custom" && !next.searchTemplate)
         throw new Error("自定义搜索需要有效的搜索模板");
       const developerModeChanged = next.developerMode !== state.settings.developerMode;
+      const dnsChanged = next.dns !== state.settings.dns;
+      const previousDns = state.settings.dns;
       state.settings = next;
+      if (dnsChanged) {
+        try { await applyDnsSetting(); }
+        catch (error) { state.settings = { ...next, dns: previousDns }; throw error; }
+      }
       downloadManager?.setRateLimit(next.downloadLimit);
       saveBrowserState();
       if (!next.developerMode) closePageDevTools();
@@ -2749,7 +2919,10 @@ async function featureTest() {
         if (box.scrollHeight > box.height + 80) assert.ok(metrics.scrollTop > 0, `FEATURE_LAYOUT_SCROLL_${panel}_${width}`);
       }
     }
-    console.log(`MICA_FEATURES_OK version=${app.getVersion()} userscripts=validated developerMode=webpage-only theme=system-aware network=local-memory`);
+    await assert.rejects(dispatch("settings", { dns: "127.0.0.1" }), /公网/);
+    await assert.rejects(dispatch("settings", { dns: "dns.example.com" }), /公网/);
+    assert.equal(state.settings.dns, "");
+    console.log(`MICA_FEATURES_OK version=${app.getVersion()} userscripts=validated developerMode=webpage-only theme=system-aware network=local-memory dns=validated`);
   } finally {
     dialog.showMessageBox = originalDialog;
     partition.protocol.unhandle("https");
@@ -2822,6 +2995,10 @@ app.whenReady().then(async () => {
     setInterval(() => { void runAutoSleep(); }, 30000);
     startUserScriptPolling();
     state.proxy.coreAvailable = fs.existsSync(coreExecutable());
+    if (state.settings.dns) {
+      try { await applyDnsSetting(); }
+      catch (error) { notify("自定义 DNS 未能启动，已回退系统 DNS"); }
+    }
     emitSnapshot();
     if (powerSaveBlocker) {
       try {
@@ -2901,6 +3078,7 @@ app.on("before-quit", (event) => {
         saveProfiles(),
       ]);
       if (results.some((item) => item.status === "rejected")) console.error("MICA_SHUTDOWN_SAVE_FAILED");
+      if (dnsCore) await stopDnsCore();
       if (coreProcess) await stopCore();
     } catch {
       console.error("MICA_SHUTDOWN_CLEANUP_FAILED");

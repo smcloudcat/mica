@@ -3239,6 +3239,13 @@ select {
 .library-prompt .library-actions { margin-top: 13px; }
 .library .destructive { background: #a34345; border-color: #a34345; }
 .library .destructive:hover:not(:disabled) { background: #8b3438; }
+.dns-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.dns-controls input { width: 224px; max-width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 13px; }
+.dns-presets { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.dns-presets button { padding: 4px 9px; font-size: 12px; }
+.library-move { display: inline-flex; align-items: center; gap: 6px; }
+.library-move input { width: 132px; height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 12px; }
+.library-move input:disabled { opacity: .55; }
 .library-message { margin: 14px 0; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
 .library .library-more { display: flex; margin: 20px auto; }
 .library .empty button { margin-top: 12px; }

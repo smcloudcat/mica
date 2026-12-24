@@ -91,6 +91,7 @@ export type Snapshot = {
     autoHide?: boolean;
     downloadLimit?: number;
     searchTemplate?: string;
+    dns?: string;
     autoSleep?: boolean;
     autoSleepMinutes?: number;
     sleepAllow?: string[];

@@ -700,6 +700,13 @@ public final class MicaInstrumentation extends Instrumentation {
             require(!nativeDebugging() && !featureSettings().get("webDebugging").getAsBoolean(),"developer off immediately disables inspection");
             note("FEATURE_DEVELOPER_GUARDS_OK");
 
+            JsonObject dns = new JsonObject(); dns.addProperty("dns","127.0.0.1"); reject("settings",dns.toString());
+            dns.addProperty("dns","1.1.1.1"); invoke("settings",dns.toString());
+            require("1.1.1.1".equals(featureSettings().get("dns").getAsString()),"custom DNS persisted");
+            dns.addProperty("dns",""); invoke("settings",dns.toString());
+            require("".equals(featureSettings().get("dns").getAsString()),"custom DNS cleared");
+            note("FEATURE_CUSTOM_DNS_OK");
+
             assertFeatureTheme("dark",true); assertFeatureTheme("light",false);
             boolean systemDark = (android.content.res.Resources.getSystem().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
             assertFeatureTheme("system",systemDark); note("FEATURE_NATIVE_THEMES_OK");
@@ -776,7 +783,7 @@ public final class MicaInstrumentation extends Instrumentation {
                     try { Object install = privateField(activity,"pendingInstall"), debug = privateField(activity,"pendingDebugging"); if (install instanceof android.app.AlertDialog) ((android.app.AlertDialog)install).cancel(); if (debug instanceof android.app.AlertDialog) ((android.app.AlertDialog)debug).cancel(); }
                     catch (Exception error) { throw new IllegalStateException(error); }
                 });
-                invoke("settings","{\"developerMode\":false,\"webDebugging\":false}");
+                invoke("settings","{\"developerMode\":false,\"webDebugging\":false,\"dns\":\"\"}");
             } catch (Exception | AssertionError ignored) { }
             if (scriptId == null) scriptRemoved = true;
             else if (UserScripts.validId(scriptId)) {

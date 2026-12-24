@@ -1,5 +1,6 @@
 import type { Bookmark, Snapshot } from './types';
 import { parseBookmarkHtml } from '../shared/bookmark-html.mjs';
+import { parseChromeBookmarks } from '../shared/chrome-bookmarks.mjs';
 
 export const MAX_BOOKMARKS = 2000;
 export const PAGE_SIZE = 60;
@@ -98,12 +99,13 @@ export function previewImport(raw: string, existing: Bookmark[]) {
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     let data;
     try { data = JSON.parse(source); } catch { throw new Error('文件不是有效的 JSON。'); }
-    if (data?.format !== 'mica-bookmarks-v1' || !Array.isArray(data.bookmarks)) throw new Error('请选择 Mica 导出的收藏 JSON 文件。');
-    rows = data.bookmarks;
+    if (data?.format === 'mica-bookmarks-v1' && Array.isArray(data.bookmarks)) rows = data.bookmarks;
+    else if (data?.version === 1 && data?.roots && typeof data.roots === 'object') rows = parseChromeBookmarks(source).records;
+    else throw new Error('请选择 Mica 收藏 JSON、Chrome／Edge Bookmarks 或书签 HTML 文件。');
   } else if (/<DL\b|<A\b[^>]*\bhref\s*=/i.test(source)) {
     rows = parseBookmarkHtml(source);
   } else {
-    throw new Error('请选择 Mica 导出的收藏 JSON 或 Chrome／Edge 导出的书签 HTML 文件。');
+    throw new Error('请选择 Mica 收藏 JSON、Chrome／Edge Bookmarks 或书签 HTML 文件。');
   }
   if (rows.length > MAX_BOOKMARKS) throw new Error('文件超过 2,000 条，请拆分后再导入。');
   const seen = new Set(existing.map(b => webAddress(b.url)?.href));

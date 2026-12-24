@@ -200,6 +200,56 @@ function SleepSettings({
     </div>
   );
 }
+function DnsSettings({
+  state,
+  invoke,
+}: {
+  state: Snapshot;
+  invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const saved = state.settings.dns ?? "";
+  const [draft, setDraft] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => { setDraft(saved); }, [saved]);
+  const dirty = draft.trim() !== saved;
+  const presets = [
+    { label: "系统默认", value: "" },
+    { label: "Cloudflare", value: "1.1.1.1" },
+    { label: "Google", value: "8.8.8.8" },
+    { label: "阿里", value: "223.5.5.5" },
+  ];
+  async function save(value: string) {
+    if (busy) return;
+    setBusy(true); setMessage("");
+    try {
+      const result = await invoke("settings", { dns: value.trim() });
+      if (result !== undefined) setMessage(value.trim() ? "已启用自定义 DNS。" : "已恢复系统 DNS。");
+    } finally { setBusy(false); }
+  }
+  return (
+    <div className="setting-row dns-setting-row">
+      <div>
+        <strong>自定义 DNS</strong>
+        <p>填写 1–3 个公网 IPv4／IPv6 地址（逗号分隔），经本机 mihomo 内核解析网页与应用内请求；留空使用系统 DNS。</p>
+        {message && <p role="status">{message}</p>}
+      </div>
+      <div className="dns-controls">
+        <input type="text" aria-label="自定义 DNS" data-testid="dns-input" maxLength={200} autoComplete="off"
+          spellCheck={false} placeholder="留空为系统 DNS" value={draft} disabled={busy}
+          onChange={(event) => { setDraft(event.target.value); setMessage(""); }} />
+        <button type="button" className="subtle" data-testid="dns-save" disabled={busy || !dirty}
+          onClick={() => void save(draft)}>应用</button>
+        <div className="dns-presets">
+          {presets.map((preset) => (
+            <button key={preset.label} type="button" className="subtle" disabled={busy || preset.value === saved}
+              onClick={() => { setDraft(preset.value); void save(preset.value); }}>{preset.label}</button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 function SpeedChart({ samples }: { samples?: number[] }) {
   const points = (samples ?? []).slice(-40);
   if (points.length < 2) return null;
@@ -1783,6 +1833,7 @@ export default function App() {
                         ))}
                       </select>
                     </div>
+                    <DnsSettings state={state} invoke={invoke} />
                     <MobileSettings state={state} invoke={invoke} />
                     <div className="setting-row">
                       <div>

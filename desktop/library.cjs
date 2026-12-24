@@ -1,5 +1,7 @@
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const { httpUrl } = require('../shared/core.cjs');
+const { parseChromeBookmarks, CHROME_BOOKMARKS_BYTES } = require('../shared/chrome-bookmarks.mjs');
 
 const MAX_BOOKMARKS = 2000;
 const FILE_LIMIT = 2 * 1024 * 1024;
@@ -44,6 +46,28 @@ function merge(items, records) {
     return { url, time, ...fields(row) };
   });
   return [...items, ...additions];
+}
+function selectedByUrls(items, urls) {
+  if (!Array.isArray(urls) || !urls.length || urls.length > MAX_BOOKMARKS ||
+      urls.some(u => typeof u !== 'string' || u.length > 8192)) throw new Error('请重新选择收藏');
+  const wanted = new Set(urls);
+  if (wanted.size !== urls.length) throw new Error('收藏选择重复，请重新选择');
+  const found = items.filter(b => wanted.has(b.url));
+  if (found.length !== wanted.size) throw new Error('部分收藏已不存在，请重新选择');
+  return found;
+}
+function removeByUrls(items, urls) {
+  const wanted = new Set(selectedByUrls(items, urls).map(b => b.url));
+  return items.filter(b => !wanted.has(b.url));
+}
+function moveByUrls(items, urls, folder) {
+  const name = text(folder ?? '', 40);
+  const wanted = new Set(selectedByUrls(items, urls).map(b => b.url));
+  return items.map(b => {
+    if (!wanted.has(b.url)) return b;
+    const { folder: _old, ...rest } = b;
+    return name ? { ...rest, folder: name } : rest;
+  });
 }
 function removeRows(items, indices) {
   if (!Array.isArray(indices) || !indices.length || indices.length > items.length ||
@@ -91,4 +115,50 @@ async function save(dialog, owner, items, stillCurrent) {
   }
   return items.length;
 }
-module.exports = { checkRevision, edit, merge, removeRows, pick, save, backup };
+// Read-only discovery of installed Chrome/Edge Bookmarks JSON. Never writes to
+// the source browser profile or follows symlinks outside the known user data root.
+async function chromeCandidates(localAppData) {
+  if (typeof localAppData !== 'string' || !localAppData) return [];
+  const roots = [
+    { label: 'Chrome', dir: path.join(localAppData, 'Google', 'Chrome', 'User Data') },
+    { label: 'Edge', dir: path.join(localAppData, 'Microsoft', 'Edge', 'User Data') },
+  ];
+  const profiles = ['Default', ...Array.from({ length: 9 }, (_, i) => `Profile ${i + 1}`)];
+  const found = [];
+  for (const root of roots) {
+    for (const profile of profiles) {
+      const file = path.join(root.dir, profile, 'Bookmarks');
+      try {
+        const stat = await fs.lstat(file);
+        if (!stat.isFile() || stat.size === 0 || stat.size > CHROME_BOOKMARKS_BYTES) continue;
+        found.push({ name: root.label, profile, file, size: stat.size, mtime: stat.mtimeMs });
+      } catch {}
+    }
+  }
+  return found.sort((a, b) => b.mtime - a.mtime || b.size - a.size);
+}
+async function readChromeBookmarks(localAppData) {
+  for (const candidate of await chromeCandidates(localAppData)) {
+    try {
+      const handle = await fs.open(candidate.file, 'r');
+      let raw;
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > CHROME_BOOKMARKS_BYTES) continue;
+        const buffer = Buffer.alloc(stat.size + 1);
+        let offset = 0;
+        while (offset < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
+        }
+        if (offset !== stat.size) continue;
+        raw = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset));
+      } finally { await handle.close(); }
+      const parsed = parseChromeBookmarks(raw);
+      if (parsed.records.length) return { name: candidate.name, profile: candidate.profile, ...parsed };
+    } catch {}
+  }
+  return null;
+}
+module.exports = { checkRevision, edit, merge, removeRows, removeByUrls, moveByUrls, pick, save, backup, chromeCandidates, readChromeBookmarks };

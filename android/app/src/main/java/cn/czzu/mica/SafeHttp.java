@@ -10,11 +10,15 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
@@ -38,8 +42,15 @@ final class SafeHttp {
         for (InetAddress address : addresses) if (!isPublic(address)) throw new UnknownHostException("不允许访问本地、私有或保留网络");
         return addresses;
     };
+    private static volatile Proxy outgoingProxy = Proxy.NO_PROXY;
+    static void outgoingProxy(Proxy value) { outgoingProxy = value == null ? Proxy.NO_PROXY : value; }
+    static Proxy outgoingProxy() { return outgoingProxy; }
     static final OkHttpClient MANAGEMENT = new OkHttpClient.Builder()
-        .proxy(Proxy.NO_PROXY).dns(PUBLIC_DNS).followRedirects(false).followSslRedirects(false)
+        .proxySelector(new ProxySelector() {
+            @Override public List<Proxy> select(java.net.URI uri) { return List.of(outgoingProxy); }
+            @Override public void connectFailed(java.net.URI uri, java.net.SocketAddress address, IOException failure) {}
+        })
+        .dns(PUBLIC_DNS).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build();
 
@@ -52,6 +63,37 @@ final class SafeHttp {
         return value;
     }
     static boolean webUrl(String value) { try { url(value, false); return true; } catch (Exception e) { return false; } }
+    static List<String> dnsServers(String value) {
+        if (value == null || value.isEmpty()) return List.of();
+        if (value.length() > 200) throw new IllegalArgumentException("自定义 DNS 地址无效");
+        java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
+        for (String part : value.split("[,，\\s]+")) {
+            if (part.isEmpty()) continue;
+            if (result.size() >= 3) throw new IllegalArgumentException("自定义 DNS 最多 3 个地址");
+            String ip = part.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
+            boolean literal = ip.matches("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$") ||
+                ip.contains(":") && ip.matches("^[0-9a-f:.]+$");
+            if (!literal || ip.startsWith("::ffff:"))
+                throw new IllegalArgumentException("自定义 DNS 只能填写公网 IPv4／IPv6 地址");
+            try {
+                if (!isPublic(InetAddress.getByName(ip)))
+                    throw new IllegalArgumentException("自定义 DNS 只能填写公网 IPv4／IPv6 地址");
+            } catch (UnknownHostException invalid) { throw new IllegalArgumentException("自定义 DNS 只能填写公网 IPv4／IPv6 地址"); }
+            if (!result.add(ip)) throw new IllegalArgumentException("自定义 DNS 地址重复");
+        }
+        return new ArrayList<>(result);
+    }
+    static Map<String, Object> mihomoDns(List<String> servers) {
+        Map<String, Object> config = new LinkedHashMap<>();
+        if (servers.isEmpty()) { config.put("enable", false); return config; }
+        List<String> nameservers = new ArrayList<>();
+        for (String ip : servers) nameservers.add(ip.contains(":") ? "[" + ip + "]" : ip);
+        config.put("enable", true); config.put("enhanced-mode", "normal");
+        config.put("nameserver", nameservers); config.put("proxy-server-nameserver", nameservers);
+        config.put("direct-nameserver", nameservers); config.put("fallback", List.of());
+        config.put("use-hosts", false); config.put("ipv6", false);
+        return config;
+    }
     static String searchTemplate(String value) {
         if (value == null) throw new IllegalArgumentException("搜索模板必须为文本");
         String template = value.trim();

@@ -250,7 +250,38 @@ function parseProfileImport(text) {
   if (!candidates.length) throw new Error("订阅中的节点均要求关闭证书校验，已全部拒绝；请修复节点证书配置");
   return { nodes: sanitizeProfileNodes(candidates), excludedUnsafeTls };
 }
-function runtimeConfig(nodes, port, controllerPort, secret, selected) {
+function dnsServers(value) {
+  if (value === undefined || value === null || value === "") return [];
+  if (typeof value !== "string" || value.length > 200) throw new Error("自定义 DNS 地址无效");
+  const parts = value.split(/[,，\s]+/).filter(Boolean);
+  if (parts.length > 3) throw new Error("自定义 DNS 最多 3 个地址");
+  const seen = new Set();
+  for (const raw of parts) {
+    const ip = String(raw).toLowerCase().replace(/^\[|\]$/g, "");
+    if (!net.isIP(ip) || !publicAddress(ip) || ip.startsWith("::ffff:"))
+      throw new Error("自定义 DNS 只能填写公网 IPv4／IPv6 地址");
+    if (seen.has(ip)) throw new Error("自定义 DNS 地址重复");
+    seen.add(ip);
+  }
+  return [...seen];
+}
+function mihomoDns(servers) {
+  const list = dnsServers(Array.isArray(servers) ? servers.join(",") : servers).map(
+    (ip) => (net.isIP(ip) === 6 ? `[${ip}]` : ip),
+  );
+  if (!list.length) return { enable: false };
+  return {
+    enable: true,
+    "enhanced-mode": "normal",
+    nameserver: list,
+    "proxy-server-nameserver": list,
+    "direct-nameserver": list,
+    fallback: [],
+    "use-hosts": false,
+    ipv6: false,
+  };
+}
+function runtimeConfig(nodes, port, controllerPort, secret, selected, dns = "") {
   return {
     "mixed-port": port,
     "allow-lan": false,
@@ -263,7 +294,7 @@ function runtimeConfig(nodes, port, controllerPort, secret, selected) {
     "external-ui": "",
     "unified-delay": true,
     tun: { enable: false },
-    dns: { enable: false },
+    dns: mihomoDns(dns),
     profile: { "store-selected": false, "store-fake-ip": false },
     proxies: nodes,
     "proxy-groups": [
@@ -358,6 +389,8 @@ module.exports = {
   parseProfile,
   parseProfileImport,
   runtimeConfig,
+  dnsServers,
+  mihomoDns,
   compareVersions,
   parseReleaseUpdate,
 };

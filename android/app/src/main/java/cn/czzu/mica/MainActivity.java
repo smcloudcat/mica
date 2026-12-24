@@ -201,6 +201,7 @@ public final class MainActivity extends Activity {
         });
         root.addView(ui, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         restoreTabs(); ui.loadUrl(UI_URL);
+        if (!String.valueOf(settings.get("dns")).isEmpty()) operations.execute(() -> { try { proxy.setDns(String.valueOf(settings.get("dns"))); } catch (Exception ignored) { } });
         scheduleUserScriptPoll();
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if (r-l != or-ol || b-t != ob-ot) positionPages(); });
         operations.execute(this::loadProfiles);
@@ -1514,10 +1515,21 @@ public final class MainActivity extends Activity {
                 throw new IllegalArgumentException("无效的下载限速");
             nextLimit = (int) value;
         }
+        String nextDns = null;
+        if (payload.has("dns")) {
+            if (!payload.get("dns").isJsonPrimitive() || !payload.get("dns").getAsJsonPrimitive().isString())
+                throw new IllegalArgumentException("自定义 DNS 地址无效");
+            nextDns = String.join(",",SafeHttp.dnsServers(payload.get("dns").getAsString().trim()));
+            // WebView ProxyController callbacks are delivered on the main thread;
+            // switch the DNS core off the main thread to avoid blocking that callback.
+            final String applyingDns = nextDns;
+            operations.execute(() -> { try { proxy.setDns(applyingDns); } catch (Exception error) { runOnUiThread(() -> toast(SafeHttp.error(error))); } });
+        }
         if (nextTheme != null) settings.put("theme",nextTheme);
         if (nextConnections > 0) { connectionCount = nextConnections; settings.put("connections",nextConnections); }
         settings.put("searchTemplate",nextTemplate);
         settings.put("searchEngine",nextEngine);
+        if (nextDns != null) settings.put("dns",nextDns);
         if (nextLimit != null) { settings.put("downloadLimit",nextLimit); downloads.setRateLimit(nextLimit); }
         if (nextAutoSleep != null) settings.put("autoSleep",nextAutoSleep);
         if (nextAutoMinutes != null) settings.put("autoSleepMinutes",nextAutoMinutes);
@@ -1603,6 +1615,8 @@ public final class MainActivity extends Activity {
         }
     }
     private MicaProxy.Profile profileById(String id) { for (MicaProxy.Profile profile : profiles) if (profile.id.equals(id)) return profile; throw new IllegalArgumentException("订阅不存在"); }
+    MicaProxy.Profile activeProfile() { String id = String.valueOf(proxy.snapshot().getOrDefault("profileId","")); return id.isEmpty() ? null : profileById(id); }
+    void reconnectProxy(MicaProxy.Profile profile, String node) { operations.execute(() -> { try { proxy.connect(profile,node); } catch (Exception ignored) { } }); }
     private void saveProfile(MicaProxy.Profile profile) throws Exception {
         File directory = new File(getFilesDir(),"profiles"); if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法建立私有订阅目录");
         File file = new File(directory,profile.id + ".json"), temp = new File(directory,profile.id + ".tmp");
@@ -1616,7 +1630,7 @@ public final class MainActivity extends Activity {
         } changed();
     }
     private void loadState() {
-        settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("searchTemplate",""); settings.put("downloadLimit",0); settings.put("restoreSession",true); settings.put("developerMode",false); settings.put("webDebugging",false);
+        settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("searchTemplate",""); settings.put("downloadLimit",0); settings.put("dns",""); settings.put("restoreSession",true); settings.put("developerMode",false); settings.put("webDebugging",false);
         settings.put("edgeSwipe",false); settings.put("autoHide",true);
         settings.put("autoSleep",false); settings.put("autoSleepMinutes",AutoSleep.DEFAULT_MINUTES); settings.put("sleepAllow",List.of());
         try {
@@ -1635,6 +1649,8 @@ public final class MainActivity extends Activity {
                 int count = (int) number(saved,"connections",8);
                 if (List.of(2,4,8,16).contains(count)) connectionCount = count;
                 settings.put("connections",connectionCount);
+                try { settings.put("dns",String.join(",",SafeHttp.dnsServers(string(saved,"dns","")))); }
+                catch (IllegalArgumentException ignored) { }
                 for (String key : List.of("restoreSession","developerMode","edgeSwipe","autoHide"))
                     if (hasBoolean(saved,key)) settings.put(key,saved.get(key).getAsBoolean());
                 if (hasBoolean(saved,"autoSleep")) settings.put("autoSleep",saved.get("autoSleep").getAsBoolean());
@@ -1829,7 +1845,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel();
         if (pageSave != null) pageSave.cancel();
-        destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> { try { proxy.disconnect(); } catch (Exception ignored) {} }); operations.shutdown();
+        destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> proxy.shutdown()); operations.shutdown();
         for (Tab tab : tabs) disposePage(tab);
         tabs.clear(); workspace.clear(); siteZoom.clearPrivate(); privateSession.end();
         if (ui != null) { ui.removeJavascriptInterface("MicaAndroid"); ui.stopLoading(); root.removeView(ui); ui.destroy(); ui = null; } main.removeCallbacksAndMessages(null); super.onDestroy();

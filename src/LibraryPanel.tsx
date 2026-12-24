@@ -14,6 +14,7 @@ type Prompt = { revision: number } & (
   | { action: 'clearHistory' }
   | { action: 'removeHistory'; indices: number[] }
   | { action: 'removeBookmark'; item: Bookmark }
+  | { action: 'removeBookmarks'; urls: string[] }
   | { action: 'importBookmarks'; preview: ReturnType<typeof previewImport> }
 );
 const shortTime = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit',minute:'2-digit',hour12:false});
@@ -30,6 +31,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [edit, setEdit] = useState<(Bookmark & {revision:number}) | null>(null);
+  const [moveFolder, setMoveFolder] = useState('');
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [selection, setSelection] = useState<{revision:number; indices:Set<number>}>({revision,indices:new Set()});
   const selected = selection.revision === revision ? selection.indices : new Set<number>();
@@ -45,6 +47,20 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
   function resetFilter() {
     setLimit(PAGE_SIZE); choice([]); setEdit(null); setMessage(''); setPrompt(null);
   }
+  async function moveSelected() {
+    if (readOnly || busy || !selected.size || state.platform === 'preview') return;
+    const urls = matches.filter(m => selected.has(m.index)).map(m => m.item.url);
+    if (!urls.length) return;
+    setBusy(true); setMessage('');
+    try {
+      const result = await invoke('moveBookmarks', {revision,tabId:state.activeId, urls, folder:label(moveFolder,40)});
+      if (result !== undefined) {
+        setMessage(`已将 ${urls.length} 条收藏移动到${moveFolder.trim() ? `「${label(moveFolder,40)}」` : '未分类'}。`);
+        choice([]); setMoveFolder('');
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : '移动失败'); }
+    finally { setBusy(false); }
+  }
   async function transfer(action: 'pickBookmarkFile' | 'exportBookmarks') {
     setMessage(''); setBusy(true); setEdit(null);
     try {
@@ -56,11 +72,23 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
       setMessage(error instanceof Error ? error.message : '文件无法读取');
     } finally { setBusy(false); }
   }
+  async function importChrome() {
+    setMessage(''); setBusy(true); setEdit(null); setPrompt(null);
+    try {
+      const result = await invoke('importChromeBookmarks', {revision,tabId:state.activeId}) as {added:number;duplicate:number;invalid:number;source:string} | null | undefined;
+      if (result == null) return;
+      setMessage(result.added ? `已从 ${result.source} 新增 ${result.added} 条收藏，跳过重复 ${result.duplicate} 条。`
+        : `没有可新增的收藏（重复 ${result.duplicate} 条、无效 ${result.invalid} 条）。`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '无法读取 Chrome／Edge 书签');
+    } finally { setBusy(false); }
+  }
   async function apply() {
     if (!prompt || stale || busy || readOnly) return;
     const payload: Record<string,unknown> = { tabId:state.activeId, revision:prompt.revision };
     if (prompt.action === 'removeHistory') payload.indices = prompt.indices;
     if (prompt.action === 'removeBookmark') payload.url = prompt.item.url;
+    if (prompt.action === 'removeBookmarks') payload.urls = prompt.urls;
     if (prompt.action === 'importBookmarks') payload.records = prompt.preview.records;
     setBusy(true);
     try {
@@ -70,6 +98,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
         setQuery(''); setFolder(null); setLimit(PAGE_SIZE);
         setMessage(`已新增 ${prompt.preview.records.length} 条收藏，原有收藏未修改。`);
       } else if (prompt.action === 'removeHistory') setMessage(`已删除 ${prompt.indices.length} 条历史记录。`);
+      else if (prompt.action === 'removeBookmarks') setMessage(`已移除 ${prompt.urls.length} 条收藏。`);
       else setMessage(prompt.action === 'clearHistory' ? '已清空本机浏览历史。' : '已移除收藏。');
     } finally { setBusy(false); }
   }
@@ -90,8 +119,9 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
   const now = new Date();
   return <section className="library" data-testid={`library-${kind}`}>
     <div className="library-intro">
-      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '保留各网址最近一次访问，仅存于本机。' : '编辑时可新建文件夹。可导入 Mica 收藏 JSON 或 Chrome／Edge 书签 HTML；备份未加密，最多 2 MiB。'}</p>
+      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '保留各网址最近一次访问，仅存于本机。' : '编辑时可新建文件夹。可一键从本机 Chrome／Edge 导入，或导入 Mica 收藏 JSON、书签 HTML；只读原浏览器文件，备份未加密，最多 2 MiB。'}</p>
       {!readOnly && !history && <div className="library-actions">
+        {state.platform === 'windows' && <button data-testid="library-chrome" className="subtle" disabled={locked} onClick={() => void importChrome()}><Star size={15}/>从 Chrome／Edge 导入</button>}
         <button data-testid="library-pick" className="subtle" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入 JSON / 书签</button>
         <button data-testid="library-export" className="subtle" disabled={locked || !rows.length} title="导出全部收藏，文件未加密" onClick={() => void transfer('exportBookmarks')}><ArrowUpFromLine size={15}/>导出全部</button>
       </div>}
@@ -116,19 +146,29 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
     </div>
     <div className="library-summary">
       <span>{matches.length === rows.length ? `共 ${rows.length} 条` : `${matches.length} / ${rows.length} 条`}</span>
-      {history && !readOnly && !!matches.length && <div className="library-actions">
-        <button className="subtle" data-testid="history-select" disabled={locked} onClick={() => choice(selected.size === matches.length ? [] : matches.map(m=>m.index))}>
+      {!readOnly && !!matches.length && <div className="library-actions">
+        <button className="subtle" data-testid={history ? 'history-select' : 'bookmark-select'} disabled={locked}
+          onClick={() => choice(selected.size === matches.length ? [] : matches.map(m=>m.index))}>
           {selected.size === matches.length ? '取消全选' : '全选结果'}
         </button>
-        <button className="subtle" disabled={locked || !selected.size} data-testid="history-remove"
-          onClick={() => ask({action:'removeHistory',indices:[...selected],revision})}><Trash2 size={14}/>删除所选{selected.size ? ` (${selected.size})` : ''}</button>
+        <button className="subtle" disabled={locked || !selected.size} data-testid={history ? 'history-remove' : 'bookmark-remove'}
+          onClick={() => ask(history ? {action:'removeHistory',indices:[...selected],revision}
+            : {action:'removeBookmarks',urls:matches.filter(m=>selected.has(m.index)).map(m=>m.item.url),revision})}>
+          <Trash2 size={14}/>删除所选{selected.size ? ` (${selected.size})` : ''}
+        </button>
+        {!history && state.platform === 'windows' && <span className="library-move">
+          <input list="library-move-folders" maxLength={40} placeholder="移动到文件夹" aria-label="移动到文件夹" disabled={locked || !selected.size}
+            value={moveFolder} onChange={e => setMoveFolder(e.target.value)}/>
+          <datalist id="library-move-folders">{folders.map(name => <option key={name} value={name}/>)}</datalist>
+          <button className="subtle" disabled={locked || !selected.size} onClick={() => void moveSelected()}>移动</button>
+        </span>}
       </div>}
     </div>
     {prompt && <div className="library-prompt" role="alert" ref={promptBox}>
       {stale ? <p>列表已变化，未执行操作。请重新选择。</p> : prompt.action === 'importBookmarks' ? <>
         <p>新增 {prompt.preview.records.length} 条，跳过重复 {prompt.preview.duplicate} 条、无效 {prompt.preview.invalid} 条。不会替换已有收藏。</p>
         {prompt.preview.records.slice(0,3).map(row => <small key={row.url} dir="ltr">{row.title} · {row.url}</small>)}
-      </> : <p>{prompt.action === 'clearHistory' ? `清空本机全部 ${rows.length} 条历史记录？包括未显示的记录。` : prompt.action === 'removeHistory' ? `删除所选的 ${prompt.indices.length} 条历史记录？` : `移除收藏「${prompt.item.title || prompt.item.url}」？`} 此操作无法撤销。</p>}
+      </> : <p>{prompt.action === 'clearHistory' ? `清空本机全部 ${rows.length} 条历史记录？包括未显示的记录。` : prompt.action === 'removeHistory' ? `删除所选的 ${prompt.indices.length} 条历史记录？` : prompt.action === 'removeBookmarks' ? `移除所选的 ${prompt.urls.length} 条收藏？` : `移除收藏「${prompt.item.title || prompt.item.url}」？`} 此操作无法撤销。</p>}
       <div className="library-actions">
         <button className="subtle" disabled={busy} onClick={() => setPrompt(null)}>取消</button>
         {!stale && (prompt.action !== 'importBookmarks' || !!prompt.preview.records.length) && <button data-testid="library-confirm"
@@ -167,10 +207,11 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
               </span>
               {validTime && <time>{(history ? shortTime : shortDate).format(item.time)}</time>}
             </button>
-            {!readOnly && (history ? <label className="library-check"><input type="checkbox" aria-label={`选择 ${item.title}`} disabled={locked} checked={selected.has(index)} onChange={event => {
+            {!readOnly && <label className="library-check"><input type="checkbox" aria-label={`选择 ${item.title || item.url}`} disabled={locked} checked={selected.has(index)} onChange={event => {
               const next = new Set(selected); if (event.target.checked) next.add(index); else next.delete(index);
               setSelection({revision, indices:next}); setMessage('');
-            }}/></label> : <button className="icon-btn" disabled={locked} aria-label="编辑收藏" title="编辑标题或文件夹" onClick={() => { setMessage(''); setEdit({...item,revision}); }}><Pencil size={15}/></button>)}
+            }}/></label>}
+            {!readOnly && !history && <button className="icon-btn" disabled={locked} aria-label="编辑收藏" title="编辑标题或文件夹" onClick={() => { setMessage(''); setEdit({...item,revision}); }}><Pencil size={15}/></button>}
             {!readOnly && <button className="icon-btn" aria-label={history ? '删除此记录' : '移除收藏'} disabled={locked}
               onClick={() => ask(history ? { action:'removeHistory', indices:[index], revision } : {action:'removeBookmark', item, revision})}><X size={16}/></button>}
           </div>}

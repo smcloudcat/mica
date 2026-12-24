@@ -69,6 +69,8 @@ final class MicaProxy {
     private volatile Process process;
     private volatile boolean enabled, failed;
     private boolean reconnecting;
+    private boolean dnsOnly;
+    private String dnsSetting = "";
     private int mixedPort, controllerPort;
     private String secret = "", profileId, node, status = "未连接";
     private final OkHttpClient controller = new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).connectTimeout(2, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build();
@@ -182,6 +184,84 @@ final class MicaProxy {
         else if (value instanceof List) { if (((List<?>) value).size() > 30) throw new IllegalArgumentException("参数列表过长"); for (Object v : (List<?>) value) boundedValue(v, depth + 1); }
         else if (value != null && !(value instanceof Number) && !(value instanceof Boolean)) throw new IllegalArgumentException("节点参数类型无效");
     }
+    synchronized void setDns(String value) throws Exception {
+        List<String> servers = SafeHttp.dnsServers(value);
+        dnsSetting = servers.isEmpty() ? "" : String.join(",", servers);
+        if (enabled) {
+            Profile active = owner.activeProfile();
+            if (active != null) owner.reconnectProxy(active, node);
+        } else if (dnsSetting.isEmpty()) stopDnsOnly();
+        else startDnsOnly();
+    }
+    private void applyWebViewProxy(int port) throws Exception {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return;
+        CountDownLatch applied = new CountDownLatch(1);
+        owner.runOnUiThread(() -> ProxyController.getInstance().setProxyOverride(
+            new ProxyConfig.Builder().addProxyRule("http://127.0.0.1:" + port).removeImplicitRules().build(),
+            Runnable::run, applied::countDown));
+        if (!applied.await(6, TimeUnit.SECONDS)) throw new IllegalStateException("WebView 应用内代理设置超时");
+    }
+    private void clearWebViewProxy() throws Exception {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return;
+        CountDownLatch cleared = new CountDownLatch(1);
+        owner.runOnUiThread(() -> ProxyController.getInstance().clearProxyOverride(Runnable::run, cleared::countDown));
+        if (!cleared.await(6, TimeUnit.SECONDS)) throw new IllegalStateException("WebView 代理清理超时");
+    }
+    private void localProxy(int port) { SafeHttp.outgoingProxy(new java.net.Proxy(java.net.Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", port))); }
+    private synchronized void startDnsOnly() throws Exception {
+        if (dnsOnly && process != null && process.isAlive()) return;
+        reconnecting = true; try { disconnect(); } finally { reconnecting = false; }
+        if (!available()) throw new IllegalStateException("当前构建未包含 mihomo 内核；自定义 DNS 需要应用内解析核心");
+        owner.pauseDownloads(); owner.pauseNetworkPages();
+        mixedPort = freePort(); controllerPort = freePort(); while (controllerPort == mixedPort) controllerPort = freePort();
+        byte[] random = new byte[24]; new SecureRandom().nextBytes(random);
+        StringBuilder token = new StringBuilder(); for (byte b : random) token.append(String.format("%02x", b)); secret = token.toString();
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法建立私有内核目录");
+        Map<String, Object> direct = new LinkedHashMap<>(); direct.put("name", "DIRECT-DNS"); direct.put("type", "direct");
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("mixed-port", mixedPort); config.put("allow-lan", false); config.put("bind-address", "127.0.0.1");
+        config.put("mode", "direct"); config.put("log-level", "silent"); config.put("ipv6", false);
+        config.put("external-controller", "127.0.0.1:" + controllerPort); config.put("secret", secret);
+        config.put("external-ui", ""); config.put("find-process-mode", "off");
+        config.put("tun", Map.of("enable", false));
+        config.put("dns", SafeHttp.mihomoDns(SafeHttp.dnsServers(dnsSetting)));
+        config.put("profile", Map.of("store-selected", false, "store-fake-ip", false));
+        config.put("proxies", List.of(direct));
+        config.put("proxy-groups", List.of(Map.of("name", "Mica", "type", "select", "proxies", List.of("DIRECT-DNS"))));
+        config.put("rules", List.of("MATCH,DIRECT-DNS"));
+        File file = new File(directory, "dns-runtime.yaml");
+        try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(SafeHttp.JSON.toJson(config).getBytes(StandardCharsets.UTF_8)); stream.getFD().sync(); }
+        file.setReadable(false, false); file.setReadable(true, true); file.setWritable(false, false); file.setWritable(true, true);
+        Process spawned = new ProcessBuilder(executable.getAbsolutePath(), "-d", directory.getAbsolutePath(), "-f", file.getAbsolutePath()).redirectErrorStream(true).start();
+        process = spawned; dnsOnly = true;
+        Thread drain = new Thread(() -> { try (java.io.InputStream input = spawned.getInputStream()) { byte[] buffer = new byte[4096]; while (input.read(buffer) != -1) {} } catch (Exception ignored) {} }, "mica-dns-output");
+        drain.setDaemon(true); drain.start();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12); boolean ready = false;
+            while (System.nanoTime() < deadline && spawned.isAlive()) {
+                try (Response response = controller.newCall(new Request.Builder().url("http://127.0.0.1:" + controllerPort + "/version").header("Authorization", "Bearer " + secret).build()).execute()) { if (response.isSuccessful()) { ready = true; break; } } catch (Exception ignored) {}
+                new CountDownLatch(1).await(150, TimeUnit.MILLISECONDS);
+            }
+            if (!ready) throw new IllegalStateException("自定义 DNS 内核启动失败或超时");
+            applyWebViewProxy(mixedPort); localProxy(mixedPort);
+            status = "自定义 DNS 已启用"; owner.reloadNetworkPages(); owner.changed();
+            Thread monitor = new Thread(() -> { try { spawned.waitFor(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                if (process == spawned) { process = null; dnsOnly = false; SafeHttp.outgoingProxy(java.net.Proxy.NO_PROXY); status = "自定义 DNS 内核已停止"; owner.pauseDownloads(); owner.runOnUiThread(() -> { owner.hideWebPages(); owner.changed(); }); } }, "mica-dns-monitor");
+            monitor.setDaemon(true); monitor.start();
+        } catch (Exception error) { stopDnsOnly(); throw error; }
+    }
+    private synchronized void stopDnsOnly() throws Exception {
+        Process old = dnsOnly ? process : null;
+        boolean wasRunning = dnsOnly;
+        dnsOnly = false;
+        if (old == null) { SafeHttp.outgoingProxy(java.net.Proxy.NO_PROXY); return; }
+        process = null;
+        clearWebViewProxy(); SafeHttp.outgoingProxy(java.net.Proxy.NO_PROXY);
+        old.destroy(); if (!old.waitFor(2, TimeUnit.SECONDS)) old.destroyForcibly();
+        new File(directory, "dns-runtime.yaml").delete(); secret = "";
+        status = "未连接，使用应用直接网络";
+        if (wasRunning) { owner.reloadNetworkPages(); owner.changed(); }
+    }
     synchronized void connect(Profile profile, String selected) throws Exception {
         if (!available()) throw new IllegalStateException("当前构建缺少 arm64 mihomo 内核，或系统 WebView 不支持应用内代理");
         Map<String, Object> chosen = null;
@@ -196,12 +276,13 @@ final class MicaProxy {
             if (!runtimeNode.containsKey("sni")) runtimeNode.put("sni", hostname);
         }
         owner.pauseDownloads(); owner.pauseNetworkPages();
+        stopDnsOnly();
         reconnecting = true; try { disconnect(); } finally { reconnecting = false; }
         status = "正在启动浏览器专属代理"; owner.changed();
         mixedPort = freePort(); controllerPort = freePort(); while (controllerPort == mixedPort) controllerPort = freePort();
         byte[] random = new byte[24]; new SecureRandom().nextBytes(random); StringBuilder token = new StringBuilder(); for (byte b : random) token.append(String.format("%02x", b)); secret = token.toString();
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法建立私有内核目录");
-        Map<String, Object> config = new LinkedHashMap<>(); config.put("mixed-port", mixedPort); config.put("allow-lan", false); config.put("bind-address", "127.0.0.1"); config.put("mode", "rule"); config.put("log-level", "silent"); config.put("ipv6", false); config.put("external-controller", "127.0.0.1:" + controllerPort); config.put("secret", secret); config.put("external-ui", ""); config.put("external-ui-url", ""); config.put("geodata-mode", false); config.put("geo-auto-update", false); config.put("find-process-mode", "off"); config.put("tun", Map.of("enable", false)); config.put("dns", Map.of("enable", false)); config.put("profile", Map.of("store-selected", false, "store-fake-ip", false)); config.put("proxies", List.of(runtimeNode)); config.put("proxy-groups", List.of(Map.of("name", "Mica", "type", "select", "proxies", List.of(runtimeNode.get("name"))))); config.put("rules", List.of("MATCH,Mica"));
+        Map<String, Object> config = new LinkedHashMap<>(); config.put("mixed-port", mixedPort); config.put("allow-lan", false); config.put("bind-address", "127.0.0.1"); config.put("mode", "rule"); config.put("log-level", "silent"); config.put("ipv6", false); config.put("external-controller", "127.0.0.1:" + controllerPort); config.put("secret", secret); config.put("external-ui", ""); config.put("external-ui-url", ""); config.put("geodata-mode", false); config.put("geo-auto-update", false); config.put("find-process-mode", "off"); config.put("tun", Map.of("enable", false)); config.put("dns", SafeHttp.mihomoDns(SafeHttp.dnsServers(dnsSetting))); config.put("profile", Map.of("store-selected", false, "store-fake-ip", false)); config.put("proxies", List.of(runtimeNode)); config.put("proxy-groups", List.of(Map.of("name", "Mica", "type", "select", "proxies", List.of(runtimeNode.get("name"))))); config.put("rules", List.of("MATCH,Mica"));
         File file = new File(directory, "runtime.yaml");
         try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(SafeHttp.JSON.toJson(config).getBytes(StandardCharsets.UTF_8)); stream.getFD().sync(); }
         file.setReadable(false, false); file.setReadable(true, true); file.setWritable(false, false); file.setWritable(true, true);
@@ -217,6 +298,7 @@ final class MicaProxy {
             CountDownLatch applied = new CountDownLatch(1);
             owner.runOnUiThread(() -> ProxyController.getInstance().setProxyOverride(new ProxyConfig.Builder().addProxyRule("http://127.0.0.1:" + mixedPort).removeImplicitRules().build(), Runnable::run, applied::countDown));
             if (!applied.await(6, TimeUnit.SECONDS)) throw new IllegalStateException("WebView 应用内代理设置超时");
+            localProxy(mixedPort);
             enabled = true; profileId = profile.id; node = String.valueOf(chosen.get("name")); profile.selected = node; status = "浏览器专属代理已连接（非系统 VPN）";
             owner.reloadNetworkPages(); owner.changed();
             Thread monitor = new Thread(() -> { try { spawned.waitFor(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } if (process == spawned) { process = null; enabled = false; failed = true; status = "代理内核已停止"; owner.pauseDownloads(); owner.runOnUiThread(() -> { owner.hideWebPages(); owner.changed(); }); } }, "mica-core-monitor"); monitor.setDaemon(true); monitor.start();
@@ -231,7 +313,15 @@ final class MicaProxy {
         Process old = process; process = null;
         if (old != null) { old.destroy(); if (!old.waitFor(2, TimeUnit.SECONDS)) old.destroyForcibly(); }
         new File(directory, "runtime.yaml").delete(); secret = ""; profileId = null; node = null; status = "未连接，使用应用直接网络";
+        SafeHttp.outgoingProxy(java.net.Proxy.NO_PROXY);
         if (wasEnabled && !reconnecting) owner.reloadNetworkPages(); owner.changed();
+        if (!reconnecting && !dnsSetting.isEmpty()) startDnsOnly();
+    }
+    synchronized void shutdown() {
+        reconnecting = true;
+        try { disconnect(); } catch (Exception ignored) {}
+        try { stopDnsOnly(); } catch (Exception ignored) {}
+        reconnecting = false;
     }
     private static int freePort() throws Exception { try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) { return socket.getLocalPort(); } }
 }
