@@ -8,7 +8,7 @@ const native = require('../desktop/library.cjs');
 const source = fs.readFileSync(path.join(__dirname,'../src/library.ts'),'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.CommonJS } });
 const ui = {};
-new Function('exports',compiled.outputText)(ui);
+new Function('exports','require',compiled.outputText)(ui, require);
 const record = (title,path,time=123) => ({title,url:`https://books.example/${path}`,time});
 const notes = { ...record('Lecture Notes','notes',100), folder:'读书' };
 const plain = record('Library','index',200);
@@ -99,4 +99,17 @@ test('file dialog round trip is bounded, cancellable, rejects stale exports and 
   const cancel = async()=>({canceled:true});
   assert.equal(await native.pick({showOpenDialog:cancel},null),null);
   assert.equal(await native.save({showSaveDialog:cancel},null,[notes],()=>true),null);
+});
+test('HTML bookmark preview parses Chrome/Edge exports, deduplicates and merges folders', () => {
+  const html = `<DL><p><DT><H3>书签栏</H3><DL><p><DT><A HREF="https://books.example/new?x=1&amp;y=2" ADD_DATE="1700000000">New &amp; Book</A><DT><H3>技术</H3><DL><p><DT><A HREF="https://books.example/notes">Duplicate</A><DT><A HREF="https://docs.example/guide">Guide</A></DL><p></DL><p></DL><p>`;
+  const preview = ui.previewImport(html, [notes]);
+  assert.equal(preview.duplicate, 1);
+  assert.equal(preview.invalid, 0);
+  assert.equal(preview.records.length, 2);
+  assert.deepEqual(preview.records[0], { title: 'New & Book', url: 'https://books.example/new?x=1&y=2', time: 1700000000000 });
+  assert.equal(preview.records[1].title, 'Guide');
+  assert.equal(preview.records[1].url, 'https://docs.example/guide');
+  assert.equal(preview.records[1].folder, '技术');
+  assert.ok(preview.records[1].time > 0);
+  assert.throws(() => ui.previewImport('<html>not bookmarks</html>', []), /书签 HTML/);
 });

@@ -1,7 +1,7 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  ArrowDown, ArrowUp, Globe2, LayoutGrid, LoaderCircle, LocateFixed, Moon, Pin, PinOff,
-  Plus, Undo2, VenetianMask, X,
+  ArrowDown, ArrowUp, Globe2, LayoutGrid, LoaderCircle, LocateFixed, Moon, MoreHorizontal, Pin, PinOff,
+  Plus, Undo2, VenetianMask, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { label, webAddress } from './library';
 import type { Snapshot, Tab } from './types';
@@ -32,7 +32,8 @@ function visibleTabs(tabs: Tab[], privateMode: boolean, icons: Record<string,str
     const icon = url ? icons[url.origin] : undefined;
     const sleeping = !!tab.sleeping && !isPrivate && !home;
     return { id:tab.id, index, isPrivate, pinned:!!tab.pinned, home, loading:!hidden && tab.loading, title,
-      sleeping, site:sleeping?'休眠 · '+site:site, icon };
+      sleeping, audible:!hidden && !isPrivate && !!tab.audible, muted:!hidden && !isPrivate && !!tab.muted,
+      site:sleeping?'休眠 · '+site:site, icon };
   });
 }
 type Item = ReturnType<typeof visibleTabs>[number];
@@ -45,6 +46,20 @@ function useWorkspace({ state, invoke, onShowTab, onPrivate, icons }: Props) {
   const full = tabs.length >= MAX_TABS;
   const canReopen = !!active && !privateMode && !!state.canReopen && !full;
   const focusAfterSort = useRef<HTMLButtonElement | null>(null);
+  const [menu, setMenu] = useState<{ tab: Item; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const key = (event: Event) => { if ((event as unknown as { key?: string }).key === 'Escape') setMenu(null); };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', key);
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('blur', close);
+    };
+  }, [menu]);
   const order = tabs.map(t => `${t.id}:${t.pinned}`).join(',');
   useLayoutEffect(() => {
     // A keyed DOM move or a newly disabled end-of-group button can drop keyboard focus.
@@ -73,7 +88,27 @@ function useWorkspace({ state, invoke, onShowTab, onPrivate, icons }: Props) {
     move(tab, tabs[tab.index + (event.key === 'ArrowUp' ? -1 : 1)], event.target);
   }
   return {
-    tabs, privateMode, full, canReopen, move, keyMove, onPrivate,
+    tabs, privateMode, full, canReopen, move, keyMove, onPrivate, menu, setMenu,
+    openMenu: (tab: Item, x: number, y: number) => setMenu({
+      tab, x: Math.max(8, Math.min(x, window.innerWidth - 196)), y: Math.max(8, Math.min(y, window.innerHeight - 196)),
+    }),
+    closeMenu: () => setMenu(null),
+    audio: (tab: Item, event: { stopPropagation(): void }) => {
+      event.stopPropagation();
+      void invoke('setTabMuted', { id: tab.id, muted: !tab.muted });
+    },
+    batch: (mode: 'others' | 'right' | 'sleeping', tab: Item) => {
+      setMenu(null);
+      void invoke('closeTabs', { mode, id: tab.id });
+    },
+    copyTabLink: (tab: Item) => {
+      setMenu(null);
+      void invoke('copyTabLink', { id: tab.id });
+    },
+    closeFromMenu: (tab: Item) => {
+      setMenu(null);
+      void invoke('closeTab', { id: tab.id });
+    },
     windows: state.platform === 'windows', privateAvailable: state.privateAvailable,
     reopen: () => canReopen && show('reopenTab', { tabId: state.activeId }),
     create: () => show('newTab', { isPrivate: false }),
@@ -94,6 +129,31 @@ function TabIcon({ tab }: { tab: Item }) {
   if (tab.home) return <span className="mica-mark small" aria-hidden="true"><i /><i /><i /></span>;
   if (tab.icon) return <img alt="" src={tab.icon} draggable={false} width="18" height="18" />;
   return <Globe2 size={17} />;
+}
+function AudioButton({ ui, tab, sidebar }: Controls & { tab: Item }) {
+  if (!tab.audible && !tab.muted) return null;
+  const text = tab.muted ? '取消静音' : '静音';
+  return <button type="button" className="tw-audio" data-testid={sidebar ? 'sidebar-audio-tab' : 'tab-audio'}
+    aria-label={`${text} ${tab.title}`} aria-pressed={tab.muted} title={`${text}标签页`}
+    onClick={event => ui.audio(tab, event)}>
+    {tab.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+  </button>;
+}
+function TabMenu({ ui }: { ui: Workspace }) {
+  const menu = ui.menu;
+  if (!menu) return null;
+  const tab = menu.tab;
+  if (tab.isPrivate && !ui.privateMode) return null;
+  return <div className="tw-menu" role="menu" data-testid="tab-menu" style={{ left: menu.x, top: menu.y }}
+    onPointerDown={event => event.stopPropagation()}>
+    {!tab.isPrivate && <>
+      <button type="button" role="menuitem" data-testid="tab-menu-close-others" onClick={() => ui.batch('others', tab)}>关闭其他标签</button>
+      <button type="button" role="menuitem" data-testid="tab-menu-close-right" onClick={() => ui.batch('right', tab)}>关闭右侧标签</button>
+      <button type="button" role="menuitem" data-testid="tab-menu-close-sleeping" onClick={() => ui.batch('sleeping', tab)}>关闭已休眠标签</button>
+      <button type="button" role="menuitem" data-testid="tab-menu-copy-link" onClick={() => ui.copyTabLink(tab)}>复制标签链接</button>
+    </>}
+    <button type="button" role="menuitem" data-testid="tab-menu-close" onClick={() => ui.closeFromMenu(tab)}>关闭标签</button>
+  </div>;
 }
 function PinButton({ ui, tab, sidebar }: Controls & { tab: Item }) {
   const text = tab.pinned ? '取消固定' : '固定';
@@ -162,6 +222,7 @@ export function TabSidebar(props: SidebarProps) {
         const draggable = state.platform !== 'android' && (canMove(tab, tabs[tab.index - 1]) || canMove(tab, tabs[tab.index + 1]));
         return <div key={tab.id} className={`tab-row${tab.isPrivate ? ' private-tab' : ''}${active && !panelOpen ? ' active' : ''}`}
           data-tab-id={tab.id} data-pinned={tab.pinned} data-drop={drop?.id === tab.id ? drop.edge : undefined}
+          onContextMenu={event => { event.preventDefault(); ui.openMenu(tab, event.clientX, event.clientY); }}
           onKeyDown={e => ui.keyMove(e, tab)} draggable={draggable}
           onDragStart={e => {
             if (!draggable) { e.preventDefault(); return; }
@@ -193,6 +254,7 @@ export function TabSidebar(props: SidebarProps) {
             title={tab.title + (draggable ? ' · 拖动排序' : '')} onKeyDown={e => focusTab(e, tab.index)} onClick={() => void ui.select(tab)}>
             <span className="tab-icon"><TabIcon tab={tab} /></span><span dir="auto">{tab.title}</span>
           </button>
+          {!tab.isPrivate && <AudioButton ui={ui} tab={tab} sidebar />}
           {!tab.isPrivate && <PinButton ui={ui} tab={tab} sidebar />}
           <button type="button" className="tab-close" title="关闭标签页" aria-label={`关闭 ${tab.title}`}
             onClick={() => void ui.close(tab)}><X size={14} /></button>
@@ -200,6 +262,7 @@ export function TabSidebar(props: SidebarProps) {
       })}
     </div>
     <div className="tw-create"><NewTabs ui={ui} sidebar /></div>
+    <TabMenu ui={ui} />
   </>;
 }
 
@@ -223,7 +286,8 @@ export function TabOverview(props: Props) {
       {tabs.map(tab => {
         const active = tab.id === props.state.activeId;
         return <article className="tab-card" key={tab.id} data-tab-id={tab.id} data-pinned={tab.pinned}
-          data-private={tab.isPrivate} data-active={active} onKeyDown={e => ui.keyMove(e, tab)}>
+          data-private={tab.isPrivate} data-active={active} onKeyDown={e => ui.keyMove(e, tab)}
+          onContextMenu={event => { event.preventDefault(); ui.openMenu(tab, event.clientX, event.clientY); }}>
           <div className="tw-top">
             <button type="button" ref={active ? current : undefined} className="tw-switch" data-testid="tab-switch"
               aria-current={active ? 'page' : undefined} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
@@ -232,6 +296,12 @@ export function TabOverview(props: Props) {
               <span className="tw-name"><strong dir="auto">{tab.title}</strong><small dir="ltr">{tab.site}</small></span>
               {active && <span className="tw-current">当前</span>}
             </button>
+            <AudioButton ui={ui} tab={tab} />
+            <button type="button" className="icon-btn tw-more" title="更多操作" aria-label={`更多操作 ${tab.title}`}
+              data-testid="tab-menu-button" onClick={event => {
+                const box = event.currentTarget.getBoundingClientRect();
+                ui.openMenu(tab, box.left, box.bottom + 4);
+              }}><MoreHorizontal size={17} /></button>
             <button type="button" className="tw-close" title="关闭标签页" aria-label={`关闭 ${tab.title}`}
               data-testid="tab-close" onClick={() => void ui.close(tab)}><X size={17} /></button>
           </div>
@@ -256,5 +326,6 @@ export function TabOverview(props: Props) {
         </article>;
       })}
     </div>
+    <TabMenu ui={ui} />
   </section>;
 }

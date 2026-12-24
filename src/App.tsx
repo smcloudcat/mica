@@ -146,6 +146,60 @@ function templateProblem(value: string) {
   }
   return "";
 }
+function SleepSettings({
+  state,
+  invoke,
+}: {
+  state: Snapshot;
+  invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const saved = (state.settings.sleepAllow ?? []).join("\n");
+  const [draft, setDraft] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => { setDraft(saved); }, [saved]);
+  const enabled = state.settings.autoSleep === true;
+  const minutes = state.settings.autoSleepMinutes ?? 30;
+  const dirty = draft.trim() !== saved.trim();
+  async function saveAllow() {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const lines = draft.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const result = await invoke("settings", { sleepAllow: lines });
+      if (result !== undefined) {
+        setDraft(lines.join("\n"));
+        setMessage("已保存不休眠网站。");
+      }
+    } finally { setBusy(false); }
+  }
+  return (
+    <div className="setting-row sleep-settings">
+      <div>
+        <strong>自动休眠后台标签页</strong>
+        <p>离开后超过设定时间且未在播放声音、无表单或输入框时自动释放内存；固定标签始终不休眠。</p>
+        <details className="sleep-allow">
+          <summary>不休眠网站（{state.settings.sleepAllow?.length ?? 0}）</summary>
+          <textarea aria-label="不休眠网站" data-testid="sleep-allow" rows={3} value={draft} disabled={busy}
+            onChange={(event) => { setDraft(event.target.value); setMessage(""); }}
+            placeholder="每行一个域名，例如 mail.example.com" />
+          <button type="button" className="subtle" data-testid="sleep-allow-save" disabled={busy || !dirty}
+            onClick={() => void saveAllow()}>保存白名单</button>
+          {message && <p role="status">{message}</p>}
+        </details>
+      </div>
+      <div className="sleep-controls">
+        <select aria-label="自动休眠时间" data-testid="auto-sleep-minutes" value={minutes}
+          onChange={(event) => void invoke("settings", { autoSleepMinutes: Number(event.target.value) })}>
+          {[5, 15, 30, 60].map((n) => <option value={n} key={n}>{n} 分钟</option>)}
+        </select>
+        <button role="switch" aria-checked={enabled} aria-label="自动休眠后台标签页" data-testid="auto-sleep-toggle"
+          className={`toggle ${enabled ? "on" : ""}`} onClick={() => void invoke("settings", { autoSleep: !enabled })}><i /></button>
+      </div>
+    </div>
+  );
+}
 function SpeedChart({ samples }: { samples?: number[] }) {
   const points = (samples ?? []).slice(-40);
   if (points.length < 2) return null;
@@ -1749,6 +1803,7 @@ export default function App() {
                         <i />
                       </button>
                     </div>
+                    <SleepSettings state={state} invoke={invoke} />
                   </div>
                   <div className="settings-card">
                     <h3><Shield size={18} />隐私与广告拦截</h3>

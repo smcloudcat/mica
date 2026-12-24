@@ -1,4 +1,5 @@
 import type { Bookmark, Snapshot } from './types';
+import { parseBookmarkHtml } from '../shared/bookmark-html.mjs';
 
 export const MAX_BOOKMARKS = 2000;
 export const PAGE_SIZE = 60;
@@ -91,14 +92,24 @@ export function dayLabel(time: number, now = new Date()) {
 // Both native pickers supply a bounded UTF-8 document. No HTML is ever rendered,
 // no URLs are fetched, and native storage validates the projected records again.
 export function previewImport(raw: string, existing: Bookmark[]) {
-  let data;
-  try { data = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { throw new Error('文件不是有效的 JSON。'); }
-  if (data?.format !== 'mica-bookmarks-v1' || !Array.isArray(data.bookmarks)) throw new Error('请选择 Mica 导出的收藏 JSON 文件。');
-  if (data.bookmarks.length > MAX_BOOKMARKS) throw new Error('文件超过 2,000 条，请拆分后再导入。');
+  const source = raw.replace(/^\uFEFF/, '');
+  const trimmed = source.trimStart();
+  let rows: any[];
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    let data;
+    try { data = JSON.parse(source); } catch { throw new Error('文件不是有效的 JSON。'); }
+    if (data?.format !== 'mica-bookmarks-v1' || !Array.isArray(data.bookmarks)) throw new Error('请选择 Mica 导出的收藏 JSON 文件。');
+    rows = data.bookmarks;
+  } else if (/<DL\b|<A\b[^>]*\bhref\s*=/i.test(source)) {
+    rows = parseBookmarkHtml(source);
+  } else {
+    throw new Error('请选择 Mica 导出的收藏 JSON 或 Chrome／Edge 导出的书签 HTML 文件。');
+  }
+  if (rows.length > MAX_BOOKMARKS) throw new Error('文件超过 2,000 条，请拆分后再导入。');
   const seen = new Set(existing.map(b => webAddress(b.url)?.href));
   let invalid = 0, duplicate = 0;
   const records: Bookmark[] = [];
-  for (const row of data.bookmarks) {
+  for (const row of rows) {
     const u = webAddress(row?.url);
     if (!u || typeof row.title !== 'string' || (row.folder !== undefined && typeof row.folder !== 'string')) { invalid++; continue; }
     if (seen.has(u.href)) { duplicate++; continue; }

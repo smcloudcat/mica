@@ -36,8 +36,9 @@ final class PageSave {
                 throw new IllegalStateException("系统未提供打印服务");
             done.accept(true,null); return;
         }
-        if (!"png".equals(format)) throw new IllegalArgumentException("不支持的保存格式");
-        int width=web.getWidth(),height=(int)Math.ceil(web.getContentHeight()*(double)web.getScale());
+        boolean viewport="png-viewport".equals(format);
+        if (!viewport && !"png".equals(format)) throw new IllegalArgumentException("不支持的保存格式");
+        int width=web.getWidth(),height=viewport?web.getHeight():(int)Math.ceil(web.getContentHeight()*(double)web.getScale());
         Runtime rt=Runtime.getRuntime();
         if (!fits(width,height,rt.maxMemory()-rt.totalMemory()+rt.freeMemory())) throw new IllegalStateException("页面过长、尚未就绪或内存不足，请使用打印 / PDF");
         try {

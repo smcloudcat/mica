@@ -90,9 +90,9 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke }
   const now = new Date();
   return <section className="library" data-testid={`library-${kind}`}>
     <div className="library-intro">
-      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '保留各网址最近一次访问，仅存于本机。' : '编辑时可新建文件夹。JSON 备份未加密，最多 2 MiB。'}</p>
+      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '保留各网址最近一次访问，仅存于本机。' : '编辑时可新建文件夹。可导入 Mica 收藏 JSON 或 Chrome／Edge 书签 HTML；备份未加密，最多 2 MiB。'}</p>
       {!readOnly && !history && <div className="library-actions">
-        <button data-testid="library-pick" className="subtle" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入 JSON</button>
+        <button data-testid="library-pick" className="subtle" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入 JSON / 书签</button>
         <button data-testid="library-export" className="subtle" disabled={locked || !rows.length} title="导出全部收藏，文件未加密" onClick={() => void transfer('exportBookmarks')}><ArrowUpFromLine size={15}/>导出全部</button>
       </div>}
       {!readOnly && history && !!rows.length && <button className="subtle" disabled={locked} data-testid="history-clear" onClick={() => ask({action:'clearHistory',revision})}><Trash2 size={14}/>清空历史</button>}

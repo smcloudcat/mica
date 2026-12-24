@@ -105,6 +105,8 @@ public final class MainActivity extends Activity {
     private PageSave pageSave;
     private VideoRoom videoRoom;
     private String videoProgram, videoRequest, sleepRequest;
+    private boolean autoSleepBusy;
+    private String selectionRequest;
     private boolean pipCover;
     private String activeId;
     private boolean ready, destroyed, foreground, changeQueued, viewportVisible, webDebuggingEnabled;
@@ -139,7 +141,7 @@ public final class MainActivity extends Activity {
         String id = UUID.randomUUID().toString(), title = "新标签页", url = HOME, error = "";
         boolean loading, loaded, scriptBlocked, titleReady, isPrivate, pinned, desktopMode, sleeping;
         boolean loadedIcon;
-        long documentRevision;
+        long documentRevision, lastActiveAt;
         int zoom = 100;
         String mobileAgent;
         boolean mobileWide, mobileOverview;
@@ -167,6 +169,7 @@ public final class MainActivity extends Activity {
         root = new FrameLayout(this); setContentView(root);
         videoRoom = new VideoRoom(this,root,this::skipVideo);
         pageSave = new PageSave(this,operations);
+        scheduleAutoSleep();
         assets = new WebViewAssetLoader.Builder().addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
         ui = new WebView(this); configure(ui, true);
         applyNativeTheme();
@@ -461,11 +464,109 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException unavailable) { sleepRequest = null; throw new IllegalStateException("无法休眠此页"); }
         main.postDelayed(() -> { if (request.equals(sleepRequest)) { sleepRequest = null; reply(request, null, "休眠操作超时"); } }, 4000);
     }
+    private void scheduleAutoSleep() {
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (destroyed) return;
+                try { autoSleepTick(); } finally { if (!destroyed) main.postDelayed(this, 30000); }
+            }
+        }, 30000);
+    }
+    private List<String> sleepAllowList() {
+        Object value = settings.get("sleepAllow");
+        if (value instanceof List<?> list) {
+            List<String> result = new ArrayList<>();
+            for (Object entry : list) if (entry instanceof String text) {
+                String host = AutoSleep.domain(text);
+                if (!host.isEmpty()) result.add(host);
+            }
+            return result;
+        }
+        return List.of();
+    }
+    private void autoSleepTick() {
+        if (!foreground || destroyed || !Boolean.TRUE.equals(settings.get("autoSleep"))) return;
+        Tab current = active();
+        if (current == null || current.isPrivate || viewportState.protectedWindow || hasPrivateTabs()
+                || sleepRequest != null || autoSleepBusy) return;
+        long now = System.currentTimeMillis();
+        int minutes = settings.get("autoSleepMinutes") instanceof Number ? ((Number) settings.get("autoSleepMinutes")).intValue() : AutoSleep.DEFAULT_MINUTES;
+        List<String> allow = sleepAllowList();
+        for (Tab tab : new ArrayList<>(tabs)) {
+            if (autoSleepBusy || sleepRequest != null || !foreground || destroyed) break;
+            if (tab == current) continue;
+            if (AutoSleep.due(Boolean.TRUE.equals(settings.get("autoSleep")), foreground, false, tab.isPrivate, tab.pinned, tab.sleeping,
+                    tab.loaded, tab.loading, tab.titleReady, tab.scriptBlocked, tab.error, tab.url, tab.view != null,
+                    tab.lastActiveAt, now, minutes, allow)) {
+                autoSleepTab(tab);
+            }
+        }
+    }
+    private void autoSleepTab(Tab tab) {
+        WebView web = tab.view;
+        String expected = tab.url;
+        long document = tab.documentRevision;
+        autoSleepBusy = true;
+        try {
+            web.evaluateJavascript(SLEEP_GUARD, raw -> {
+                autoSleepBusy = false;
+                if (destroyed || !"true".equals(raw)) { tab.lastActiveAt = System.currentTimeMillis(); return; }
+                Tab current = active();
+                boolean still = foreground && !viewportState.protectedWindow && !hasPrivateTabs() && current != null && !current.isPrivate
+                        && tabs.contains(tab) && tab != current && tab.view == web && !tab.isPrivate && !tab.pinned && !HOME.equals(tab.url)
+                        && tab.loaded && !tab.loading && tab.titleReady && !tab.scriptBlocked && tab.error.isEmpty() && SafeHttp.webUrl(tab.url)
+                        && tab.url.equals(expected) && tab.documentRevision == document && tab.url.equals(web.getUrl());
+                if (!still) { tab.lastActiveAt = System.currentTimeMillis(); return; }
+                try {
+                    disposePage(tab);
+                    tab.loaded = false; tab.loading = false; tab.titleReady = false; tab.sleeping = true; tab.error = "";
+                    saveSession(); changed(); positionPages();
+                } catch (RuntimeException failure) { tab.lastActiveAt = System.currentTimeMillis(); }
+            });
+        } catch (RuntimeException unavailable) { autoSleepBusy = false; tab.lastActiveAt = System.currentTimeMillis(); }
+    }
+    private void searchSelection(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        if (selectionRequest != null) throw new IllegalStateException("正在读取选中文字");
+        WebView web = tab.view;
+        selectionRequest = request;
+        try {
+            web.evaluateJavascript("(window.getSelection&&window.getSelection().toString())||''", raw -> {
+                if (destroyed || !request.equals(selectionRequest)) return;
+                selectionRequest = null;
+                if (tab != active() || !foreground || web != tab.view || !matchesPage(tab, payload)) {
+                    reply(request, null, "网页已变化，请重试"); return;
+                }
+                String selected = "";
+                try { selected = SafeHttp.JSON.fromJson(raw == null ? "\"\"" : raw, String.class); }
+                catch (RuntimeException ignored) { }
+                String query = SafeHttp.selectionQuery(selected);
+                if (query.isEmpty()) { reply(request, null, "请先在网页中选中文字"); return; }
+                try {
+                    String url = SafeHttp.searchUrl(query, String.valueOf(settings.getOrDefault("searchEngine", "bing")),
+                        String.valueOf(settings.getOrDefault("searchTemplate", "")));
+                    Tab next = newTab(false);
+                    navigate(next, url);
+                    reply(request, true, null);
+                } catch (RuntimeException failure) { reply(request, null, SafeHttp.error(failure)); }
+            });
+        } catch (RuntimeException unavailable) { selectionRequest = null; throw new IllegalStateException("无法读取选中文字"); }
+        main.postDelayed(() -> {
+            if (request.equals(selectionRequest)) { selectionRequest = null; reply(request, null, "读取选中文字超时"); }
+        }, 4000);
+    }
     private void savePage(JsonObject payload, String request) {
         Tab tab = regularPage(payload);
         if (pageSave.busy()) throw new IllegalStateException("上次保存尚未完成");
+        if (payload.has("viewport") && !hasBoolean(payload,"viewport")) throw new IllegalArgumentException("截图模式无效");
+        String format = string(payload, "format", "");
+        if (hasBoolean(payload,"viewport") && payload.get("viewport").getAsBoolean()) {
+            if (!"png".equals(format)) throw new IllegalArgumentException("网页或格式无效");
+            format = "png-viewport";
+        }
         WebView web = tab.view;
-        pageSave.start(web, string(payload, "format", ""), () -> !destroyed && tab == active() && tab.view == web
+        final String mode = format;
+        pageSave.start(web, mode, () -> !destroyed && tab == active() && tab.view == web
                 && matchesPage(tab, payload) && !tab.scriptBlocked && tab.titleReady,
             (ok, error) -> reply(request, ok, error));
     }
@@ -487,6 +588,10 @@ public final class MainActivity extends Activity {
         if (readerRequest != null) {
             reply(readerRequest,null,"网页已变化，请重新提取正文");
             readerRequest = null;
+        }
+        if (selectionRequest != null) {
+            reply(selectionRequest,null,"网页已变化，请重新操作");
+            selectionRequest = null;
         }
     }
     private boolean matchesPage(Tab tab, JsonObject payload) {
@@ -651,7 +756,7 @@ public final class MainActivity extends Activity {
     }
     private Tab newTab(boolean isPrivate) {
         if (tabs.size() >= SessionState.TAB_LIMIT) throw new IllegalStateException("最多同时打开 40 个标签页");
-        Tab tab = new Tab(); tab.isPrivate = isPrivate;
+        Tab tab = new Tab(); tab.isPrivate = isPrivate; tab.lastActiveAt = System.currentTimeMillis();
         if (isPrivate) {
             if (webDebuggingEnabled || pendingDebugging != null) throw new IllegalStateException("请先关闭 WebView 调试再使用无痕浏览");
             privateSession.begin();
@@ -689,7 +794,10 @@ public final class MainActivity extends Activity {
         attach(tab); applyZoom(tab); tab.loaded = true; tab.loading = true; tab.titleReady = false; tab.scriptBlocked = false; tab.error = ""; tab.view.loadUrl(tab.url);
     }
     private void switchTab(String id) {
-        Tab tab = tabById(id); invalidateViewport(); activeId = id; viewportVisible = false;
+        Tab tab = tabById(id);
+        Tab previous = active();
+        if (previous != null && !previous.id.equals(id)) previous.lastActiveAt = System.currentTimeMillis();
+        invalidateViewport(); activeId = id; viewportVisible = false;
         loadExisting(tab); positionPages(); changed(); saveSession();
     }
     private void retirePrivateSession() {
@@ -857,6 +965,8 @@ public final class MainActivity extends Activity {
                         savePage(payload,id);
                     } else if (action.equals("sleepTab")) {
                         sleepTab(payload,id);
+                    } else if (action.equals("searchSelection")) {
+                        searchSelection(payload,id);
                     } else if (action.equals("pickWallpaper")) {
                         chooseWallpaper(payload,id);
                     } else if (action.equals("pickBookmarkFile") || action.equals("exportBookmarks")) {
@@ -999,6 +1109,32 @@ public final class MainActivity extends Activity {
                 switchTab(targetId); return null;
             }
             case "closeTab": closeTab(string(payload,"id","")); return null;
+            case "closeTabs": {
+                if (active().isPrivate) throw new IllegalStateException("无痕页不支持批量关闭");
+                String mode = string(payload,"mode","");
+                if (!List.of("others","right","sleeping").contains(mode)) throw new IllegalArgumentException("不支持的批量关闭操作");
+                Tab target = mode.equals("sleeping") ? null : tabById(string(payload,"id",""));
+                if (target != null && target.isPrivate) throw new IllegalStateException("无痕页不支持批量关闭");
+                List<String> ids = new ArrayList<>();
+                if (mode.equals("sleeping")) {
+                    for (Tab tab : tabs) if (!tab.isPrivate && tab.sleeping) ids.add(tab.id);
+                } else if (mode.equals("others")) {
+                    for (Tab tab : tabs) if (tab != target && !tab.isPrivate) ids.add(tab.id);
+                } else {
+                    int index = tabs.indexOf(target);
+                    for (int i = index + 1; i < tabs.size(); i++) if (!tabs.get(i).isPrivate) ids.add(tabs.get(i).id);
+                }
+                for (String id : ids) closeTab(id);
+                return ids.size();
+            }
+            case "copyTabLink": {
+                Tab tab = tabById(string(payload,"id",""));
+                if (tab.isPrivate) throw new IllegalStateException("无痕页不支持复制链接");
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                clipboard.setPrimaryClip(ClipData.newPlainText("Mica 标签链接", tab.url));
+                toast("已复制标签链接");
+                return null;
+            }
             case "reopenTab": return reopenTab(payload);
             case "setTabPinned":
                 if (!hasBoolean(payload,"pinned")) throw new IllegalArgumentException("固定标记必须为布尔值");
@@ -1140,6 +1276,31 @@ public final class MainActivity extends Activity {
         for (String key : List.of("developerMode","webDebugging")) if (payload.has(key) && !hasBoolean(payload,key)) throw new IllegalArgumentException("开发者设置必须为布尔值");
         boolean developer = hasBoolean(payload,"developerMode") ? payload.get("developerMode").getAsBoolean() : Boolean.TRUE.equals(settings.get("developerMode"));
         if (hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean() && !developer) throw new IllegalStateException("请先开启开发者模式，再临时开启 WebView 调试");
+        Boolean nextAutoSleep = null;
+        if (payload.has("autoSleep")) {
+            if (!hasBoolean(payload,"autoSleep")) throw new IllegalArgumentException("自动休眠设置必须为布尔值");
+            nextAutoSleep = payload.get("autoSleep").getAsBoolean();
+        }
+        Integer nextAutoMinutes = null;
+        if (payload.has("autoSleepMinutes")) {
+            if (!payload.get("autoSleepMinutes").isJsonPrimitive() || !payload.get("autoSleepMinutes").getAsJsonPrimitive().isNumber())
+                throw new IllegalArgumentException("无效的自动休眠时间");
+            double value = payload.get("autoSleepMinutes").getAsDouble();
+            if (!Double.isFinite(value) || value != Math.rint(value) || !AutoSleep.MINUTES.contains((int) value))
+                throw new IllegalArgumentException("无效的自动休眠时间");
+            nextAutoMinutes = (int) value;
+        }
+        List<String> nextSleepAllow = null;
+        if (payload.has("sleepAllow")) {
+            if (!payload.get("sleepAllow").isJsonArray()) throw new IllegalArgumentException("不休眠网站必须为域名列表");
+            List<String> values = new ArrayList<>();
+            for (JsonElement entry : payload.getAsJsonArray("sleepAllow")) {
+                if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString())
+                    throw new IllegalArgumentException("不休眠网站必须为域名列表");
+                values.add(entry.getAsString());
+            }
+            nextSleepAllow = AutoSleep.allowList(values);
+        }
         String theme = string(payload,"theme","");
         String nextTheme = List.of("light","dark","system").contains(theme) ? theme : null;
         int nextConnections = (int) number(payload,"connections",connectionCount);
@@ -1173,6 +1334,9 @@ public final class MainActivity extends Activity {
         settings.put("searchTemplate",nextTemplate);
         settings.put("searchEngine",nextEngine);
         if (nextLimit != null) { settings.put("downloadLimit",nextLimit); downloads.setRateLimit(nextLimit); }
+        if (nextAutoSleep != null) settings.put("autoSleep",nextAutoSleep);
+        if (nextAutoMinutes != null) settings.put("autoSleepMinutes",nextAutoMinutes);
+        if (nextSleepAllow != null) settings.put("sleepAllow",nextSleepAllow);
         for (String key : List.of("restoreSession","edgeSwipe","autoHide")) if (hasBoolean(payload,key)) settings.put(key,payload.get(key).getAsBoolean());
         if (!Boolean.TRUE.equals(settings.get("autoHide"))) revealBars(active());
         if (!Boolean.TRUE.equals(settings.get("edgeSwipe"))) motion.cancel();
@@ -1269,6 +1433,7 @@ public final class MainActivity extends Activity {
     private void loadState() {
         settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("searchTemplate",""); settings.put("downloadLimit",0); settings.put("restoreSession",true); settings.put("developerMode",false); settings.put("webDebugging",false);
         settings.put("edgeSwipe",false); settings.put("autoHide",true);
+        settings.put("autoSleep",false); settings.put("autoSleepMinutes",AutoSleep.DEFAULT_MINUTES); settings.put("sleepAllow",List.of());
         try {
             JsonObject saved = SafeHttp.JSON.fromJson(preferences.getString("settings","{}"),JsonObject.class);
             if (saved != null) {
@@ -1287,6 +1452,17 @@ public final class MainActivity extends Activity {
                 settings.put("connections",connectionCount);
                 for (String key : List.of("restoreSession","developerMode","edgeSwipe","autoHide"))
                     if (hasBoolean(saved,key)) settings.put(key,saved.get(key).getAsBoolean());
+                if (hasBoolean(saved,"autoSleep")) settings.put("autoSleep",saved.get("autoSleep").getAsBoolean());
+                double minutes = number(saved,"autoSleepMinutes",AutoSleep.DEFAULT_MINUTES);
+                if (Double.isFinite(minutes) && minutes == Math.rint(minutes) && AutoSleep.MINUTES.contains((int) minutes))
+                    settings.put("autoSleepMinutes",(int) minutes);
+                if (saved.has("sleepAllow") && saved.get("sleepAllow").isJsonArray()) {
+                    List<String> values = new ArrayList<>();
+                    for (JsonElement entry : saved.getAsJsonArray("sleepAllow"))
+                        if (entry.isJsonPrimitive() && entry.getAsJsonPrimitive().isString()) values.add(entry.getAsString());
+                    try { settings.put("sleepAllow", AutoSleep.allowList(values)); }
+                    catch (IllegalArgumentException ignored) { }
+                }
             }
         } catch (Exception ignored) {}
         // Remote inspection is strictly opt-in for this foreground session, even in debug APKs.
@@ -1316,10 +1492,11 @@ public final class MainActivity extends Activity {
             for (SessionState.Entry entry : saved.tabs) {
                 if (!HOME.equals(entry.url) && !SafeHttp.webUrl(entry.url)) continue;
                 Tab tab = new Tab(); tab.id = entry.id; tab.url = entry.url; tab.title = entry.title; tab.pinned = entry.pinned;
+                tab.lastActiveAt = System.currentTimeMillis();
                 applyZoom(tab); tabs.add(tab);
             }
             activeId = saved.activeId;
-            if (tabs.isEmpty()) { Tab tab = new Tab(); tabs.add(tab); activeId = tab.id; }
+            if (tabs.isEmpty()) { Tab tab = new Tab(); tab.lastActiveAt = System.currentTimeMillis(); tabs.add(tab); activeId = tab.id; }
             else if (active() == null) activeId = tabs.get(0).id;
             lastNormalId = activeId;
             // The full ordered session and active identity exist before a WebView can emit callbacks.

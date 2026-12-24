@@ -60,6 +60,7 @@ function focusExistingWindow() {
 app.on("second-instance", () => { if (ownsProfile) focusExistingWindow(); });
 const {
   normalizeUrl,
+  searchUrl,
   searchTemplate,
   httpUrl,
   parseProfile,
@@ -80,6 +81,8 @@ const {
 const { DownloadManager } = require("./downloads.cjs");
 const { compileAdBlock, domain } = require("../shared/adblock.cjs");
 const library = require("./library.cjs");
+const { dueForAutoSleep, allowList: autoSleepAllowList, AUTO_SLEEP_MINUTES } = require("../shared/auto-sleep.cjs");
+const { selectionQuery, selectionSearchUrl } = require("../shared/selection.cjs");
 const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
 const pageFind = new PageFind(send);
 let normalZoom = new SiteZoom();
@@ -126,6 +129,9 @@ const DEFAULT_SETTINGS = {
   restoreSession: true,
   developerMode: false,
   webDebugging: false,
+  autoSleep: false,
+  autoSleepMinutes: 30,
+  sleepAllow: [],
 };
 const { limits: DOWNLOAD_LIMITS } = require("./rate.cjs");
 // Code is kept separately from the public state/snapshot and from browser settings.
@@ -173,11 +179,13 @@ function snapshot() {
     })),
     downloads: downloadManager ? downloadManager.snapshot() : [],
     siteClearAvailable: true,
-    tabs: state.tabs.map(({ view, ...tab }, index) => ({
+    tabs: state.tabs.map(({ view, lastActiveAt, ...tab }, index) => ({
       ...tab,
       mediaPermission: tab.id === state.activeId ? sites.status(state.tabs[index]) : 'denied',
       sleeping: !!tab.restored && !tab.isPrivate,
       pinned: !!tab.pinned,
+      audible: !tab.isPrivate && !!view?.webContents?.isCurrentlyAudible?.(),
+      muted: !tab.isPrivate && !!view?.webContents?.isAudioMuted?.(),
       documentRevision: tab.documentRevision ?? 0,
       zoom: zoomFor(tab)?.get(tab.url) ?? 100,
       loading: tab.loading || false,
@@ -922,6 +930,37 @@ function attachView(tab) {
   onPage("found-in-page", (_event, result) => {
     if (activeTab() === tab) pageFind.found(tab, result);
   });
+  onPage("audio-state-changed", () => {
+    if (tab.view === wv) emitSnapshot();
+  });
+  onPage("context-menu", (_event, params) => {
+    const selected = selectionQuery(params.selectionText || "");
+    const template = [];
+    if (selected) {
+      const preview = selected.length > 24 ? selected.slice(0, 24) + "…" : selected;
+      template.push({
+        label: `搜索“${preview}”`,
+        click: () => {
+          try {
+            const url = selectionSearchUrl(selected, state.settings.searchEngine, state.settings.searchTemplate);
+            if (url) requestNewTab(url, !!tab.isPrivate);
+          } catch {
+            notify("无法搜索所选文字");
+          }
+        },
+      });
+    }
+    if (params.isEditable) {
+      template.push({ label: "剪切", role: "cut", enabled: !!params.editFlags?.canCut });
+      template.push({ label: "复制", role: "copy", enabled: !!params.editFlags?.canCopy });
+      template.push({ label: "粘贴", role: "paste", enabled: !!params.editFlags?.canPaste });
+      template.push({ type: "separator" });
+      template.push({ label: "全选", role: "selectAll" });
+    } else if (selected) {
+      template.push({ label: "复制", role: "copy" });
+    }
+    if (template.length) Menu.buildFromTemplate(template).popup({ window: mainWindow });
+  });
   onPage("devtools-opened", () => {
     if (!state.settings.developerMode || wc !== webpageDevToolsTarget()) wc.closeDevTools();
   });
@@ -1195,8 +1234,11 @@ async function newTab(url, isPrivate = false) {
     loading: false,
     visible: true,
     view: null,
+    lastActiveAt: Date.now(),
   };
   pageFind.stop(activeTab());
+  const previous = activeTab();
+  if (previous) previous.lastActiveAt = Date.now();
   state.tabs.push(tab);
   state.activeId = tab.id;
   viewportRevision++;
@@ -1214,6 +1256,8 @@ function switchTab(id) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) throw new Error("标签页不存在");
   pageFind.stop(activeTab());
+  const previous = activeTab();
+  if (previous && previous.id !== id) previous.lastActiveAt = Date.now();
   state.activeId = id;
   // Old bounds may belong to a page hidden behind a panel. Require a fresh
   // viewport even if rapid A -> B -> A selection coalesces in React.
@@ -1260,7 +1304,7 @@ function reopenTab() {
   const split = state.tabs.filter(t => t.pinned).length;
   const index = entry.pinned ? Math.min(split, entry.index) : clamp(entry.index, split, state.tabs.length);
   const tab = { id: crypto.randomUUID(), url: entry.url, title: entry.title, pinned: !!entry.pinned,
-    isPrivate: false, loading: false, visible: false, view: null, restored: true };
+    isPrivate: false, loading: false, visible: false, view: null, restored: true, lastActiveAt: Date.now() };
   // Allocate the new view before consuming the entry. Never reuse the old
   // WebContents, its ID, document state or pending callbacks.
   attachView(tab);
@@ -1292,6 +1336,7 @@ function closeTab(id, allPrivate = false) {
       loading: false,
       visible: true,
       view: null,
+      lastActiveAt: Date.now(),
     };
     state.tabs.push(fallback);
     state.activeId = fallback.id;
@@ -1305,6 +1350,34 @@ function closeTab(id, allPrivate = false) {
   saveSessionState();
   emitSnapshot();
   return null;
+}
+let autoSleepBusy = false;
+async function runAutoSleep() {
+  if (autoSleepBusy || shutdownPhase !== "running" || !state.settings.autoSleep) return;
+  const now = Date.now();
+  const candidates = state.tabs.filter(tab => dueForAutoSleep(tab, state.activeId, now, state.settings));
+  if (!candidates.length) return;
+  autoSleepBusy = true;
+  try {
+    for (const tab of candidates) {
+      if (shutdownPhase !== "running" || !state.settings.autoSleep) break;
+      if (!state.tabs.includes(tab) || tab.id === state.activeId || !tab.view || tab.restored) continue;
+      const payload = {
+        id: tab.id,
+        tabId: state.activeId,
+        viewportRevision,
+        documentRevision: tab.documentRevision ?? 0,
+        expectedUrl: tab.url,
+      };
+      try {
+        await sleepTab(tab, payload, () => shutdownPhase === "running" && viewportRevision === payload.viewportRevision ? activeTab() : null, disposeTabView);
+        positionViews(); saveSessionState(); emitSnapshot();
+      } catch {
+        // The page is in use (form, media, PiP, DevTools…). Retry after another idle interval.
+        tab.lastActiveAt = Date.now();
+      }
+    }
+  } finally { autoSleepBusy = false; }
 }
 function saveSessionState() {
   if (activeTab() && !activeTab().isPrivate) lastNormalId = state.activeId;
@@ -1544,6 +1617,8 @@ function initializeState() {
   } catch {
     customTemplate = "";
   }
+  let sleepAllow = [];
+  try { sleepAllow = autoSleepAllowList(settings.sleepAllow); } catch { sleepAllow = []; }
   state.settings = {
     ...DEFAULT_SETTINGS,
     ...settings,
@@ -1566,6 +1641,9 @@ function initializeState() {
     restoreSession: settings.restoreSession !== false,
     developerMode: settings.developerMode === true,
     webDebugging: settings.webDebugging === true,
+    autoSleep: settings.autoSleep === true,
+    autoSleepMinutes: AUTO_SLEEP_MINUTES.includes(settings.autoSleepMinutes) ? settings.autoSleepMinutes : 30,
+    sleepAllow,
   };
   state.bookmarks = Array.isArray(saved.bookmarks)
     ? saved.bookmarks
@@ -1582,7 +1660,7 @@ function initializeState() {
 async function initializeTabs() {
   const restored = parseSession(state.settings.restoreSession
     ? loadJson(dataPath("session.json"), null) : null);
-  state.tabs = restored.tabs.map((item) => ({ ...item, loading: false, visible: false, view: null, restored: item.url !== "mica://newtab" }));
+  state.tabs = restored.tabs.map((item) => ({ ...item, loading: false, visible: false, view: null, restored: item.url !== "mica://newtab", lastActiveAt: Date.now() }));
   if (!state.tabs.length) {
     await newTab();
     return;
@@ -1822,6 +1900,8 @@ async function dispatch(action, payload = {}) {
     }
     case 'videoControl':
     case 'savePage':
+    case 'copyScreenshot':
+    case 'searchSelection':
     case 'readArticle':
     case 'setSiteMedia':
     case 'clearSiteData':
@@ -1835,7 +1915,28 @@ async function dispatch(action, payload = {}) {
         } catch { return false; }
       };
       if (action === 'videoControl') return videoControl(wc, payload, isCurrent);
-      if (action === 'savePage') return require('./page-save.cjs').savePage(wc,mainWindow,dialog,payload.format,isCurrent,() => attachViewForCapture(tab));
+      if (action === 'savePage') {
+        if (payload.viewport !== undefined && typeof payload.viewport !== 'boolean') throw new Error('截图模式无效');
+        if (payload.viewport === true && payload.format !== 'png') throw new Error('网页或格式无效');
+        return require('./page-save.cjs').savePage(wc,mainWindow,dialog,payload.format,isCurrent,() => attachViewForCapture(tab),{viewport:payload.viewport === true});
+      }
+      if (action === 'copyScreenshot') {
+        if (payload.viewport !== true) throw new Error('截图模式无效');
+        const data = await require('./page-save.cjs').copyScreenshot(wc, isCurrent, () => attachViewForCapture(tab));
+        clipboard.writeImage(nativeImage.createFromBuffer(data));
+        return true;
+      }
+      if (action === 'searchSelection') {
+        const raw = await wc.executeJavaScriptInIsolatedWorld(617, [{ code: '(window.getSelection && window.getSelection().toString()) || ""' }]);
+        if (!isCurrent()) throw new Error('网页已变化，请重试');
+        const url = selectionSearchUrl(typeof raw === 'string' ? raw : '', state.settings.searchEngine, state.settings.searchTemplate);
+        if (!url) throw new Error('请先在网页中选中文字');
+        const id = await newTab(undefined, false);
+        const next = state.tabs.find(item => item.id === id);
+        if (next && next.url === 'mica://newtab') void navigateTab(next, url).catch(() => notify('无法打开搜索页面'));
+        send({type:'ui', command:'showTab'});
+        return id;
+      }
       if (action === 'readArticle') return readArticle(wc, isCurrent);
       if (action === 'setSiteMedia') return sites.set(tab, payload.mode);
       if (action === 'clearSiteData') return sites.clear(tab, partition, isCurrent);
@@ -1871,6 +1972,40 @@ async function dispatch(action, payload = {}) {
     }
     case "closeTab":
       return closeTab(String(payload.id || ""));
+    case "closeTabs": {
+      if (activeTab()?.isPrivate) throw new Error("无痕页不支持批量关闭");
+      const mode = String(payload.mode || "");
+      if (!["others", "right", "sleeping"].includes(mode)) throw new Error("不支持的批量关闭操作");
+      const target = mode === "sleeping" ? null : state.tabs.find(t => t.id === String(payload.id || ""));
+      if (mode !== "sleeping" && !target) throw new Error("标签页不存在");
+      if (target?.isPrivate) throw new Error("无痕页不支持批量关闭");
+      let ids;
+      if (mode === "sleeping") ids = state.tabs.filter(t => !t.isPrivate && t.restored && t.url !== "mica://newtab").map(t => t.id);
+      else if (mode === "others") ids = state.tabs.filter(t => t.id !== target.id && !t.isPrivate).map(t => t.id);
+      else {
+        const index = state.tabs.indexOf(target);
+        ids = state.tabs.slice(index + 1).filter(t => !t.isPrivate).map(t => t.id);
+      }
+      for (const id of ids) closeTab(id);
+      return ids.length;
+    }
+    case "copyTabLink": {
+      const tab = state.tabs.find(t => t.id === String(payload.id || ""));
+      if (!tab) throw new Error("标签页不存在");
+      if (tab.isPrivate) throw new Error("无痕页不支持复制链接");
+      clipboard.writeText(tab.url);
+      return null;
+    }
+    case "setTabMuted": {
+      const tab = state.tabs.find(t => t.id === String(payload.id || ""));
+      if (!tab || typeof payload.muted !== "boolean") throw new Error("标签页不存在");
+      if (tab.isPrivate) throw new Error("无痕页不支持静音控制");
+      const wc = tab.view?.webContents;
+      if (!wc) throw new Error("标签页尚未加载");
+      wc.setAudioMuted(payload.muted);
+      emitSnapshot();
+      return null;
+    }
     case "navigate":
       return navigateTab(activeTab(), String(payload.input || ""));
     case "back":
@@ -1956,6 +2091,15 @@ async function dispatch(action, payload = {}) {
         next.developerMode = payload.developerMode;
       if (typeof payload.webDebugging === "boolean")
         next.webDebugging = payload.webDebugging;
+      if (typeof payload.autoSleep === "boolean")
+        next.autoSleep = payload.autoSleep;
+      if (Object.hasOwn(payload, "autoSleepMinutes")) {
+        if (!AUTO_SLEEP_MINUTES.includes(payload.autoSleepMinutes))
+          throw new Error("无效的自动休眠时间");
+        next.autoSleepMinutes = payload.autoSleepMinutes;
+      }
+      if (Object.hasOwn(payload, "sleepAllow"))
+        next.sleepAllow = autoSleepAllowList(payload.sleepAllow);
       if (!next.developerMode) next.webDebugging = false;
       if (next.searchEngine === "custom" && !next.searchTemplate)
         throw new Error("自定义搜索需要有效的搜索模板");
@@ -2326,6 +2470,7 @@ app.whenReady().then(async () => {
     await initializePartition();
     createWindow();
     await initializeTabs();
+    setInterval(() => { void runAutoSleep(); }, 30000);
     state.proxy.coreAvailable = fs.existsSync(coreExecutable());
     emitSnapshot();
     if (powerSaveBlocker) {

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { EventEmitter } = require("node:events");
-const { savePage, bounds } = require("../desktop/page-save.cjs");
+const { savePage, copyScreenshot, bounds } = require("../desktop/page-save.cjs");
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mica-page-save-"));
@@ -316,4 +316,41 @@ test("PNG capture times out after 20 seconds and still detaches the debugger", a
   assert.equal(dbg.attached, false);
   assert.equal(fs.existsSync(target), false);
   assert.deepEqual(leftoverTemps(dir), []);
+});
+
+test("viewport screenshot captures the visible surface without full-page metrics", async (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, "viewport.png");
+  const dbg = fakeDebugger({ shot: { data: pngBuffer(800, 600).toString("base64") } });
+  const wc = fakeWc({ debugger: dbg });
+  const calls = [];
+  const ok = await savePage(
+    wc, {}, dialogReturning({ canceled: false, filePath: target }, calls),
+    "png", () => true, () => () => {}, { viewport: true },
+  );
+  assert.equal(ok, true);
+  assert.equal(calls[0].options.title, "保存可见区域截图");
+  assert.equal(dbg.commands.some((command) => command.method === "Page.getLayoutMetrics"), false);
+  const shot = dbg.commands.find((command) => command.method === "Page.captureScreenshot");
+  assert.equal(shot.params.captureBeyondViewport, false);
+  assert.equal(Object.hasOwn(shot.params, "clip"), false);
+  assert.equal(fs.readFileSync(target).readUInt32BE(20), 600);
+  assert.equal(dbg.attachCalls, 1);
+  assert.equal(dbg.detachCalls, 1);
+});
+
+test("viewport copy returns a PNG buffer and rejects non-PNG or stale pages", async (t) => {
+  const dbg = fakeDebugger({ shot: { data: pngBuffer(640, 480).toString("base64") } });
+  const wc = fakeWc({ debugger: dbg });
+  const data = await copyScreenshot(wc, () => true, () => () => {});
+  assert.equal(data.readUInt32BE(16), 640);
+  assert.equal(data.readUInt32BE(20), 480);
+  assert.equal(dbg.detachCalls, 1);
+  await assert.rejects(() => copyScreenshot(wc, () => false, () => () => {}), /网页或格式无效/);
+  const dir = tempDir(t);
+  await assert.rejects(
+    () => savePage(wc, {}, dialogReturning({ canceled: false, filePath: path.join(dir, "x.pdf") }),
+      "pdf", () => true, () => () => {}, { viewport: true }),
+    /网页或格式无效/,
+  );
 });

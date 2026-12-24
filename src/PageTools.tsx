@@ -128,6 +128,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         else setReadMessage(value === undefined ? '读取失败，请稍后再试。' : '未找到足够的正文，请在文章页试试。');
       }
       if (action === 'savePage') setSaveMessage(value===true ? (android && (payload as {format:string}).format==='pdf' ? '已打开系统打印，请选择“另存为 PDF”。':'已保存到所选位置。') : value===false ? '已取消保存。' : '保存未完成。');
+      if (action === 'copyScreenshot') setSaveMessage(value === true ? '已复制可见区域截图到剪贴板。' : value === undefined ? '' : '复制未完成。');
       if (value === undefined) return;
       if (action === 'videoControl' && value===true) back();
       if (action === 'copyLink') setCopied(true);
@@ -135,7 +136,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         clearIcon(new URL(tab.url).origin);
         setSiteMessage('已清理。仍在打开的网页可能重新写入数据。');
       }
-      if (action === 'setDesktopMode' || action === 'immersive' || action === 'translatePage') back();
+      if (action === 'setDesktopMode' || action === 'immersive' || action === 'translatePage' || action === 'searchSelection') back();
     } finally { if (mounted.current) setBusy(false); }
   }
   return <section className="page-tools" data-testid="page-tools">
@@ -168,6 +169,9 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
           <button className="subtle" data-testid="copy-link" disabled={busy} onClick={() => void change('copyLink')}>
             {copied ? <Check size={16} /> : <Copy size={16} />}{copied ? '已复制' : '复制链接'}
           </button>
+          <button className="subtle" data-testid="search-selection" disabled={busy} onClick={() => void change('searchSelection')}>
+            <Search size={16} />搜索选中文本
+          </button>
           {android && <button className="subtle" data-testid="share-link" disabled={busy} onClick={() => void change('shareLink')}><Share2 size={16} />系统分享</button>}
           {qrAllowed && <button className="subtle" data-testid="toggle-qr" aria-expanded={showQR} onClick={() => setShowQR(q => !q)}><QrCode size={16} />{showQR ? '收起二维码' : '生成二维码'}</button>}
         </div>
@@ -184,6 +188,8 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         <button className="tool-action" disabled={busy} onClick={()=>void change('videoControl',{command:'pip'})}><PictureInPicture2 size={17}/>视频画中画</button>}
       <p>在「浏览足迹 → 继续观看」查看支持续播的视频。直播和跨站嵌入播放器可能不可用。</p>
       <button className="tool-action" data-testid="save-png" disabled={busy} onClick={()=>void change('savePage',{format:'png'})}><Camera size={17}/>保存网页长截图</button>
+      <button className="tool-action" data-testid="save-viewport" disabled={busy} onClick={()=>void change('savePage',{format:'png',viewport:true})}><Camera size={17}/>保存可见区域截图</button>
+      {!android && <button className="tool-action" data-testid="copy-viewport" disabled={busy} onClick={()=>void change('copyScreenshot',{viewport:true})}><Copy size={17}/>复制可见截图</button>}
       <button className="tool-action" data-testid="save-pdf" disabled={busy} onClick={()=>void change('savePage',{format:'pdf'})}><FileDown size={17}/>{android?'打印 / 另存为 PDF':'保存网页 PDF'}</button>
       <p>仅保存当前已加载的网页内容，可能包含个人信息。超长网页请使用 PDF。</p>
       {saveMessage && <p role="status" data-testid="save-message">{saveMessage}</p>}

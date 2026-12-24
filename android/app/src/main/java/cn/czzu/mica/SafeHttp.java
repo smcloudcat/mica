@@ -78,6 +78,17 @@ final class SafeHttp {
         }
         return ("duckduckgo".equals(engine) ? "https://duckduckgo.com/?q=" : "https://www.bing.com/search?q=") + Uri.encode(value);
     }
+    static String selectionQuery(String raw) {
+        if (raw == null) return "";
+        String text = raw.replaceAll("[\\u0000-\\u001f\\u007f-\\u009f\\u202a-\\u202e\\u2066-\\u2069]", " ")
+            .replaceAll("\\s+", " ").trim();
+        if (text.length() > 200) {
+            int end = 200;
+            if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            text = text.substring(0, end).trim();
+        }
+        return text;
+    }
     static String normalize(String input, String engine) { return normalize(input, engine, ""); }
     static String normalize(String input, String engine, String template) {
         String value = input == null ? "" : input.trim();

@@ -60,12 +60,12 @@ function backup(items) {
 }
 // File paths come only from a user-approved system dialog, never renderer IPC.
 async function pick(dialog, owner) {
-  const choice = await dialog.showOpenDialog(owner, { title: '导入 Mica 收藏', properties: ['openFile'], filters: [{ name: 'Mica 收藏', extensions: ['json'] }] });
+  const choice = await dialog.showOpenDialog(owner, { title: '导入收藏或书签', properties: ['openFile'], filters: [{ name: '收藏 JSON 或书签 HTML', extensions: ['json', 'html', 'htm'] }] });
   if (choice.canceled || !choice.filePaths.length) return null;
   const handle = await fs.open(choice.filePaths[0], 'r');
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > FILE_LIMIT) throw new Error('请选择不超过 2 MiB 的 JSON 文件');
+    if (!stat.isFile() || stat.size > FILE_LIMIT) throw new Error('请选择不超过 2 MiB 的收藏或书签文件');
     const buffer = Buffer.alloc(stat.size + 1);
     let offset = 0;
     while (offset < buffer.length) {

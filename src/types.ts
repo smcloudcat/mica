@@ -6,6 +6,8 @@ export type Tab = {
   isPrivate?: boolean;
   pinned?: boolean;
   sleeping?: boolean;
+  audible?: boolean;
+  muted?: boolean;
   zoom?: number;
   desktopMode?: boolean;
   mediaPermission?: 'ask' | 'allow' | 'block' | 'denied';
@@ -85,6 +87,9 @@ export type Snapshot = {
     autoHide?: boolean;
     downloadLimit?: number;
     searchTemplate?: string;
+    autoSleep?: boolean;
+    autoSleepMinutes?: number;
+    sleepAllow?: string[];
   };
 };
 export type NativeEvent =
