@@ -1,0 +1,175 @@
+/* Mica 0.8.0 B4 · 资料面板与设置入口
+   只引用 tokens.css 变量，不写原始色值；选择器只服务 B4 新增或重排的结构。 */
+
+/* —— 折叠摘要：flex 摘要会隐藏原生三角，统一在行尾自绘箭头 —— */
+.download-advanced > summary,
+.proxy-add > summary,
+.script-import-secondary > summary { list-style: none; }
+.download-advanced > summary::-webkit-details-marker,
+.proxy-add > summary::-webkit-details-marker,
+.script-import-secondary > summary::-webkit-details-marker { display: none; }
+.download-advanced > summary::after,
+.proxy-add > summary::after,
+.script-import-secondary > summary::after {
+  content: ""; flex: 0 0 auto; width: 7px; height: 7px; margin-left: auto;
+  border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor;
+  transform: rotate(45deg); opacity: 0.55;
+}
+.download-advanced[open] > summary::after,
+.proxy-add[open] > summary::after,
+.script-import-secondary[open] > summary::after { transform: rotate(-135deg); }
+
+/* —— 历史与收藏（LibraryPanel）—— */
+.library-watch-tab { margin-top: 14px; }
+.library-intro p { margin: 0; }
+.library-new-folder {
+  display: flex; align-items: flex-end; gap: var(--space-2); flex-wrap: wrap;
+  margin-top: var(--space-3); padding: var(--space-3);
+  border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface);
+}
+.library-new-folder label { display: grid; gap: var(--space-1); flex: 1 1 180px; min-width: 0; font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+.library-new-folder input {
+  height: var(--control-height); min-width: 0; padding-inline: var(--space-3);
+  border: 1px solid var(--color-line); border-radius: var(--radius-sm); background: var(--color-solid);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.folder-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-3); }
+.folder-chips button {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  min-height: 34px; padding: 0 var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-pill);
+  background: var(--color-solid); color: var(--color-text-secondary); font-size: var(--font-size-xs);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.folder-chips button.active { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-text); font-weight: 600; }
+.library-list-title {
+  display: flex; align-items: baseline; gap: var(--space-2); margin: var(--space-4) 0 var(--space-1);
+  font-size: var(--font-size-sm); font-weight: 600; color: var(--color-text);
+}
+.library-list-title small { font-size: var(--font-size-2xs); font-weight: 400; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.folder-groups {
+  margin: var(--space-3) 0 var(--space-1); border: 1px solid var(--color-line); border-radius: var(--radius-md);
+  background: var(--color-surface); overflow: hidden;
+}
+.folder-groups-toggle {
+  display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-min-windows);
+  padding: 0 var(--space-3); border: 0; background: transparent; color: var(--color-text);
+  font-size: var(--font-size-sm); text-align: left;
+}
+.folder-groups-toggle small { margin-left: auto; font-size: var(--font-size-2xs); color: var(--color-text-secondary); }
+.folder-group-list { display: grid; }
+.folder-group-row {
+  display: flex; align-items: center; gap: var(--space-2); min-height: var(--row-min-windows);
+  padding: 0 var(--space-3); border: 0; border-top: 1px solid var(--color-line);
+  background: transparent; color: var(--color-text); font-size: var(--font-size-sm); text-align: left;
+}
+.folder-group-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-group-row small { font-size: var(--font-size-2xs); color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.folder-group-row:hover, .folder-groups-toggle:hover, .folder-chips button:hover { background: var(--color-accent-soft); }
+.library-summary.is-selecting { color: var(--color-text); font-weight: 600; }
+.library-empty-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: center; margin-top: var(--space-2); }
+.library .collection-item { position: relative; }
+.collection-more {
+  display: grid; place-items: center; flex-shrink: 0; width: 38px; height: 42px;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary);
+}
+.collection-more:hover, .collection-more[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-text); }
+.row-menu {
+  position: absolute; right: var(--space-2); top: calc(100% - 4px); z-index: 6;
+  display: grid; gap: 2px; min-width: 156px; max-width: min(220px, calc(100vw - 48px)); padding: var(--space-1);
+  border: 1px solid var(--color-line); border-radius: var(--radius-md);
+  background: var(--color-solid); box-shadow: 0 12px 32px var(--color-scrim);
+}
+.row-menu button {
+  display: flex; align-items: center; gap: var(--space-2); min-height: 40px; padding: 0 var(--space-3);
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text);
+  font-size: var(--font-size-sm); text-align: left; white-space: nowrap;
+}
+.row-menu button:hover { background: var(--color-accent-soft); }
+.row-menu button.danger { color: var(--color-danger); }
+.library-move-form small { color: var(--color-text-secondary); overflow-wrap: anywhere; }
+
+/* —— 下载中心 —— */
+.downloads-empty {
+  display: grid; gap: var(--space-3); justify-items: start; padding: var(--space-2) 0 var(--space-1);
+}
+.downloads-lead { margin: 0; font-size: var(--font-size-base); color: var(--color-text); }
+.downloads-empty .input-card { width: 100%; }
+.downloads-empty-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.downloads-note { margin: 0; font-size: var(--font-size-xs); line-height: 1.6; color: var(--color-text-muted); }
+.download-group-title {
+  display: flex; align-items: baseline; gap: var(--space-2); margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--font-size-sm); font-weight: 600; color: var(--color-text-secondary);
+}
+.download-group-title span { font-size: var(--font-size-2xs); font-weight: 400; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.download-advanced {
+  margin-top: var(--space-4); padding: 0 var(--space-4);
+  border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface);
+}
+.download-advanced > summary {
+  display: flex; align-items: center; gap: var(--space-2);
+  min-height: var(--row-min-windows); cursor: pointer; font-size: var(--font-size-sm); font-weight: 600; color: var(--color-text);
+}
+.download-advanced > summary span { margin-left: auto; font-size: var(--font-size-xs); font-weight: 400; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.download-advanced > summary::after { margin-left: 0; }
+.download-advanced .download-limit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-1) 0 var(--space-4); }
+.download-advanced-hint { flex-basis: 100%; font-size: var(--font-size-xs); line-height: 1.6; color: var(--color-text-muted); }
+
+/* —— 连接与订阅 —— */
+.proxy-status > div > span { font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+.proxy-node-bar { display: flex; justify-content: flex-end; margin-top: var(--space-2); }
+.proxy-add { margin-top: var(--space-4); padding: 0 var(--space-4); }
+.proxy-add > summary {
+  display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+  min-height: var(--row-min-windows); cursor: pointer; font-size: var(--font-size-base); font-weight: 600; color: var(--color-text);
+}
+.proxy-add > summary span { font-size: var(--font-size-xs); font-weight: 400; color: var(--color-text-secondary); }
+.proxy-add form, .proxy-form-card form { padding-top: var(--space-2); }
+
+/* —— 隐私与广告拦截 —— */
+.privacy-site-row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap;
+  padding: var(--space-1) 0 var(--space-1);
+}
+.privacy-site-row > div { min-width: 0; }
+.privacy-site-row strong.privacy-site { display: block; font-size: var(--font-size-md); overflow-wrap: anywhere; }
+.privacy-site-row p { margin: var(--space-1) 0 0; font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+.privacy-site-card .privacy-actions { margin-top: var(--space-2); }
+
+/* —— 页面工具分组 —— */
+.page-tools { display: flex; flex-direction: column; gap: var(--space-5); }
+.tool-group {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: var(--space-4); align-items: start; min-width: 0;
+}
+.tool-group-title {
+  grid-column: 1 / -1; margin: 0 0 calc(var(--space-2) * -1) var(--space-1);
+  font-size: var(--font-size-xs); font-weight: 600; letter-spacing: 0.04em; color: var(--color-text-secondary);
+}
+.tool-danger {
+  display: grid; gap: var(--space-2); margin-top: var(--space-3); padding: var(--space-3);
+  border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-danger-soft);
+}
+.tool-danger strong { font-size: var(--font-size-sm); color: var(--color-danger); }
+.tool-danger p { margin: 0; }
+.tool-danger .danger-button { justify-self: start; }
+
+/* —— 用户脚本：已有脚本时列表优先，导入折叠为次级入口 —— */
+.script-import-secondary {
+  margin-top: var(--space-5); padding: 0 var(--space-4);
+  border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface);
+}
+.script-import-secondary > summary {
+  display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+  min-height: var(--row-min-windows); cursor: pointer; font-size: var(--font-size-base); font-weight: 600; color: var(--color-text);
+}
+.script-import-secondary > summary span { font-size: var(--font-size-xs); font-weight: 400; color: var(--color-text-secondary); }
+.script-import-secondary .script-import-card { margin: var(--space-2) 0 var(--space-4); padding: 0; border: 0; background: transparent; box-shadow: none; }
+
+@media (max-width: 600px) {
+  .library-summary .library-actions { width: 100%; }
+  .folder-groups-toggle, .folder-group-row, .row-menu button { min-height: var(--touch-android); }
+  .collection-more { width: var(--touch-android); height: var(--touch-android); }
+  .downloads-empty .input-card { padding: var(--space-3); }
+  .downloads-empty .input-card .primary > span { display: inline; }
+  .downloads-empty .input-card > input { font-size: var(--font-size-sm); }
+}

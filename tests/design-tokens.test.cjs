@@ -78,6 +78,7 @@ test('color literal ratchet: legacy stylesheets only go down', () => {
     'styles.css': 218,
     'appearance.css': 0,
     'android-shell.css': 0,
+    'panels.css': 0,
     'tab-workspace.css': 18,
     'page-tools.css': 0,
     'start-page.css': 61,

@@ -142,6 +142,16 @@ export function dayLabel(time: number, now = new Date()) {
   return `${d.getFullYear()} 年 ${d.getMonth()+1} 月 ${d.getDate()} 日`;
 }
 
+// 0.8.0 历史列表只分三段：今天 / 昨天 / 更早（更早的具体日期不再占一行标题）。
+export function historyGroup(time: number, now = new Date()) {
+  const d = new Date(time);
+  if (!(time > 0) || !Number.isFinite(d.getTime())) return '日期未知';
+  if (d.toDateString() === now.toDateString()) return '今天';
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return '昨天';
+  return '更早';
+}
+
 // Both native pickers supply a bounded UTF-8 document. No HTML is ever rendered,
 // no URLs are fetched, and native storage validates the projected records again.
 export function previewImport(raw: string, existing: Bookmark[]) {

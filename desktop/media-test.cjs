@@ -277,6 +277,8 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     await reloaded;
     await wait(`document.querySelector('.app') && document.querySelector('.address-bar input')?.value === ${JSON.stringify(watchUrl)}`);
     await clickText('.side-item', '浏览足迹');
+    await wait(`document.querySelector('[data-testid="history-tab-watch"]')`);
+    await click('[data-testid="history-tab-watch"]');
     await wait(`document.querySelector('[data-testid="watch-panel"]')`);
     assert.match(await evaluate(`document.querySelector('[data-testid="watch-open"]').textContent`), /1 条/);
     await click('[data-testid="watch-open"]');

@@ -289,7 +289,8 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await click('[aria-label="收藏此页面"]');
     await wait(`document.querySelector('[aria-label="已收藏"]')`);
     await shortcut('O',true);
-    await click('[aria-label="编辑收藏"]');
+    await click('[data-testid="bookmark-menu"]');
+    await click('[data-testid="bookmark-row-edit"]');
     await typeDraft('.library-edit input[maxlength="160"]','Reading list 资料');
     await typeDraft('.library-edit input[maxlength="40"]','课外阅读');
     for (const width of [395,627,820,1430]) {
@@ -327,7 +328,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       await click('[data-testid="library-confirm"]');
       await wait(`document.querySelectorAll('.collection-item').length===2`);
       assert.deepEqual(snapshot().bookmarks,[saved,addition]);
-      await evaluate(`(()=>{const s=document.querySelector('[aria-label="筛选文件夹"]');s.value=':Testing';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await evaluate(`(()=>{const b=[...document.querySelectorAll('.folder-chips button')].find(x=>x.textContent.trim()==='Testing');if(!b)throw new Error('folder chip missing');b.click();return true})()`);
       await wait(`document.querySelectorAll('.collection-item').length===1 && document.querySelector('.collection-item strong')?.textContent==='Fixture only'`);
     } finally { dialog.showOpenDialog=showOpenDialog; dialog.showSaveDialog=showSaveDialog; }
     console.log('MICA_LIBRARY_BACKUP_OK preview=confirmed duplicate=skipped invalid=skipped picker=stub');
@@ -554,6 +555,9 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await wait('document.querySelector(".toast")');
     await openMore();
     await click('[data-testid="more-proxy"]');
+    // B4：没有订阅时，导入表单收在「导入订阅」按钮后面；先展开再填写草稿。
+    await click('[data-testid="proxy-import-toggle"]');
+    await wait(`document.querySelector('[data-testid="proxy-import-toggle"]')?.getAttribute('aria-expanded')==='true'`);
     await typeDraft('.settings-card form input[maxlength="60"]','private-draft-name');
     await typeDraft('.settings-card form input[type="url"]','https://private-draft.example/');
     await typeDraft('.settings-card form textarea','private-draft-config');

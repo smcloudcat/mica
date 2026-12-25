@@ -607,7 +607,7 @@ export default function App() {
   const androidWide = android && wideAndroid;
   const androidDrawer = android && !wideAndroid;
   const [panel, setPanel] = useState<Panel>(null);
-  const [historyTab, setHistoryTab] = useState<'visits' | 'queries'>('visits');
+  const [historyTab, setHistoryTab] = useState<'visits' | 'queries' | 'watch'>('visits');
   const [drawer, setDrawer] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
   const drawerClose = useRef<HTMLButtonElement>(null);
@@ -660,6 +660,7 @@ export default function App() {
   const [profileUrl, setProfileUrl] = useState("");
   const [profileYaml, setProfileYaml] = useState("");
   const [downloadUrl, setDownloadUrl] = useState("");
+  const [proxyFormOpen, setProxyFormOpen] = useState(false);
   const [selectedDownloads, setSelectedDownloads] = useState<string[]>([]);
   const [update, setUpdate] = useState<{
     available: boolean;
@@ -1300,8 +1301,8 @@ export default function App() {
               <Star size={15} fill={bookmarked ? "currentColor" : "none"} />
             </IconButton>}
           </AddressBar>
-          {/* 手机顶栏（≤600px）：菜单 → 地址 → 刷新／停止，其余入口在抽屉里。 */}
-          <div className="phone-reload">{reloadButton("phone-reload")}</div>
+          {/* 手机顶栏（≤600px）：菜单 → 地址 → 刷新／停止，其余入口在抽屉里。仅 Android 渲染，桌面不出现第二个刷新键。 */}
+          {android && <div className="phone-reload">{reloadButton("phone-reload")}</div>}
           <div className="toolbar-actions">
             <MoreMenu open={moreOpen} onOpenChange={(next) => {
               if (next) addressRef.current?.blur();
@@ -1398,18 +1399,11 @@ export default function App() {
               {panel === "privacy" && (
                 <PrivacyPanel key={state.activeId} state={state} host={site} openPrivate={openPrivate} invoke={invoke} back={dismissPanel} />
               )}
-              {panel === "downloads" && (
-                <>
-                  <div className="panel-intro">
-                    <p>
-                      快一点，也稳一点。Range 分段并行，不支持时自动回退单连接。
-                    </p>
-                    <span className="pill">
-                      {state.settings.connections} 连接／任务 ·{" "}
-                      {limitLabel(downloadLimit)}
-                    </span>
-                  </div>
-                  {privateMode ? <p className="panel-description">无痕页不能新建下载，请切换到普通标签页。下方是普通下载记录。</p> : <form
+              {panel === "downloads" && (() => {
+                const running = state.downloads.filter((item) => item.status !== "completed");
+                const finished = state.downloads.filter((item) => item.status === "completed");
+                const form = (
+                  <form
                     className="input-card"
                     onSubmit={(event) => {
                       event.preventDefault();
@@ -1420,492 +1414,256 @@ export default function App() {
                       });
                     }}
                   >
-                    <div className="input-icon">
-                      <Link2 size={19} />
+                    <div className="input-icon"><Link2 size={19} /></div>
+                    <input type="url" required placeholder="粘贴下载链接（https://…）" aria-label="下载链接" value={downloadUrl}
+                      onChange={(event) => setDownloadUrl(event.target.value)} />
+                    <button className="primary" disabled={!!busy} type="submit"><Plus size={16} /><span>新建下载</span></button>
+                  </form>
+                );
+                const itemRow = (item: Snapshot["downloads"][number]) => (
+                  <article className={`download-item${selectedDownloads.includes(item.id) ? " selected" : ""}`} key={item.id}>
+                    <label className="download-check">
+                      <input type="checkbox" aria-label={`选择 ${item.name}`} checked={selectedDownloads.includes(item.id)} onChange={() => toggleDownload(item.id)} />
+                    </label>
+                    <div className="file-icon"><DownloadIcon size={23} /></div>
+                    <div className="download-info">
+                      <div className="download-name">
+                        <strong>{item.name}</strong>
+                        <span>
+                          {item.status === "completed" ? "已完成"
+                            : item.status === "paused" ? (state.platform === "android" && !item.error ? "已暂停 · 系统限制后台下载，回到 Mica 后可继续" : "已暂停")
+                            : item.status === "failed" ? "失败"
+                            : item.status === "queued" ? "等待中"
+                            : `${bytes(item.speed)}/s`}
+                        </span>
+                      </div>
+                      <div className="progress"><i style={{ width: `${item.total ? Math.min(100, (item.received / item.total) * 100) : 0}%` }} /></div>
+                      <SpeedChart samples={item.samples} />
+                      <div className="download-meta">
+                        <span>{bytes(item.received)}{item.total ? ` / ${bytes(item.total)}` : ""}</span>
+                        <span>{item.connections} 个连接{item.error ? ` · ${item.error}` : ""}</span>
+                      </div>
                     </div>
-                    <input
-                      type="url"
-                      required
-                      placeholder="粘贴下载链接（https://…）"
-                      aria-label="下载链接"
-                      value={downloadUrl}
-                      onChange={(event) => setDownloadUrl(event.target.value)}
-                    />
-                    <button className="primary" disabled={!!busy} type="submit">
-                      <Plus size={16} />
-                      <span>新建下载</span>
-                    </button>
-                  </form>}
-                  <div className="section-heading">
-                    <h2>
-                      所有任务{" "}
-                      <span>
-                        {state.downloads.length.toString().padStart(2, "0")}
-                      </span>
-                    </h2>
-                    <button onClick={() => void invoke("openFolder")}>
-                      <FolderOpen size={15} />
-                      下载文件夹
-                    </button>
+                    <div className="download-actions">
+                      {item.status === "completed" ? (
+                        <IconButton label="打开文件" onClick={() => void invoke("openDownload", { id: item.id })}><FolderOpen size={18} /></IconButton>
+                      ) : item.status === "failed" ? (
+                        <IconButton label="重试下载" testId={`retry-download-${item.id}`} onClick={() => void invoke("downloadAction", { id: item.id, command: "retry" })}><RefreshCw size={17} /></IconButton>
+                      ) : (
+                        <IconButton label={item.status === "paused" ? "继续" : "暂停"} onClick={() => void invoke("downloadAction", { id: item.id, command: item.status === "paused" ? "resume" : "pause" })}>
+                          {item.status === "paused" ? <Play size={17} /> : <Pause size={17} />}
+                        </IconButton>
+                      )}
+                      <IconButton label={item.status === "completed" ? "移除任务（保留已完成文件）" : "取消任务"}
+                        onClick={() => void invoke("downloadAction", { id: item.id, command: "remove" })}><X size={16} /></IconButton>
+                    </div>
+                  </article>
+                );
+                if (!state.downloads.length) return (
+                  <div className="downloads-empty" data-testid="downloads-empty">
+                    <p className="downloads-lead">粘贴文件链接，保存到本机下载目录。</p>
+                    {privateMode ? <p className="panel-description">无痕页不能新建下载，请切换到普通标签页。</p> : form}
+                    <div className="downloads-empty-actions">
+                      <button className="subtle" data-testid="open-download-folder" onClick={() => void invoke("openFolder")}><FolderOpen size={15} />打开下载文件夹</button>
+                    </div>
+                    <p className="downloads-note">下载时需保持应用运行；Android 退到后台时系统可能暂停任务，回到前台后可继续。</p>
                   </div>
-                  {!state.downloads.length ? (
-                    <Empty
-                      icon={<ArrowDownToLine size={32} />}
-                      title="让值得的东西，留在身边。"
-                      description="在网页中点击下载，或在上方粘贴文件链接。"
-                    />
-                  ) : (
-                    <>
-                      <div className="download-controls" data-testid="download-controls">
-                        <label className="download-select-all">
-                          <input
-                            type="checkbox"
-                            aria-label="全选下载任务"
-                            checked={chosenDownloads.length === state.downloads.length}
-                            ref={(element) => {
-                              if (element)
-                                element.indeterminate =
-                                  chosenDownloads.length > 0 &&
-                                  chosenDownloads.length < state.downloads.length;
-                            }}
-                            onChange={(event) =>
-                              setSelectedDownloads(
-                                event.target.checked
-                                  ? state.downloads.map((item) => item.id)
-                                  : [],
-                              )
-                            }
-                          />
-                          <span>
-                            {chosenDownloads.length
-                              ? `已选 ${chosenDownloads.length} / ${state.downloads.length}`
-                              : "全选"}
-                          </span>
-                        </label>
-                        <div className="download-batch" role="group" aria-label="批量操作">
-                          <button
-                            type="button"
-                            className="subtle"
-                            data-testid="batch-pause"
-                            disabled={
-                              !chosenDownloads.some((item) =>
-                                ["queued", "downloading"].includes(item.status),
-                              )
-                            }
-                            onClick={() => void batchDownloads("pause")}
-                          >
-                            <Pause size={14} />
-                            暂停
-                          </button>
-                          <button
-                            type="button"
-                            className="subtle"
-                            data-testid="batch-resume"
-                            disabled={
-                              !chosenDownloads.some((item) => item.status === "paused")
-                            }
-                            onClick={() => void batchDownloads("resume")}
-                          >
-                            <Play size={14} />
-                            继续
-                          </button>
-                          <button
-                            type="button"
-                            className="subtle"
-                            data-testid="batch-retry"
-                            disabled={
-                              !chosenDownloads.some((item) => item.status === "failed")
-                            }
-                            onClick={() => void batchDownloads("retry")}
-                          >
-                            <RefreshCw size={14} />
-                            重试
-                          </button>
-                          <button
-                            type="button"
-                            className="subtle"
-                            data-testid="batch-remove-completed"
-                            disabled={
-                              !chosenDownloads.some((item) => item.status === "completed")
-                            }
-                            onClick={() => void batchDownloads("removeCompleted")}
-                          >
-                            <Trash2 size={14} />
-                            清理已完成
-                          </button>
-                        </div>
-                        <label className="download-limit">
-                          <span>整体限速</span>
-                          <select
-                            aria-label="整体下载限速"
-                            data-testid="download-limit"
-                            value={downloadLimit}
-                            onChange={(event) =>
-                              void invoke("settings", {
-                                downloadLimit: Number(event.target.value),
-                              })
-                            }
-                          >
-                            {DOWNLOAD_LIMITS.map((value) => (
-                              <option key={value} value={value}>
-                                {limitLabel(value)}
-                              </option>
-                            ))}
+                );
+                return (
+                  <>
+                    <div className="panel-intro">
+                      <p>Range 分段并行，不支持时自动回退单连接。</p>
+                      <span className="pill">{state.settings.connections} 连接／任务 · {limitLabel(downloadLimit)}</span>
+                    </div>
+                    {privateMode ? <p className="panel-description">无痕页不能新建下载，请切换到普通标签页。下方是普通下载记录。</p> : form}
+                    <div className="section-heading">
+                      <h2>进行中 <span>{running.length.toString().padStart(2, "0")}</span></h2>
+                      <button onClick={() => void invoke("openFolder")}><FolderOpen size={15} />下载文件夹</button>
+                    </div>
+                    <div className="download-controls" data-testid="download-controls">
+                      <label className="download-select-all">
+                        <input
+                          type="checkbox"
+                          aria-label="全选下载任务"
+                          checked={chosenDownloads.length === state.downloads.length}
+                          ref={(element) => {
+                            if (element)
+                              element.indeterminate = chosenDownloads.length > 0 && chosenDownloads.length < state.downloads.length;
+                          }}
+                          onChange={(event) => setSelectedDownloads(event.target.checked ? state.downloads.map((item) => item.id) : [])}
+                        />
+                        <span>{chosenDownloads.length ? `已选 ${chosenDownloads.length} / ${state.downloads.length}` : "全选"}</span>
+                      </label>
+                      <div className="download-batch" role="group" aria-label="批量操作">
+                        <button type="button" className="subtle" data-testid="batch-pause" disabled={!chosenDownloads.some((item) => ["queued", "downloading"].includes(item.status))} onClick={() => void batchDownloads("pause")}><Pause size={14} />暂停</button>
+                        <button type="button" className="subtle" data-testid="batch-resume" disabled={!chosenDownloads.some((item) => item.status === "paused")} onClick={() => void batchDownloads("resume")}><Play size={14} />继续</button>
+                        <button type="button" className="subtle" data-testid="batch-retry" disabled={!chosenDownloads.some((item) => item.status === "failed")} onClick={() => void batchDownloads("retry")}><RefreshCw size={14} />重试</button>
+                        <button type="button" className="subtle" data-testid="batch-remove-completed" disabled={!chosenDownloads.some((item) => item.status === "completed")} onClick={() => void batchDownloads("removeCompleted")}><Trash2 size={14} />清理已完成</button>
+                      </div>
+                    </div>
+                    {running.length > 0 && <div className="download-list download-list-running" data-testid="download-running">{running.map(itemRow)}</div>}
+                    {finished.length > 0 && <>
+                      <h3 className="download-group-title" data-testid="download-finished">已完成 <span>{finished.length.toString().padStart(2, "0")}</span></h3>
+                      <div className="download-list download-list-finished">{finished.map(itemRow)}</div>
+                    </>}
+                    <details className="download-advanced" data-testid="download-advanced">
+                      <summary>下载设置<span>{state.settings.connections} 连接／任务 · {limitLabel(downloadLimit)}</span></summary>
+                      <div className="download-limit">
+                        <span>整体限速</span>
+                        <select aria-label="整体下载限速" data-testid="download-limit" value={downloadLimit}
+                          onChange={(event) => void invoke("settings", { downloadLimit: Number(event.target.value) })}>
+                          {DOWNLOAD_LIMITS.map((value) => <option key={value} value={value}>{limitLabel(value)}</option>)}
+                        </select>
+                        <span className="download-advanced-hint">连接数在「偏好设置 → 每个任务的下载连接数」调整。</span>
+                      </div>
+                    </details>
+                    <div className="info-note">
+                      <Shield size={16} />
+                      <span>文件保存到本机下载目录。下载时需保持应用运行；Android 后台保活将在后续版本增强。</span>
+                    </div>
+                  </>
+                );
+              })()}
+              {panel === "proxy" && (() => {
+                const connected = state.proxy.enabled;
+                const profiles = state.profiles;
+                const activeProfile = profiles.find((profile) => profile.id === state.proxy.profileId);
+                const targetProfile = activeProfile ?? profiles[0];
+                const form = (
+                  <form
+                    key={privateDraftId || "normal-profile"}
+                    autoComplete="off" spellCheck={false}
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void run("profile", async () => {
+                        const result = await invoke("importProfile", {
+                          tabId: state.activeId,
+                          name: profileName,
+                          url: profileUrl,
+                          yaml: profileYaml,
+                        });
+                        if (result !== undefined && currentTabId.current === state.activeId) {
+                          setProfileUrl(current => current === profileUrl ? "" : current);
+                          setProfileYaml(current => current === profileYaml ? "" : current);
+                          const excluded = Number((result as { excludedUnsafeTls?: number })?.excludedUnsafeTls || 0);
+                          notify(excluded > 0 ? `订阅已导入；已排除 ${excluded} 个要求关闭证书校验的节点` : "订阅已导入");
+                        }
+                      });
+                    }}
+                  >
+                    <label>
+                      订阅名称
+                      <input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} />
+                    </label>
+                    <label>
+                      订阅地址
+                      <input type="url" autoComplete="off" placeholder="https://…（仅保存在本机，不上传）" value={profileUrl}
+                        onChange={(event) => setProfileUrl(event.target.value)} />
+                    </label>
+                    <details>
+                      <summary>或者，粘贴 Clash YAML</summary>
+                      <textarea aria-label="Clash YAML 配置" rows={5} placeholder={"proxies:\n  - name: 我的节点\n    type: …"}
+                        value={profileYaml} onChange={(event) => setProfileYaml(event.target.value)} />
+                    </details>
+                    <div className="form-actions">
+                      <span><LockKeyhole size={13} />不读取订阅中的脚本、DNS、TUN 与外部规则</span>
+                      <button className="primary" disabled={!!busy || (!profileUrl.trim() && !profileYaml.trim())}>
+                        {busy === "profile" ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}
+                        导入订阅
+                      </button>
+                    </div>
+                  </form>
+                );
+                return (
+                  <>
+                    <div className={`proxy-status ${connected ? "is-connected" : ""}`} data-testid="proxy-status">
+                      <div className="large-shield"><ShieldCheck size={32} /></div>
+                      <div>
+                        <h2>{connected ? "已连接" : "未连接"}</h2>
+                        <p>{connected ? `当前节点：${state.proxy.node || "Mica"}`
+                          : profiles.length ? `已有 ${profiles.length} 个订阅，点击下方订阅的「连接」即可启用浏览器内代理。`
+                          : "导入 Clash YAML 订阅，即可启用浏览器内代理。"}</p>
+                        <span><i className={connected ? "online" : ""} />{state.proxy.status} · {state.proxy.coreAvailable ? "mihomo 内核就绪" : "当前构建未包含内核"}</span>
+                      </div>
+                      {connected ? (
+                        <button className="primary" data-testid="proxy-disconnect" disabled={!!busy}
+                          onClick={() => void run("disconnect", async () => { await invoke("disconnectProxy"); })}>断开连接</button>
+                      ) : profiles.length > 0 && targetProfile ? (
+                        <button className="primary" data-testid="proxy-connect" disabled={!!busy}
+                          onClick={() => void run("connect", async () => { await invoke("connectProxy", { id: targetProfile.id }); })}>
+                          {busy === "connect" ? <LoaderCircle size={15} className="spin" /> : <Zap size={15} />}连接
+                        </button>
+                      ) : (
+                        <button className="primary" data-testid="proxy-import-toggle" aria-expanded={proxyFormOpen}
+                          onClick={() => setProxyFormOpen(v => !v)}><Plus size={16} />{proxyFormOpen ? "收起导入" : "导入订阅"}</button>
+                      )}
+                    </div>
+                    {connected && activeProfile && activeProfile.nodes.length > 0 && (
+                      <div className="proxy-node-bar">
+                        <label className="node-select">当前节点
+                          <select aria-label="切换节点" value={state.proxy.node} onChange={(event) => void invoke("selectNode", { node: event.target.value })}>
+                            {activeProfile.nodes.map((node) => <option key={node}>{node}</option>)}
                           </select>
                         </label>
                       </div>
-                      <div className="download-list">
-                        {state.downloads.map((item) => (
-                          <article
-                            className={`download-item${selectedDownloads.includes(item.id) ? " selected" : ""}`}
-                            key={item.id}
-                          >
-                            <label className="download-check">
-                              <input
-                                type="checkbox"
-                                aria-label={`选择 ${item.name}`}
-                                checked={selectedDownloads.includes(item.id)}
-                                onChange={() => toggleDownload(item.id)}
-                              />
-                            </label>
-                            <div className="file-icon">
-                              <DownloadIcon size={23} />
-                            </div>
-                            <div className="download-info">
-                              <div className="download-name">
-                                <strong>{item.name}</strong>
-                                <span>
-                                  {item.status === "completed"
-                                    ? "已完成"
-                                    : item.status === "paused"
-                                      ? "已暂停"
-                                      : item.status === "failed"
-                                        ? "失败"
-                                        : item.status === "queued"
-                                          ? "等待中"
-                                          : `${bytes(item.speed)}/s`}
-                                </span>
-                              </div>
-                              <div className="progress">
-                                <i
-                                  style={{
-                                    width: `${item.total ? Math.min(100, (item.received / item.total) * 100) : 0}%`,
-                                  }}
-                                />
-                              </div>
-                              <SpeedChart samples={item.samples} />
-                              <div className="download-meta">
-                                <span>
-                                  {bytes(item.received)}
-                                  {item.total ? ` / ${bytes(item.total)}` : ""}
-                                </span>
-                                <span>
-                                  {item.connections} 个连接
-                                  {item.error ? ` · ${item.error}` : ""}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="download-actions">
-                              {item.status === "completed" ? (
-                                <IconButton
-                                  label="打开文件"
-                                  onClick={() =>
-                                    void invoke("openDownload", { id: item.id })
-                                  }
-                                >
-                                  <FolderOpen size={18} />
-                                </IconButton>
-                              ) : item.status === "failed" ? (
-                                <IconButton
-                                  label="重试下载"
-                                  testId={`retry-download-${item.id}`}
-                                  onClick={() =>
-                                    void invoke("downloadAction", {
-                                      id: item.id,
-                                      command: "retry",
-                                    })
-                                  }
-                                >
-                                  <RefreshCw size={17} />
-                                </IconButton>
-                              ) : (
-                                <IconButton
-                                  label={item.status === "paused" ? "继续" : "暂停"}
-                                  onClick={() =>
-                                    void invoke("downloadAction", {
-                                      id: item.id,
-                                      command:
-                                        item.status === "paused" ? "resume" : "pause",
-                                    })
-                                  }
-                                >
-                                  {item.status === "paused" ? (
-                                    <Play size={17} />
-                                  ) : (
-                                    <Pause size={17} />
-                                  )}
-                                </IconButton>
-                              )}
-                              <IconButton
-                                label="移除任务（保留已完成文件）"
-                                onClick={() =>
-                                  void invoke("downloadAction", {
-                                    id: item.id,
-                                    command: "remove",
-                                  })
-                                }
-                              >
-                                <X size={16} />
-                              </IconButton>
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                  <div className="info-note">
-                    <Shield size={16} />
-                    <span>
-                      文件保存到本机下载目录。下载时需保持应用运行；Android
-                      后台保活将在后续版本增强。
-                    </span>
-                  </div>
-                </>
-              )}
-              {panel === "proxy" && (
-                <>
-                  <div
-                    className={`proxy-status ${state.proxy.enabled ? "is-connected" : ""}`}
-                  >
-                    <div className="large-shield">
-                      <ShieldCheck size={32} />
-                    </div>
-                    <div>
-                      <h2>
-                        {state.proxy.enabled
-                          ? "连接已就绪"
-                          : "一条专属的路，通往世界。"}
-                      </h2>
-                      <p>
-                        {state.proxy.enabled
-                          ? `当前节点：${state.proxy.node || "Mica"}`
-                          : "导入 Clash YAML 订阅，即可启用浏览器内代理。"}
-                      </p>
-                      <span>
-                        <i className={state.proxy.enabled ? "online" : ""} />
-                        {state.proxy.status} ·{" "}
-                        {state.proxy.coreAvailable
-                          ? "mihomo 内核就绪"
-                          : "当前构建未包含内核"}
-                      </span>
-                    </div>
-                    {state.proxy.enabled && (
-                      <button
-                        className="subtle"
-                        disabled={!!busy}
-                        onClick={() =>
-                          void run("disconnect", async () => {
-                            await invoke("disconnectProxy");
-                          })
-                        }
-                      >
-                        断开连接
-                      </button>
                     )}
-                  </div>
-                  <div className="settings-card">
-                    <div className="card-heading">
-                      <span className="feature-icon">
-                        <Plus size={20} />
-                      </span>
-                      <div>
-                        <h3>添加订阅</h3>
-                        <p>支持 HTTPS Clash 订阅，或直接粘贴 YAML 配置。</p>
-                      </div>
-                    </div>
-                    <form
-                      key={privateDraftId || "normal-profile"}
-                      autoComplete="off" spellCheck={false}
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void run("profile", async () => {
-                          const result = await invoke("importProfile", {
-                            tabId: state.activeId,
-                            name: profileName,
-                            url: profileUrl,
-                            yaml: profileYaml,
-                          });
-                          if (result !== undefined && currentTabId.current === state.activeId) {
-                            setProfileUrl(current => current === profileUrl ? "" : current);
-                            setProfileYaml(current => current === profileYaml ? "" : current);
-                            const excluded = Number((result as { excludedUnsafeTls?: number })?.excludedUnsafeTls || 0);
-                            notify(excluded > 0 ? `订阅已导入；已排除 ${excluded} 个要求关闭证书校验的节点` : "订阅已导入");
-                          }
-                        });
-                      }}
-                    >
-                      <label>
-                        订阅名称
-                        <input
-                          required
-                          maxLength={60}
-                          value={profileName}
-                          onChange={(event) =>
-                            setProfileName(event.target.value)
-                          }
-                        />
-                      </label>
-                      <label>
-                        订阅地址
-                        <input
-                          type="url"
-                          autoComplete="off"
-                          placeholder="https://…（仅保存在本机，不上传）"
-                          value={profileUrl}
-                          onChange={(event) =>
-                            setProfileUrl(event.target.value)
-                          }
-                        />
-                      </label>
-                      <details>
-                        <summary>或者，粘贴 Clash YAML</summary>
-                        <textarea
-                          aria-label="Clash YAML 配置"
-                          rows={5}
-                          placeholder={
-                            "proxies:\n  - name: 我的节点\n    type: …"
-                          }
-                          value={profileYaml}
-                          onChange={(event) =>
-                            setProfileYaml(event.target.value)
-                          }
-                        />
-                      </details>
-                      <div className="form-actions">
-                        <span>
-                          <LockKeyhole size={13} />
-                          不读取订阅中的脚本、DNS、TUN 与外部规则
-                        </span>
-                        <button
-                          className="primary"
-                          disabled={
-                            !!busy ||
-                            (!profileUrl.trim() && !profileYaml.trim())
-                          }
-                        >
-                          {busy === "profile" ? (
-                            <LoaderCircle size={16} className="spin" />
-                          ) : (
-                            <Plus size={16} />
-                          )}
-                          导入订阅
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                  <div className="section-heading">
-                    <h2>
-                      我的订阅{" "}
-                      <span>
-                        {state.profiles.length.toString().padStart(2, "0")}
-                      </span>
-                    </h2>
-                    <span className="muted">仅浏览器生效</span>
-                  </div>
-                  {state.profiles.length === 0 ? (
-                    <Empty
-                      icon={<Wifi size={30} />}
-                      title="连接，从你的第一个订阅开始。"
-                      description="Mica 不提供节点服务，需使用你自己的有效订阅。"
-                    />
-                  ) : (
-                    state.profiles.map((profile) => (
-                      <div className="profile-card" key={profile.id}>
-                        <div className="profile-heading">
-                          <div>
-                            <h3>{profile.name}</h3>
-                            <p>
-                              {profile.count} 个节点 · 更新于{" "}
-                              {date(profile.updated)}
-                              {!!profile.excludedUnsafeTls && (
-                                <> · 已排除 {profile.excludedUnsafeTls} 个不安全证书配置节点</>
-                              )}
-                            </p>
-                          </div>
-                          <div className="profile-actions">
-                            <button
-                              className="primary"
-                              disabled={
-                                !!busy ||
-                                (state.proxy.profileId === profile.id &&
-                                  state.proxy.enabled)
-                              }
-                              onClick={() =>
-                                void run("connect", async () => {
-                                  await invoke("connectProxy", {
-                                    id: profile.id,
-                                  });
-                                })
-                              }
-                            >
-                              {busy === "connect" ? (
-                                <LoaderCircle size={15} className="spin" />
-                              ) : (
-                                <Zap size={15} />
-                              )}
-                              连接
-                            </button>
-                            <IconButton
-                              label="删除订阅"
-                              onClick={() => {
-                                if (confirm("删除此订阅？"))
-                                  void invoke("removeProfile", {
-                                    id: profile.id,
-                                  });
-                              }}
-                            >
-                              <Trash2 size={16} />
-                            </IconButton>
-                          </div>
+                    {profiles.length === 0 ? (
+                      proxyFormOpen ? <div className="settings-card proxy-form-card">{form}</div> : null
+                    ) : (
+                      <>
+                        <div className="section-heading">
+                          <h2>我的订阅 <span>{profiles.length.toString().padStart(2, "0")}</span></h2>
+                          <span className="muted">仅浏览器生效</span>
                         </div>
-                        {state.proxy.enabled &&
-                          state.proxy.profileId === profile.id && (
-                            <label className="node-select">
-                              当前节点
-                              <select
-                                value={state.proxy.node}
-                                onChange={(event) =>
-                                  void invoke("selectNode", {
-                                    node: event.target.value,
-                                  })
-                                }
-                              >
-                                {profile.nodes.map((node) => (
-                                  <option key={node}>{node}</option>
-                                ))}
-                              </select>
-                            </label>
-                          )}
-                      </div>
-                    ))
-                  )}
-                  <div className="info-note">
-                    <Shield size={16} />
-                    <span>
-                      不修改系统代理，不接管其他 App。不保证 WebRTC／UDP
-                      匿名性；这不是 VPN，也不是匿名浏览器。
-                    </span>
-                  </div>
-                </>
-              )}
-              {panel === 'history' && !privateMode && <WatchPanel watch={watch} open={row=>{
-                watch.continueAt(row);
-                if (row.url===active?.url && !active.error) showTab(); else navigate(row.url);
-              }}/>}
+                        {profiles.map((profile) => (
+                          <div className="profile-card" key={profile.id}>
+                            <div className="profile-heading">
+                              <div>
+                                <h3>{profile.name}</h3>
+                                <p>
+                                  {profile.count} 个节点 · 更新于 {date(profile.updated)}
+                                  {!!profile.excludedUnsafeTls && (<> · 已排除 {profile.excludedUnsafeTls} 个不安全证书配置节点</>)}
+                                </p>
+                              </div>
+                              <div className="profile-actions">
+                                <button className="primary" disabled={!!busy || (state.proxy.profileId === profile.id && state.proxy.enabled)}
+                                  onClick={() => void run("connect", async () => { await invoke("connectProxy", { id: profile.id }); })}>
+                                  {busy === "connect" ? <LoaderCircle size={15} className="spin" /> : <Zap size={15} />}
+                                  {state.proxy.profileId === profile.id && state.proxy.enabled ? "已连接" : "连接"}
+                                </button>
+                                <IconButton label="删除订阅" onClick={() => { if (confirm("删除此订阅？")) void invoke("removeProfile", { id: profile.id }); }}>
+                                  <Trash2 size={16} />
+                                </IconButton>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                        <details className="settings-card proxy-add" data-testid="proxy-add">
+                          <summary>添加订阅<span className="muted">HTTPS Clash 订阅，或粘贴 YAML</span></summary>
+                          {form}
+                        </details>
+                      </>
+                    )}
+                    <div className="info-note">
+                      <Shield size={16} />
+                      <span>不修改系统代理，不接管其他 App。不保证 WebRTC／UDP 匿名性；这不是 VPN，也不是匿名浏览器。</span>
+                    </div>
+                  </>
+                );
+              })()}
               {(panel === "bookmarks" || panel === "history") && (
                 <LibraryPanel key={`${panel}:${state.activeId}`} kind={panel} state={state}
                   readOnly={privateMode} navigate={navigate} invoke={invoke}
-                  historyTab={historyTab} onHistoryTab={setHistoryTab} />
+                  historyTab={historyTab} onHistoryTab={setHistoryTab}
+                  watch={panel === "history" && !privateMode ? {
+                    count: watch.rows.length, enabled: watch.enabled,
+                    node: <WatchPanel watch={watch} open={row => {
+                      watch.continueAt(row);
+                      if (row.url === active?.url && !active.error) showTab(); else navigate(row.url);
+                    }} />,
+                  } : undefined}
+                  canBookmarkCurrent={!privateMode && !!active && !home && !bookmarked && /^https?:\/\//i.test(active.url)}
+                  onBookmarkCurrent={() => { if (active && !home) void invoke("bookmark", { url: active.url, tabId: state.activeId }); }} />
               )}
               {panel === "credentials" && (
                 <CredentialsPanel state={state} readOnly={privateMode} invoke={invoke}
@@ -2020,6 +1778,25 @@ export default function App() {
                             restoreSession: !state.settings.restoreSession,
                           })
                         }
+                      >
+                        <i />
+                      </button>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <strong>继续观看</strong>
+                        <p>记住普通网页里视频的播放进度，在「浏览足迹 → 继续观看」里接着看；当前 {watch.rows.length} 条。</p>
+                      </div>
+                      <button
+                        role="switch"
+                        aria-checked={watch.enabled}
+                        aria-label="继续观看"
+                        data-testid="watch-setting"
+                        className={`toggle ${watch.enabled ? "on" : ""}`}
+                        onClick={() => {
+                          if (watch.enabled && watch.rows.length && !confirm("关闭并清空全部观看进度？")) return;
+                          watch.settings(!watch.enabled);
+                        }}
                       >
                         <i />
                       </button>

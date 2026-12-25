@@ -142,69 +142,78 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
     } finally { if (mounted.current) setBusy(false); }
   }
   return <section className="page-tools" data-testid="page-tools">
-    <div className="tool-card">
-      <span className="tool-site" dir="ltr">{host}</span>
-      <button className="tool-action" data-testid="open-find" onClick={openFind}><Search size={18} />在页内查找{!android && <kbd>Ctrl F</kbd>}</button>
-      {!tab.isPrivate && <ReadingTools state={state} tab={tab} busy={busy} change={change} message={readMessage} />}
-      <div className="tool-zoom">
-        <span>{android ? '文字缩放' : '网页缩放'}</span>
-        <div>
-          <button aria-label="缩小网页" data-testid="zoom-out" disabled={busy || zoom <= 50} onClick={() => void change('setSiteZoom', { zoom: zoom - 10 })}><Minus size={16} /></button>
-          <button aria-label="重置缩放" title="恢复到 100%" data-testid="zoom-reset" disabled={busy || zoom === 100} onClick={() => void change('setSiteZoom', { zoom: 100 })}>{zoom}%</button>
-          <button aria-label="放大网页" data-testid="zoom-in" disabled={busy || zoom >= 200} onClick={() => void change('setSiteZoom', { zoom: zoom + 10 })}><Plus size={16} /></button>
+    <section className="tool-group" aria-labelledby="tool-group-read" data-testid="tool-group-read">
+      <h3 className="tool-group-title" id="tool-group-read">查找与阅读</h3>
+      <div className="tool-card">
+        <span className="tool-site" dir="ltr">{host}</span>
+        <button className="tool-action" data-testid="open-find" onClick={openFind}><Search size={18} />在页内查找{!android && <kbd>Ctrl F</kbd>}</button>
+        {!tab.isPrivate && <ReadingTools state={state} tab={tab} busy={busy} change={change} message={readMessage} />}
+        <div className="tool-zoom">
+          <span>{android ? '文字缩放' : '网页缩放'}</span>
+          <div>
+            <button aria-label="缩小网页" data-testid="zoom-out" disabled={busy || zoom <= 50} onClick={() => void change('setSiteZoom', { zoom: zoom - 10 })}><Minus size={16} /></button>
+            <button aria-label="重置缩放" title="恢复到 100%" data-testid="zoom-reset" disabled={busy || zoom === 100} onClick={() => void change('setSiteZoom', { zoom: 100 })}>{zoom}%</button>
+            <button aria-label="放大网页" data-testid="zoom-in" disabled={busy || zoom >= 200} onClick={() => void change('setSiteZoom', { zoom: zoom + 10 })}><Plus size={16} /></button>
+          </div>
         </div>
+        <p>{tab.isPrivate ? '仅在这组无痕标签内生效。' : '自动记住本站的比例。点百分比可恢复默认。'}</p>
       </div>
-      <p>{tab.isPrivate ? '仅在这组无痕标签内生效。' : '自动记住本站的比例。点百分比可恢复默认。'}</p>
-      {android && <>
+    </section>
+    <section className="tool-group" aria-labelledby="tool-group-share" data-testid="tool-group-share">
+      <h3 className="tool-group-title" id="tool-group-share">分享与保存</h3>
+      <div className="tool-card">
+        {tab.isPrivate ? <div className="tool-private"><VenetianMask size={24} /><strong>无痕浏览</strong><p>此处不提供链接复制、分享或二维码。</p></div> : <>
+          <strong>分享当前网页</strong>
+          <div className="tool-link" dir="ltr">{tab.url}</div>
+          <p>链接可能包含个人信息或访问凭证，分享前请核对完整网址。</p>
+          <div className="tool-share">
+            <button className="subtle" data-testid="copy-link" disabled={busy} onClick={() => void change('copyLink')}>
+              {copied ? <Check size={16} /> : <Copy size={16} />}{copied ? '已复制' : '复制链接'}
+            </button>
+            <button className="subtle" data-testid="search-selection" disabled={busy} onClick={() => void change('searchSelection')}>
+              <Search size={16} />搜索选中文本
+            </button>
+            {android && <button className="subtle" data-testid="share-link" disabled={busy} onClick={() => void change('shareLink')}><Share2 size={16} />系统分享</button>}
+            {qrAllowed && <button className="subtle" data-testid="toggle-qr" aria-expanded={showQR} onClick={() => setShowQR(q => !q)}><QrCode size={16} />{showQR ? '收起二维码' : '生成二维码'}</button>}
+          </div>
+          {!qrAllowed && <p>网址太长，无法生成易于扫描的二维码。请改用复制链接。</p>}
+          {showQR && qrAllowed && <figure className="tool-qr" data-testid="link-qr">
+            <QRCodeSVG value={tab.url} size={300} marginSize={4} level="M" title="当前网址的二维码" />
+            <figcaption>在本机生成，扫码打开此链接</figcaption>
+          </figure>}
+        </>}
+      </div>
+      {!tab.isPrivate && !!tab.scriptCommands?.length && <div className="tool-card" data-testid="script-commands">
+        <strong>用户脚本命令</strong>
+        {tab.scriptCommands.map(command => (
+          <button key={command.id} className="tool-action" data-testid="script-command" disabled={busy}
+            onClick={() => void change('runUserScriptCommand', { commandId: command.id })}>{command.caption}</button>
+        ))}
+        <p>由当前页面的用户脚本注册，重新加载网页后需重新注册。</p>
+        {commandMessage && <p role="status" data-testid="script-command-message">{commandMessage}</p>}
+      </div>}
+      {!tab.isPrivate && <div className="tool-card" data-testid="export-tools">
+        <strong>视频与保存</strong>
+        {android ? <p>点网页播放器的全屏按钮，再从上方选择横竖屏、画中画或双击跳转。关闭无痕标签后可用。</p> :
+          <button className="tool-action" disabled={busy} onClick={()=>void change('videoControl',{command:'pip'})}><PictureInPicture2 size={17}/>视频画中画</button>}
+        <p>在「浏览足迹 → 继续观看」查看支持续播的视频。直播和跨站嵌入播放器可能不可用。</p>
+        <button className="tool-action" data-testid="save-png" disabled={busy} onClick={()=>void change('savePage',{format:'png'})}><Camera size={17}/>保存网页长截图</button>
+        <button className="tool-action" data-testid="save-viewport" disabled={busy} onClick={()=>void change('savePage',{format:'png',viewport:true})}><Camera size={17}/>保存可见区域截图</button>
+        {!android && <button className="tool-action" data-testid="copy-viewport" disabled={busy} onClick={()=>void change('copyScreenshot',{viewport:true})}><Copy size={17}/>复制可见截图</button>}
+        <button className="tool-action" data-testid="save-pdf" disabled={busy} onClick={()=>void change('savePage',{format:'pdf'})}><FileDown size={17}/>{android?'打印 / 另存为 PDF':'保存网页 PDF'}</button>
+        <p>仅保存当前已加载的网页内容，可能包含个人信息。超长网页请使用 PDF。</p>
+        {saveMessage && <p role="status" data-testid="save-message">{saveMessage}</p>}
+      </div>}
+    </section>
+    {!tab.isPrivate && <section className="tool-group" aria-labelledby="tool-group-site" data-testid="tool-group-site">
+      <h3 className="tool-group-title" id="tool-group-site">站点</h3>
+      {android && <div className="tool-card">
         <button className="tool-action" data-testid="toggle-desktop" aria-pressed={!!tab.desktopMode} disabled={busy}
           onClick={() => void change('setDesktopMode', { enabled: !tab.desktopMode })}>
           <Monitor size={18} />{tab.desktopMode ? '切回移动版' : '请求桌面网站'}</button>
         <p>仅作用于当前标签，会刷新网页。请先保存未提交的内容。</p>
-      </>}
-    </div>
-    <div className="tool-card">
-      {tab.isPrivate ? <div className="tool-private"><VenetianMask size={24} /><strong>无痕浏览</strong><p>此处不提供链接复制、分享或二维码。</p></div> : <>
-        <strong>分享当前网页</strong>
-        <div className="tool-link" dir="ltr">{tab.url}</div>
-        <p>链接可能包含个人信息或访问凭证，分享前请核对完整网址。</p>
-        <div className="tool-share">
-          <button className="subtle" data-testid="copy-link" disabled={busy} onClick={() => void change('copyLink')}>
-            {copied ? <Check size={16} /> : <Copy size={16} />}{copied ? '已复制' : '复制链接'}
-          </button>
-          <button className="subtle" data-testid="search-selection" disabled={busy} onClick={() => void change('searchSelection')}>
-            <Search size={16} />搜索选中文本
-          </button>
-          {android && <button className="subtle" data-testid="share-link" disabled={busy} onClick={() => void change('shareLink')}><Share2 size={16} />系统分享</button>}
-          {qrAllowed && <button className="subtle" data-testid="toggle-qr" aria-expanded={showQR} onClick={() => setShowQR(q => !q)}><QrCode size={16} />{showQR ? '收起二维码' : '生成二维码'}</button>}
-        </div>
-        {!qrAllowed && <p>网址太长，无法生成易于扫描的二维码。请改用复制链接。</p>}
-        {showQR && qrAllowed && <figure className="tool-qr" data-testid="link-qr">
-          <QRCodeSVG value={tab.url} size={300} marginSize={4} level="M" title="当前网址的二维码" />
-          <figcaption>在本机生成，扫码打开此链接</figcaption>
-        </figure>}
-      </>}
-    </div>
-    {!tab.isPrivate && !!tab.scriptCommands?.length && <div className="tool-card" data-testid="script-commands">
-      <strong>用户脚本命令</strong>
-      {tab.scriptCommands.map(command => (
-        <button key={command.id} className="tool-action" data-testid="script-command" disabled={busy}
-          onClick={() => void change('runUserScriptCommand', { commandId: command.id })}>{command.caption}</button>
-      ))}
-      <p>由当前页面的用户脚本注册，重新加载网页后需重新注册。</p>
-      {commandMessage && <p role="status" data-testid="script-command-message">{commandMessage}</p>}
-    </div>}
-    {!tab.isPrivate && <div className="tool-card" data-testid="export-tools">
-      <strong>视频与保存</strong>
-      {android ? <p>点网页播放器的全屏按钮，再从上方选择横竖屏、画中画或双击跳转。关闭无痕标签后可用。</p> :
-        <button className="tool-action" disabled={busy} onClick={()=>void change('videoControl',{command:'pip'})}><PictureInPicture2 size={17}/>视频画中画</button>}
-      <p>在「浏览足迹 → 继续观看」查看支持续播的视频。直播和跨站嵌入播放器可能不可用。</p>
-      <button className="tool-action" data-testid="save-png" disabled={busy} onClick={()=>void change('savePage',{format:'png'})}><Camera size={17}/>保存网页长截图</button>
-      <button className="tool-action" data-testid="save-viewport" disabled={busy} onClick={()=>void change('savePage',{format:'png',viewport:true})}><Camera size={17}/>保存可见区域截图</button>
-      {!android && <button className="tool-action" data-testid="copy-viewport" disabled={busy} onClick={()=>void change('copyScreenshot',{viewport:true})}><Copy size={17}/>复制可见截图</button>}
-      <button className="tool-action" data-testid="save-pdf" disabled={busy} onClick={()=>void change('savePage',{format:'pdf'})}><FileDown size={17}/>{android?'打印 / 另存为 PDF':'保存网页 PDF'}</button>
-      <p>仅保存当前已加载的网页内容，可能包含个人信息。超长网页请使用 PDF。</p>
-      {saveMessage && <p role="status" data-testid="save-message">{saveMessage}</p>}
-    </div>}
-    {!tab.isPrivate && <SiteControls state={state} tab={tab} busy={busy} change={change} message={siteMessage}/>}
+      </div>}
+      <SiteControls state={state} tab={tab} busy={busy} change={change} message={siteMessage}/>
+    </section>}
   </section>;
 }

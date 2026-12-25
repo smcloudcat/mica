@@ -115,11 +115,14 @@ export function SiteControls({state,tab,busy,change,message}:Props) {
       <p>仅影响之后的请求。要停止现有采集，请关闭或刷新同源网页。</p>
     </>}
     <hr/>
-    <p>{!state.siteClearAvailable?'当前系统 WebView 不支持按站点清理。不会改为清空全部数据。':android?
-      '系统按站点清理，包括同一主域及其子域的数据和 Cookie，可能导致退出登录。':
-      '仅清理当前来源的本地存储、数据库和离线数据。不删除 Cookie、HTTP 缓存、历史或权限，不保证退出登录。'}</p>
-    <button className="subtle" disabled={busy||!state.siteClearAvailable} data-testid="clear-site" onClick={()=>void change('clearSiteData')}>
-      <Trash2 size={15}/>{android?'清理站点数据…':'清理本站本地数据…'}</button>
-    {message && <p role="status" data-testid="site-message">{message}</p>}
+    <div className="tool-danger" data-testid="site-danger">
+      <strong>清理站点数据</strong>
+      <p>{!state.siteClearAvailable?'当前系统 WebView 不支持按站点清理。不会改为清空全部数据。':android?
+        '系统按站点清理，包括同一主域及其子域的数据和 Cookie，可能导致退出登录。':
+        '仅清理当前来源的本地存储、数据库和离线数据。不删除 Cookie、HTTP 缓存、历史或权限，不保证退出登录。'}</p>
+      <button className="subtle danger-button" disabled={busy||!state.siteClearAvailable} data-testid="clear-site" onClick={()=>void change('clearSiteData')}>
+        <Trash2 size={15}/>{android?'清理站点数据…':'清理本站本地数据…'}</button>
+      {message && <p role="status" data-testid="site-message">{message}</p>}
+    </div>
   </section>;
 }

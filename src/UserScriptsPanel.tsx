@@ -234,27 +234,18 @@ export default function UserScriptsPanel({
     });
   };
 
-  return (
-    <div className="scripts-panel" data-testid="scripts-panel">
-      <div className="panel-intro scripts-intro">
-        <p>用少量页面脚本，调整熟悉的网站。源码和配置只保存在本机。</p>
-        <span className="pill">{scripts.length} 个脚本 · {enabledCount} 个已启用</span>
-      </div>
-      <div className="script-warning" role="note">
-        <Shield size={19} />
-        <div>
-          <strong>只安装你信任并审阅过的脚本</strong>
-          <p>脚本可读取、修改或发送匹配网站中你能访问的数据。名称、描述和匹配范围由作者声明，不代表已通过安全审计。</p>
-        </div>
-      </div>
+  // 已有脚本时导入卡折叠为次级入口：摘要行已给出标题与提示，展开后不再重复标题。
+  const renderImportCard = (secondary: boolean) => (
       <div className="settings-card script-import-card">
-        <div className="card-heading">
-          <span className="feature-icon"><FileCode2 size={20} /></span>
-          <div>
-            <h3>导入用户脚本</h3>
-            <p>先查看源码，再预览范围；安装前由原生应用再次确认。</p>
+        {!secondary && (
+          <div className="card-heading">
+            <span className="feature-icon"><FileCode2 size={20} /></span>
+            <div>
+              <h3>导入用户脚本</h3>
+              <p>先查看源码，再预览范围；安装前由原生应用再次确认。</p>
+            </div>
           </div>
-        </div>
+        )}
         <div className="script-source-tools">
           {platform !== "android" && (
             <>
@@ -357,6 +348,22 @@ export default function UserScriptsPanel({
         {error && <p className="script-feedback script-error-text" role="alert">{error}</p>}
         {message && <p className="script-feedback" role="status">{message}</p>}
       </div>
+  );
+
+  return (
+    <div className="scripts-panel" data-testid="scripts-panel">
+      <div className="panel-intro scripts-intro">
+        <p>用少量页面脚本，调整熟悉的网站。源码和配置只保存在本机。</p>
+        <span className="pill">{scripts.length} 个脚本 · {enabledCount} 个已启用</span>
+      </div>
+      <div className="script-warning" role="note">
+        <Shield size={19} />
+        <div>
+          <strong>只安装你信任并审阅过的脚本</strong>
+          <p>脚本可读取、修改或发送匹配网站中你能访问的数据。名称、描述和匹配范围由作者声明，不代表已通过安全审计。</p>
+        </div>
+      </div>
+      {!scripts.length && renderImportCard(false)}
       <div className="section-heading scripts-list-heading">
         <h2>已安装脚本 <span>{scripts.length.toString().padStart(2, "0")}</span></h2>
         <span className="muted" data-testid="script-enabled-count">{enabledCount} 个已启用</span>
@@ -420,6 +427,12 @@ export default function UserScriptsPanel({
             </article>
           ))}
         </div>
+      )}
+      {scripts.length > 0 && (
+        <details className="script-import-secondary" data-testid="script-import-secondary">
+          <summary>导入用户脚本<span className="muted">查看源码、预览范围后再安装</span></summary>
+          {renderImportCard(true)}
+        </details>
       )}
       <div className="info-note script-runtime-note">
         <Shield size={17} />
