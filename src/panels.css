@@ -115,6 +115,7 @@
 .download-advanced-hint { flex-basis: 100%; font-size: var(--font-size-xs); line-height: 1.6; color: var(--color-text-muted); }
 
 /* —— 连接与订阅 —— */
+.proxy-status p { font-size: var(--font-size-sm); line-height: 1.6; color: var(--color-text-secondary); }
 .proxy-status > div > span { font-size: var(--font-size-xs); color: var(--color-text-secondary); }
 .proxy-node-bar { display: flex; justify-content: flex-end; margin-top: var(--space-2); }
 .proxy-add { margin-top: var(--space-4); padding: 0 var(--space-4); }
