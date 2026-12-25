@@ -2416,12 +2416,10 @@ async function getUpdate() {
   const bytes = await readBodyLimited(response, 1024 * 1024);
   return parseReleaseUpdate(JSON.parse(bytes.toString("utf8")), current);
 }
-// 0.8.1：备份导出整理与口令派生移到独立线程，主进程只选文件并收结果。
-function buildBackupInWorker(input, categories, encrypted, passphrase) {
+// 0.8.1：备份导出整理、口令派生与导入解密校验都移到独立线程，主进程只选文件并收结果。
+function runBackupWorker(workerData) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, "backup-worker.cjs"), {
-      workerData: { input, categories, encrypted, passphrase },
-    });
+    const worker = new Worker(path.join(__dirname, "backup-worker.cjs"), { workerData });
     let settled = false;
     const finish = (fn, value) => {
       if (settled) return;
@@ -2430,15 +2428,19 @@ function buildBackupInWorker(input, categories, encrypted, passphrase) {
       worker.terminate().catch(() => {});
       fn(value);
     };
-    const timer = setTimeout(() => finish(reject, new Error("备份生成超时，请重试")), 120000);
+    const timer = setTimeout(() => finish(reject, new Error("备份处理超时，请重试")), 120000);
     worker.once("message", (message) => {
       if (message && message.ok) finish(resolve, message);
-      else finish(reject, new Error(message && message.error ? message.error : "备份生成失败"));
+      else finish(reject, new Error(message && message.error ? message.error : "备份处理失败"));
     });
-    worker.once("error", (error) => finish(reject, new Error("备份生成失败：" + (error?.message || "未知错误"))));
-    worker.once("exit", (code) => { if (!settled && code !== 0) finish(reject, new Error("备份生成失败")); });
+    worker.once("error", (error) => finish(reject, new Error("备份处理失败：" + (error?.message || "未知错误"))));
+    worker.once("exit", (code) => { if (!settled && code !== 0) finish(reject, new Error("备份处理失败")); });
   });
 }
+const buildBackupInWorker = (input, categories, encrypted, passphrase) =>
+  runBackupWorker({ op: "export", input, categories, encrypted, passphrase });
+const parseBackupInWorker = async (raw, passphrase) =>
+  (await runBackupWorker({ op: "parse", raw, passphrase })).preview;
 // Dry-run merge against current local data for the restore "预览差异" step.
 function backupDiff(data) {
   const plan = backupFormat.mergeBackup({
@@ -2797,20 +2799,20 @@ async function dispatch(action, payload = {}) {
       try { head = JSON.parse(raw); } catch { backupIO.clear(); throw new Error("备份文件不是有效的 JSON"); }
       if (head?.format === backupFormat.ENCRYPTED_FORMAT) return { token, encrypted: true, needsPassphrase: true };
       try {
-        const preview = backupFormat.parseBackup(raw);
+        const preview = await parseBackupInWorker(raw);
         return { token, encrypted: false, needsPassphrase: false, exported: preview.exported,
           version: preview.data.version || '', counts: preview.counts, diff: backupDiff(preview.data) };
       } catch (error) { backupIO.clear(); throw error; }
     }
     case "previewBackup": {
       const raw = backupIO.take(payload.token, false);
-      const preview = backupFormat.parseBackup(raw, payload.passphrase);
+      const preview = await parseBackupInWorker(raw, payload.passphrase);
       return { token: payload.token, encrypted: preview.encrypted, exported: preview.exported,
         version: preview.data.version || '', counts: preview.counts, diff: backupDiff(preview.data) };
     }
     case "applyBackup": {
       const raw = backupIO.take(payload.token, true);
-      const preview = backupFormat.parseBackup(raw, payload.passphrase);
+      const preview = await parseBackupInWorker(raw, payload.passphrase);
       const categories = Array.isArray(payload.categories) ? payload.categories : [];
       const errors = {};
       // Check each new script offline before reserving space. Parsed local scripts
