@@ -7,6 +7,9 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
+import { Button } from "./ui/Button";
+import { Notice } from "./ui/Notice";
+import { EmptyState, ErrorState, OfflineBanner, SlowLoadProgress, classifyConnectionCause } from "./ui/State";
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -17,13 +20,13 @@ import {
   ChevronRight,
   CircleHelp,
   Clock3,
-  Cloud,
   Copy,
   Download as DownloadIcon,
   Ellipsis,
   FolderOpen,
   Globe2,
   History,
+  Info,
   KeyRound,
   Home,
   LayoutGrid,
@@ -189,23 +192,6 @@ function IconButton({
     </button>
   );
 }
-function Empty({
-  icon,
-  title,
-  description,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="empty">
-      <span>{icon}</span>
-      <h3>{title}</h3>
-      <p>{description}</p>
-    </div>
-  );
-}
 function Landscape() {
   return (
     <svg
@@ -341,6 +327,21 @@ export default function App() {
     return () => desktop.removeEventListener('change', close);
   }, [drawer, state.platform]);
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
+  // 需要重试或处理的失败不用 toast 承载：就地持久显示，直到关闭或下一次操作成功。
+  const [actionError, setActionError] = useState<string | null>(null);
+  // 在线状态供「断」横幅区分网络原因：离线事件比错误文案更早、更可靠。
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", down);
+    return () => {
+      window.removeEventListener("online", up);
+      window.removeEventListener("offline", down);
+    };
+  }, []);
   const currentTabId = useRef("");
   const [matchesOpen, setMatchesOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -366,6 +367,10 @@ export default function App() {
   const busyLock = useRef(false);
   const active = state.tabs.find((t) => t.id === state.activeId);
   const home = !active || active.url === "mica://newtab";
+  const pageErrorCause = !home && !panel && active?.error
+    ? classifyConnectionCause(active.error, { proxyEnabled: state.proxy.enabled, online })
+    : null;
+  const pageLoading = !home && !panel && !!active?.loading;
   const resolvedTheme = state.settings.theme === "system"
     ? systemDark ? "dark" : "light"
     : state.settings.theme;
@@ -464,13 +469,16 @@ export default function App() {
     async (action: string, payload: Record<string, unknown> = {}) => {
       const origin = currentTabId.current;
       try {
-        return await bridge.invoke(action, payload);
+        const result = await bridge.invoke(action, payload);
+        if (currentTabId.current === origin) setActionError(null);
+        return result;
       } catch (error) {
-        notify(error instanceof Error ? error.message : "操作未完成，请重试", origin);
+        if (currentTabId.current === origin)
+          setActionError(error instanceof Error ? error.message : "操作未完成，请重试");
         return undefined;
       }
     },
-    [notify],
+    [],
   );
   useEffect(() => {
     let alive = true;
@@ -481,7 +489,7 @@ export default function App() {
         if (alive && !receivedSnapshot && data && typeof data === "object" && "tabs" in data)
           setState(normalizeSnapshot(data as Snapshot));
       })
-      .catch((error) => { if (alive && !receivedSnapshot) notify(String(error)); });
+      .catch((error) => { if (alive && !receivedSnapshot) setActionError(String(error)); });
     const unsubscribe = bridge.onEvent((event) => {
       if (!alive) return;
       if (event.type === "snapshot") {
@@ -526,6 +534,7 @@ export default function App() {
   useLayoutEffect(() => {
     currentTabId.current = state.activeId;
     setToast(previous => previous?.tabId === null ? previous : null);
+    setActionError(null);
     setSearch("");
     setDownloadUrl("");
   }, [state.activeId]);
@@ -1069,6 +1078,17 @@ export default function App() {
           )}
         </header>
 
+        {actionError && (
+          <div className="action-error" data-testid="action-error">
+            <Notice
+              tone="error"
+              title="操作未完成"
+              actions={<Button variant="ghost" onClick={() => setActionError(null)}>关闭</Button>}
+            >
+              {actionError}
+            </Notice>
+          </div>
+        )}
         {finding && active && <FindBar key={documentKey} page={pageBinding(state, active)} inputRef={findRef}
           close={() => setFindPage("")} />}
         <div className="page-area">
@@ -1102,20 +1122,30 @@ export default function App() {
               openPanel={openPanel} invoke={invoke} greeting={greeting} landscape={<Landscape />}
               icons={icons} onEditing={setStartEditing} openCustomize={startAutoEdit} onCustomizeOpened={() => setStartAutoEdit(false)} />
           )}
+          {!home && !panel && active?.error && pageErrorCause && (
+            <OfflineBanner
+              cause={pageErrorCause}
+              onRetry={() => void invoke("reload")}
+            />
+          )}
+          {!home && !panel && (
+            <SlowLoadProgress
+              loading={pageLoading}
+              onStop={() => {
+                if (active) void invoke("reload", { tabId: active.id, expectedUrl: active.url, stop: true });
+              }}
+            />
+          )}
           {!home && !panel && active?.error && (
             <div className="page-error">
-              <Empty
-                icon={<Cloud size={35} />}
-                title="这次没能抵达"
-                description={active.error}
+              <ErrorState
+                reason={active.error}
+                cause={pageErrorCause}
+                onRetry={() => void invoke("reload")}
+                secondaryAction={
+                  <Button variant="ghost" onClick={() => openPanel("proxy")}>检查连接设置</Button>
+                }
               />
-              <button className="primary" onClick={() => void invoke("reload")}>
-                <RefreshCw size={16} />
-                重新加载
-              </button>
-              <button className="subtle" onClick={() => openPanel("proxy")}>
-                检查连接设置
-              </button>
             </div>
           )}
           {panel && (
@@ -1251,7 +1281,7 @@ export default function App() {
                       </div>
                     </details>
                     <div className="info-note">
-                      <Shield size={16} />
+                      <Info size={16} />
                       <span>文件保存到本机下载目录。下载时需保持应用运行；Android 后台保活将在后续版本增强。</span>
                     </div>
                   </>
@@ -1310,7 +1340,7 @@ export default function App() {
                 return (
                   <>
                     <div className={`proxy-status ${connected ? "is-connected" : ""}`} data-testid="proxy-status">
-                      <div className="large-shield"><ShieldCheck size={32} /></div>
+                      <div className="proxy-mark"><Globe2 size={32} /></div>
                       <div>
                         <h2>{connected ? "已连接" : "未连接"}</h2>
                         <p>{connected ? `当前节点：${state.proxy.node || "Mica"}`
@@ -1378,7 +1408,7 @@ export default function App() {
                       </>
                     )}
                     <div className="info-note">
-                      <Shield size={16} />
+                      <Info size={16} />
                       <span>不修改系统代理，不接管其他 App。不保证 WebRTC／UDP 匿名性；这不是 VPN，也不是匿名浏览器。</span>
                     </div>
                   </>

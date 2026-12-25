@@ -53,7 +53,11 @@ select {
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
-select:focus-visible {
+select:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="switch"]:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 3px;
 }
@@ -347,7 +351,7 @@ button:active:not(:disabled) {
   align-items: center;
   gap: 7px;
   width: 100%;
-  min-height: 30px;
+  min-height: var(--touch-windows);
   padding: 0 8px;
   border-radius: var(--radius-sm);
   font-size: var(--font-size-2xs);
@@ -579,7 +583,7 @@ button:active:not(:disabled) {
 }
 .window-close:hover {
   background: #d8666a !important;
-  color: var(--color-on-accent);
+  color: var(--color-on-strong);
 }
 .green {
   color: #74a18e;
@@ -1359,7 +1363,7 @@ button:active:not(:disabled) {
   background: linear-gradient(110deg, #e6ecf6b0, #f8fafca0);
   margin-bottom: 23px;
 }
-.large-shield {
+.proxy-mark {
   width: 62px;
   height: 68px;
   display: grid;
@@ -1782,6 +1786,12 @@ select {
 .page-error > .subtle {
   margin-top: 12px;
 }
+/* 操作失败：内联持久提示（B6），不用 4 秒 toast 吞掉需要处理的失败 */
+.action-error {
+  flex: none;
+  padding: var(--space-2) var(--space-3) 0;
+}
+.action-error .ui-notice { align-items: center; }
 .toast {
   position: fixed;
   left: calc(50% + 90px);
@@ -1858,7 +1868,7 @@ select {
   border-color: #8096b51c;
 }
 [data-theme="dark"] .address-bar kbd {
-  background: #ffffff05;
+  background: var(--color-edge-highlight);
   border-color: #ffffff06;
 }
 [data-theme="dark"] .hero {
@@ -1884,8 +1894,8 @@ select {
   background: linear-gradient(110deg, #2d3c51, #2b3441);
   border-color: var(--color-edge-highlight);
 }
-[data-theme="dark"] .large-shield {
-  background: #ffffff05;
+[data-theme="dark"] .proxy-mark {
+  background: var(--color-edge-highlight);
   border-color: var(--color-edge-highlight);
 }
 [data-theme="dark"] .info-note {
@@ -2357,12 +2367,12 @@ select {
     gap: 12px;
     flex-wrap: wrap;
   }
-  .large-shield {
+  .proxy-mark {
     height: 52px;
     width: 48px;
     border-radius: 15px;
   }
-  .large-shield svg {
+  .proxy-mark svg {
     width: 26px;
   }
   .proxy-status h2 {
@@ -2609,7 +2619,7 @@ select {
   color: #6d7e96;
 }
 .primary {
-  background: #526f98;
+  background: var(--color-accent);
   border-color: #4c688e;
 }
 .primary:hover:not(:disabled) {
@@ -2825,7 +2835,7 @@ select {
 }
 .script-error-text,
 .danger-button {
-  color: #a24349;
+  color: var(--color-danger);
 }
 .script-list {
   display: flex;
@@ -2975,10 +2985,6 @@ select {
   border-color: #79535b;
   color: #ebbbc1;
 }
-[data-theme="dark"] .script-error-text,
-[data-theme="dark"] .danger-button {
-  color: #f0a7af;
-}
 [data-theme="dark"] .hero {
   filter: none;
   background: #2b3547;
@@ -3112,8 +3118,8 @@ select {
   font-weight: 600;
 }
 .private-badge {
-  background: #654882;
-  color: var(--color-on-accent);
+  background: var(--color-private);
+  color: var(--color-on-strong);
   border-radius: 7px;
   font-size: 10px;
   padding: 4px 7px;
@@ -3143,7 +3149,7 @@ select {
 .private-home h1 { font-weight: 550; font-size: clamp(24px, 3vw, 36px); letter-spacing: .02em; }
 .private-home p, .privacy-panel p { line-height: 1.85; color: var(--sub); font-size: 13px; }
 .private-home .hero-search { margin: 0; width: 100%; max-width: none; }
-.private-home .hero-search button { background: #654882; color: white; }
+.private-home .hero-search button { background: var(--color-private); color: var(--color-on-strong); }
 .private-home .hero-search input { color: var(--text); }
 .private-home .hero-search { background: var(--solid); border-color: var(--line); }
 .private-home .privacy-actions { margin-top: 3px; }
@@ -3159,7 +3165,7 @@ select {
 .privacy-panel .privacy-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; color: #377861; font-size: 12px; }
 .privacy-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; }
 .privacy-actions button, .privacy-panel .subtle { min-height: 38px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
-.privacy-panel .private-action { background: #654882; border-color: #654882; }
+.privacy-panel .private-action { background: var(--color-private); border-color: var(--color-private); }
 .privacy-editor { border-top: 1px solid var(--line); padding-top: 18px; }
 .privacy-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .privacy-inputs label { font-size: 13px; font-weight: 600; }
@@ -3244,7 +3250,7 @@ select {
 .backup-categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
 .backup-categories label { display: flex; align-items: center; gap: 7px; font-size: 12px; }
 .backup-categories small { color: var(--sub); }
-.backup-status { margin-top: 10px; font-size: 12px; color: #2f7d5b; }
+.backup-status { margin-top: 10px; font-size: 12px; color: var(--color-success); }
 .backup-error { margin-top: 10px; font-size: 12px; color: #c24646; }
 .library-filter { margin-top: 20px; }
 .library-search,.library select,.library-edit input { min-width: 0; border: 1px solid var(--line); background: var(--solid); border-radius: 10px; padding-inline: 13px; height: 44px; font-size: 13px; }
@@ -3262,7 +3268,7 @@ select {
 .library .collection-item em svg { vertical-align: -2px; color: inherit; }
 .library .icon-btn svg { color: var(--sub); }
 .library-check { order: -1; margin-left: 6px; cursor: pointer; }
-.library-check input { accent-color: #526f98; width: 17px; height: 17px; cursor: pointer; }
+.library-check input { accent-color: var(--color-accent); width: 17px; height: 17px; cursor: pointer; }
 .library-day { font-size: 13px; font-weight: 600; margin: 9px 0 3px; }
 .library-edit,.library-prompt { padding: 18px; border: 1px solid var(--line); background: var(--surface); border-radius: 12px; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
 .library-edit { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
@@ -3271,15 +3277,13 @@ select {
 .library-edit small,.library-prompt small { color: var(--sub); }
 .library-prompt { background: var(--accent-soft); margin-bottom: 18px; }
 .library-prompt .library-actions { margin-top: 13px; }
-.library .destructive { background: #a34345; border-color: #a34345; }
-.library .destructive:hover:not(:disabled) { background: #8b3438; }
+.library .destructive { background: var(--color-danger-soft); border-color: var(--color-danger); color: var(--color-danger); }
+.library .destructive:hover:not(:disabled) { background: var(--color-danger-soft); filter: brightness(0.96); }
 .dns-setting-row { flex-direction: column; align-items: stretch; gap: 14px; }
 .dns-setting-row .dns-controls { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; }
 .dns-setting-row .dns-controls input { width: 100%; box-sizing: border-box; height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 14px; }
-.setting-row .dns-message-ok { color: #1d6b4a; font-size: 12px; font-weight: 500; }
-.setting-row .dns-message-error { color: #b3261e; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
-[data-theme="dark"] .setting-row .dns-message-ok, .app.theme-dark .setting-row .dns-message-ok { color: #89dfbc; }
-[data-theme="dark"] .setting-row .dns-message-error, .app.theme-dark .setting-row .dns-message-error { color: #ffb4ab; }
+.setting-row .dns-message-ok { color: var(--color-success); font-size: 12px; font-weight: 500; }
+.setting-row .dns-message-error { color: var(--color-danger); font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
 .dns-setting-row .dns-presets { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-start; }
 .dns-presets button { padding: 4px 9px; font-size: 12px; }
 .library-move { display: inline-flex; align-items: center; gap: 6px; }
@@ -3317,4 +3321,52 @@ select {
     transition: none !important;
     animation: none !important;
   }
+}
+
+
+/* B6：开关的可点区域达到 36（桌面）／48（Android），轨道与滑块仍保持 38×24 的视觉尺寸。
+   只引用 tokens.css 的变量，不新增色值字面量。 */
+.toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 50px;
+  height: var(--touch-windows);
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+.platform-android .toggle { width: 60px; height: var(--touch-android); }
+.toggle::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 38px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-text-muted) 38%, transparent);
+  transition: background-color 0.15s ease;
+}
+.toggle i {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  transform: translateX(-7px);
+  background: var(--color-on-accent);
+  box-shadow: 0 1px 2px var(--color-line);
+  transition: transform 0.15s ease;
+}
+.toggle.on { background: transparent; }
+.toggle.on::before { background: var(--color-accent); }
+.toggle.on i { transform: translateX(7px); }
+.toggle:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.toggle:disabled { opacity: 0.5; cursor: default; }
+[data-theme="dark"] .toggle,
+[data-theme="dark"] .toggle.on { background: transparent; }
+@media (prefers-reduced-motion: reduce) {
+  .toggle::before, .toggle i { transition: none; }
 }

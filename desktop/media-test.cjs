@@ -266,7 +266,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('[data-testid="save-png"]')`);
     await clickText('.tool-action', '视频画中画');
-    await wait(`document.querySelector('.toast')?.textContent.includes('未找到可用视频')`);
+    await wait(`document.querySelector('[data-testid="action-error"]')?.textContent.includes('未找到可用视频')`);
     await click('[aria-label="返回浏览"]');
     await wait(`!document.querySelector('.panel-page')`);
     console.log('MICA_MEDIA_VIDEO_OK sample=null pip=refused seek=validated');
@@ -395,7 +395,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.ok(state.tabs.find(tab => tab.id === formTab).view, 'refused sleep kept the view');
     await evaluate('(() => { window.confirm = () => true; return true; })()');
     await click(`.tab-card[data-tab-id="${formTab}"] [data-testid="tab-sleep"]`);
-    await wait(`document.querySelector('.toast')?.textContent.includes('含表单')`);
+    await wait(`document.querySelector('[data-testid="action-error"]')?.textContent.includes('含表单')`);
     assert.equal(snapshot().tabs.find(tab => tab.id === formTab)?.sleeping, false);
     await dispatch('closeTab', { id: formHome });
     await dispatch('closeTab', { id: formTab });

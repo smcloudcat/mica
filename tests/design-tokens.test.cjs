@@ -29,7 +29,7 @@ test('token scales match the 0.8.0 blueprint', () => {
 });
 
 test('theme-dependent color tokens exist in both themes; invariant ones are not duplicated', () => {
-  const invariant = ['--color-focus', '--color-on-accent'];
+  const invariant = ['--color-on-strong', '--color-private'];
   const themeKeys = Object.keys(light).filter(key => key.startsWith('--color-') || key === '--shadow-soft');
   for (const key of themeKeys) {
     if (invariant.includes(key)) {
@@ -41,6 +41,10 @@ test('theme-dependent color tokens exist in both themes; invariant ones are not 
   for (const key of Object.keys(dark)) {
     assert.ok(key in light, `深色块多出未在 :root 定义的令牌 ${key}`);
   }
+  assert.equal(light['--color-focus'], '#526f98', '浅色焦点环 B6 收口值');
+  assert.equal(dark['--color-focus'], '#8b9fbe', '深色焦点环保持高对比值');
+  assert.equal(light['--color-on-accent'], '#fff');
+  assert.equal(dark['--color-on-accent'], '#202630', '深色强调底为浅色，主按钮文字改用深色');
 });
 
 test('every var() in stylesheets resolves to a defined token', () => {
@@ -75,7 +79,7 @@ test('shared components use tokens only — no raw colors in ui.css', () => {
 test('color literal ratchet: legacy stylesheets only go down', () => {
   // 上限 = 当前实测数量，只降不升；新增界面一律用 tokens.css 变量，不抬高上限
   const ceiling = {
-    'styles.css': 218,
+    'styles.css': 200,
     'appearance.css': 0,
     'android-shell.css': 0,
     'panels.css': 0,
@@ -92,9 +96,27 @@ test('color literal ratchet: legacy stylesheets only go down', () => {
   }
 });
 
-test('contrast register: pass pairs meet thresholds, pending pairs keep a passing B6 target', () => {
+test('contrast close-out: all 23 registered pairs meet thresholds', () => {
   const rows = audit.audit();
+  assert.equal(rows.length, 23);
   assert.deepEqual(audit.check(rows), []);
-  assert.equal(rows.filter(row => row.pending).length, 7, '待收口条目变化时请同步更新报告与登记表');
+  assert.equal(rows.filter(row => !row.pass).length, 0, 'B6 收口后 23 对应全部达标');
   assert.ok(rows.some(row => row.label === '正文 / 页面底色' && row.theme === 'light' && row.value > 9.7));
+  const lightSecondary = rows.find(row => row.theme === 'light' && row.label === '次级文字 / 页面底色');
+  assert.ok(lightSecondary.value >= 5.1, '浅色次级文字收口后应 ≥ 5.1:1');
+  const darkButton = rows.find(row => row.theme === 'dark' && row.label === '主按钮文字 / 强调底');
+  assert.ok(darkButton.value >= 6.3, '深色主按钮文字收口后应 ≥ 6.3:1');
+});
+
+test('danger actions use soft background, danger text and danger border', () => {
+  const ui = strip(read('ui/ui.css'));
+  assert.match(
+    ui,
+    /\.ui-btn-danger\s*\{[^}]*background:\s*var\(--color-danger-soft\)[^}]*border-color:\s*var\(--color-danger\)[^}]*color:\s*var\(--color-danger\)/,
+    '共享危险按钮必须是浅底 + 危险色文字 + 描边',
+  );
+  const styles = read('styles.css');
+  assert.doesNotMatch(styles, /\.library \.destructive\s*\{[^}]*background:\s*#[0-9a-f]{3,8}/i, '旧危险按钮不能再写实心红底');
+  assert.match(styles, /\.library \.destructive\s*\{[^}]*background:\s*var\(--color-danger-soft\)[^}]*border-color:\s*var\(--color-danger\)[^}]*color:\s*var\(--color-danger\)/);
+  assert.match(styles, /\.danger-button\s*\{\s*color:\s*var\(--color-danger\)/, '遗留危险文字按钮改用危险色令牌');
 });

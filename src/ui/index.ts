@@ -12,3 +12,10 @@ export { Notice } from './Notice';
 export type { NoticeProps, NoticeTone } from './Notice';
 export { Overlay } from './Overlay';
 export type { OverlayProps, OverlayVariant } from './Overlay';
+export {
+  EmptyState, ErrorState, SlowLoadProgress, OfflineBanner,
+  classifyConnectionCause, CONNECTION_COPY, SLOW_HINT_MS, SLOW_STOP_MS,
+} from './State';
+export type {
+  EmptyStateProps, ErrorStateProps, SlowLoadProgressProps, OfflineBannerProps, ConnectionCause,
+} from './State';

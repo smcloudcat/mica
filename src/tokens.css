@@ -1,12 +1,13 @@
-/* Mica 0.8.0 设计令牌（B1 · 令牌层）
+/* Mica 0.8.0 设计令牌（B1 · 令牌层；B6 对比度收口）
    本文件只定义变量，不写组件样式；是间距、圆角、字号、触控与语义色的唯一来源。
 
    取值口径：
    - 间距 / 圆角 / 字号 / 触控：0.8.0 目标值（评审报告 09 节蓝本），B2 起逐屏引用；
-   - 语义色（浅色 / 深色）：与 f3d462a 现有渲染值逐项相等，属等价替换。
-     styles.css 里的旧变量（--bg / --surface / --text …）已改为引用本表；
-   - 状态色（成功 / 错误 / 警告）：取现有代码中已在使用的值，供共享件与后续面板统一引用；
-   - 对比度收口（B6）只改本文件的取值，不改选择器。当前比值见 scripts/contrast-audit.cjs。
+   - 语义色（浅色 / 深色）：B1 先与 f3d462a 逐项等价替换，B6 按 scripts/contrast-audit.cjs
+     的收口目标只改本文件取值，选择器不动；23 对登记配色全部达到 WCAG 2.x 阈值；
+   - 状态色（成功 / 错误 / 警告）：成功与错误取对比度达标值；危险操作统一用
+     「浅底 --color-danger-soft + 危险色文字 + 危险色描边」，不再用实心红底配白字；
+   - styles.css 里的旧变量（--bg / --surface / --text …）已改为引用本表。
 */
 
 :root {
@@ -48,20 +49,22 @@
   --icon-size-sm: 18px;
   --icon-size-md: 20px;
 
-  /* —— 语义色 · 浅色（= f3d462a 现值）—— */
+  /* —— 语义色 · 浅色（B6 对比度收口：次级 / 辅助 / 强调 / 焦点）—— */
   --color-bg: #f3f4f7;
   --color-canvas: #e8ecf2;
   --color-surface: rgba(255, 255, 255, 0.68);
   --color-solid: #fff;
   --color-line: rgba(111, 125, 147, 0.12);
   --color-text: #353e4d;
-  --color-text-secondary: #788292;
-  --color-text-muted: #939aa6;
-  --color-accent: #7b91b3;
+  --color-text-secondary: #59687c;
+  --color-text-muted: #636d7d;
+  --color-accent: #526f98;
   --color-accent-soft: #e8edf5;
   --color-sidebar: rgba(235, 238, 245, 0.8);
-  --color-focus: #8b9fbe;
+  --color-focus: #526f98;
   --color-on-accent: #fff;
+  --color-on-strong: #fff;
+  --color-private: #654882;
   --color-edge-highlight: #fff;
   --color-scrim: rgba(29, 37, 49, 0.32);
   --shadow-soft: 0 8px 30px rgba(60, 77, 110, 0.035);
@@ -75,7 +78,8 @@
   --color-warning-soft: #f5f0e6;
 }
 
-/* 深色主题：只覆盖需要随主题变化的令牌；--color-focus / --color-on-accent 两主题同值 */
+/* 深色主题：覆盖随主题变化的令牌；--color-on-strong / --color-private 两主题同值，只写在 :root。
+   深色主按钮文字改用深色 --color-on-accent（浅色强调底上白字对比不足）；焦点环沿用 #8b9fbe。 */
 :root[data-theme="dark"] {
   --color-bg: #202630;
   --color-canvas: #1d2531;
@@ -84,10 +88,12 @@
   --color-line: rgba(174, 190, 218, 0.09);
   --color-text: #ccd4e1;
   --color-text-secondary: #9aa9be;
-  --color-text-muted: #7d8a9e;
+  --color-text-muted: #9baac0;
   --color-accent: #90a9d0;
   --color-accent-soft: #303c50;
   --color-sidebar: rgba(32, 40, 54, 0.85);
+  --color-focus: #8b9fbe;
+  --color-on-accent: #202630;
   --color-edge-highlight: #ffffff05;
   --color-scrim: rgba(0, 0, 0, 0.55);
   --shadow-soft: 0 8px 30px #00000006;

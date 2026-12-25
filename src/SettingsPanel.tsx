@@ -20,7 +20,6 @@ import {
   Search,
   Settings2,
   Shield,
-  ShieldCheck,
   SlidersHorizontal,
   Sun,
   VenetianMask,
@@ -642,7 +641,7 @@ function NetworkSection({ state, invoke, invokeRaw, onOpenPanel }: {
         </div>
       </div>
       <div className="settings-card">
-        <h3><ShieldCheck size={18} />DNS</h3>
+        <h3><Globe2 size={18} />DNS</h3>
         <DnsSettings state={state} invoke={invokeRaw} />
       </div>
     </section>

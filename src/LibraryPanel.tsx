@@ -1,6 +1,7 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, ChevronRight, Clock3, Clapperboard, Folder, FolderPlus, Globe2, MoreHorizontal, Pencil, Repeat2, Search, Star, Trash2, X } from 'lucide-react';
 import { filterRecords, filterSearchQueries, historyGroup, label, PAGE_SIZE, previewImport, webAddress, type Order, type Range } from './library';
+import { EmptyState } from './ui/State';
 import type { Bookmark, Snapshot } from './types';
 
 type WatchTab = { count: number; enabled: boolean; node: ReactNode };
@@ -289,17 +290,19 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
     </div>}
     {message && <p role="status" className="library-message">{message}</p>}
     {!prompt && history && ((selection.indices.size > 0 && selection.revision !== revision) || (querySelection.indices.size > 0 && querySelection.revision !== queryRevision)) && <p role="status" className="library-message">列表已更新，请重新勾选。</p>}
-    {!activeMatches.length && <div className="empty library-empty" data-testid="library-empty">
-      <span>{queriesTab ? <Search size={30}/> : history ? <Clock3 size={30}/> : <Star size={30}/>}</span>
-      <h3>{emptyLibrary ? (queriesTab ? '还没有搜索记录' : history ? '还没有浏览足迹' : '还没有收藏') : '没有匹配的结果'}</h3>
-      <p>{emptyLibrary ? (queriesTab ? '在地址栏或首页搜索后，可在这里快速找回并管理搜索词。' : history ? '普通标签页的访问记录会显示在这里。' : '在普通网页点击地址栏的星标即可收藏，或从其他浏览器导入书签。') : '换个关键词，或重置筛选。'}</p>
-      {filtered && <button disabled={locked} className="subtle" onClick={resetAll}>重置筛选</button>}
-      {emptyLibrary && !history && !readOnly && <div className="library-empty-actions">
+    {!activeMatches.length && <EmptyState
+      className="library-empty"
+      testId="library-empty"
+      icon={queriesTab ? <Search size={30}/> : history ? <Clock3 size={30}/> : <Star size={30}/>}
+      title={emptyLibrary ? (queriesTab ? '还没有搜索记录' : history ? '还没有浏览足迹' : '还没有收藏') : '没有匹配的结果'}
+      description={emptyLibrary ? (queriesTab ? '在地址栏或首页搜索后，可在这里快速找回并管理搜索词。' : history ? '普通标签页的访问记录会显示在这里。' : '在普通网页点击地址栏的星标即可收藏，或从其他浏览器导入书签。') : '换个关键词，或重置筛选。'}
+      action={filtered ? <button disabled={locked} className="subtle" onClick={resetAll}>重置筛选</button> : undefined}
+      secondaryAction={emptyLibrary && !history && !readOnly ? <div className="library-empty-actions">
         <button className="primary" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入书签</button>
         <button className="subtle" data-testid="bookmark-current" disabled={locked || !canBookmarkCurrent}
           title={canBookmarkCurrent ? '把当前网页加入收藏' : '先打开一个普通网页'} onClick={() => onBookmarkCurrent?.()}><Star size={15}/>收藏当前页</button>
-      </div>}
-    </div>}
+      </div> : undefined}
+    />}
     {!history && !emptyLibrary && !!matches.length && <h3 className="library-list-title" data-testid="library-list-title">
       {activeFolder === null ? '全部收藏' : activeFolder === '' ? '未分类' : activeFolder}<small>{matches.length} 条</small>
     </h3>}

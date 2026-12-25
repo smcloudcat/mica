@@ -42,7 +42,16 @@ function loadTsx(file, modules, host) {
   return exports.default || exports;
 }
 
+// 宿主不递归渲染自定义组件；只展开共享空态桩（EmptyState），便于找其中的按钮。
+const EmptyStateStub = props => jsx('div', {
+  className: props.className, 'data-testid': props.testId,
+  children: [props.title, props.description, props.action, props.secondaryAction],
+});
+const expandStub = node => node && typeof node === 'object' && !Array.isArray(node) && node.type === EmptyStateStub
+  ? expandStub(EmptyStateStub(node.props || {})) : node;
+
 function walk(node, visit) {
+  node = expandStub(node);
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) { for (const child of node) walk(child, visit); return; }
   visit(node);
@@ -56,6 +65,7 @@ function findBy(node, predicate) {
 }
 
 const textOf = node => {
+  node = expandStub(node);
   if (node == null || typeof node !== 'object') return String(node ?? '');
   if (Array.isArray(node)) return node.map(textOf).join('');
   return textOf(node.props?.children);
@@ -71,7 +81,7 @@ const library = (() => {
 
 test('history reset restores date range and finds older records from the empty state', () => {
   const host = createHost();
-  const Panel = loadTsx('LibraryPanel.tsx', { './library': library }, host);
+  const Panel = loadTsx('LibraryPanel.tsx', { './library': library, './ui/State': { EmptyState: EmptyStateStub } }, host);
   const fourDaysAgo = Date.now() - 4 * 86400000;
   const state = {
     platform: 'windows', activeId: 't1', historyRevision: 1, bookmarkRevision: 1, searchQueryRevision: 0,

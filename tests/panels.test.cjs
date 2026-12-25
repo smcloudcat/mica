@@ -70,7 +70,11 @@ function loadModule(file, host) {
 const src = file => path.join(__dirname, '../src', file);
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
 
+// 测试宿主不递归渲染自定义组件；只展开无钩子的共享件（EmptyState），保持旧断言可用。
+const expandState = node => node && typeof node === 'object' && !Array.isArray(node)
+  && typeof node.type === 'function' && node.type.name === 'EmptyState' ? node.type(node.props || {}) : node;
 function walk(node, visit) {
+  node = expandState(node);
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) { for (const child of node) walk(child, visit); return; }
   visit(node);
@@ -82,6 +86,7 @@ function findBy(node, predicate) {
   return found;
 }
 const textOf = node => {
+  node = expandState(node);
   if (node == null || typeof node === 'boolean') return '';
   if (typeof node !== 'object') return String(node);
   if (Array.isArray(node)) return node.map(textOf).join('');

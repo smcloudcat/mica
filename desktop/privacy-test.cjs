@@ -733,7 +733,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await click('[data-testid="open-privacy"]');
     await typeDraft('[aria-label="自定义拦截"]','draft.example');
     await click('.new-tab:not(.private-new)');
-    await wait(`document.querySelector('.toast')?.textContent.includes('40')`);
+    await wait(`document.querySelector('[data-testid="action-error"]')?.textContent.includes('40')`);
     assert.equal(await evaluate(`document.querySelector('[aria-label="自定义拦截"]')?.value`),'draft.example');
     await click('[aria-label="返回浏览"]');
     for (const id of extra.reverse()) await dispatch('closeTab',{id});

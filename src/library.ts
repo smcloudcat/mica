@@ -21,12 +21,18 @@ export function webAddress(input: unknown) {
 
 const fold = (value: string) => value.normalize('NFKC').toLowerCase();
 const terms = (query: string) => fold(query).trim().split(/\s+/).filter(Boolean);
+// 同一份快照内重复输入时，条目的折叠文本不变：按条目对象缓存，避免每次按键重复 NFKC + 解码。
+const searchableCache = new WeakMap<object, string>();
 function searchable(item: Pick<Bookmark, 'title' | 'url' | 'folder'>) {
+  const cached = searchableCache.get(item);
+  if (cached !== undefined) return cached;
   let address = item.url;
   if (address.includes('%')) {
     try { address += ' ' + decodeURIComponent(address); } catch { /* Keep the literal URL searchable. */ }
   }
-  return fold(`${item.title} ${address} ${item.folder ?? ''}`);
+  const value = fold(`${item.title} ${address} ${item.folder ?? ''}`);
+  searchableCache.set(item, value);
+  return value;
 }
 
 export type Suggestion = { url: string; title: string; source: 'tab' | 'bookmark' | 'history' | 'query'; tabId?: string; query?: string; time?: number };

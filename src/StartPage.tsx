@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp,
-  Download, ImagePlus, LayoutGrid, Minus, Palette, Pencil, Plus, RotateCcw, Search, ShieldCheck,
+  Download, Globe2, ImagePlus, LayoutGrid, Minus, Palette, Pencil, Plus, RotateCcw, Search,
   Star, Trash2, Undo2, X,
 } from 'lucide-react';
 import { bridge } from './bridge';
@@ -122,7 +122,7 @@ export function StartPage({ state, search, setSearch, navigate, switchTo, openPa
       </section>
       <div className="start-tools">
         <button data-testid="start-proxy" onClick={() => openPanel('proxy')} data-connected={state.proxy.enabled}>
-          <ShieldCheck size={21} /><span>连接与订阅<small>{state.proxy.enabled ? '代理已连接' : '代理未连接'}</small></span><ChevronRight size={16} />
+          <Globe2 size={21} /><span>连接与订阅<small>{state.proxy.enabled ? '代理已连接' : '代理未连接'}</small></span><ChevronRight size={16} />
         </button>
         <button data-testid="start-downloads" onClick={() => openPanel('downloads')}>
           <Download size={21} /><span>下载中心<small>{downloading ? `${downloading} 个任务下载中` : '暂无进行中的任务'}</small></span><ChevronRight size={16} />
