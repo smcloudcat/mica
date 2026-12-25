@@ -11,19 +11,46 @@
   --tw-danger: #f0a7af;
 }
 
-/* Keep the workspace commands reachable even when the tab list is long. */
+/* 侧栏顶段：新建 + 标签搜索；中段标签列表是唯一滚动区；命令保持可达 */
+.tw-side-top { flex: none; display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
+.tw-side-row { display: flex; align-items: center; gap: 4px; }
+.tw-side-row .tw-new { flex: 1; min-width: 0; justify-content: flex-start; }
+.tw-tool {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--touch-windows); height: var(--touch-windows);
+  border-radius: var(--radius-sm); color: var(--sub);
+}
+.tw-tool:hover:enabled { background: var(--tw-hover); color: var(--text); }
+.tw-side-row .private-new { color: var(--tw-violet); }
+.tw-search {
+  display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 4px 0 9px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--color-solid);
+  color: var(--sub);
+}
+.tw-search:focus-within { border-color: var(--color-focus); box-shadow: 0 0 0 1px var(--color-focus); color: var(--text); }
+.tw-search input { flex: 1; min-width: 0; height: 30px; border: 0; outline: 0; background: none; font-size: var(--font-size-xs); color: var(--color-text); }
+.tw-search input::placeholder { color: var(--color-text-muted); }
+.tw-search-clear { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--sub); }
+.tw-search-clear:hover { background: var(--tw-hover); color: var(--text); }
+.tw-empty { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px 8px; font-size: var(--font-size-xs); color: var(--sub); }
+.tw-empty p { margin: 0; overflow-wrap: anywhere; }
+.tw-empty button { min-height: 32px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--tw-blue); font-size: var(--font-size-xs); }
+.tw-empty button:hover { background: var(--tw-hover); }
 .section-label.tw-header {
   flex-shrink: 0;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
-  margin: -10px 0 6px;
-  padding: 0 2px 0 8px;
+  margin: 0 0 2px;
+  padding: 0 2px 0 6px;
   color: var(--sub);
   letter-spacing: .8px;
   white-space: nowrap;
+  min-height: 20px;
 }
-.tw-header > span { margin-right: auto; font-variant-numeric: tabular-nums; }
+.section-label.tw-header > span { margin-right: 0; font-variant-numeric: tabular-nums; }
+.section-label.tw-header > .tw-title { font-weight: 600; }
+.section-label.tw-header > .tw-count { margin-right: auto; }
 .tw-header button, .tw-summary button, .tw-card-tools button, .tw-card-tools .tw-private {
   display: inline-flex;
   align-items: center;
@@ -41,10 +68,9 @@
   letter-spacing: 0;
   color: var(--tw-blue);
 }
-.tab-list.tw-list { min-height: 46px; overflow-x: hidden; scrollbar-color: var(--accent) transparent; }
-.tw-list:has(.tab-row + .tab-row) { min-height: 92px; }
+.tab-list.tw-list { min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-color: var(--accent) transparent; }
 .tw-list .tab-row { padding-right: 3px; position: relative; user-select: none; }
-.tw-list .tab-row > button:first-child { padding: 10px 6px 10px 9px; gap: 8px; border-radius: 8px; }
+.tw-list .tab-row > button:first-child { padding: 6px 6px 6px 8px; gap: 8px; border-radius: 8px; min-height: 40px; }
 .tw-list .tab-row[draggable="true"] > button:first-child { cursor: grab; }
 .tw-list .tab-row[draggable="true"] > button:first-child:active { cursor: grabbing; }
 .tw-list .tab-row:not(.active):hover { background: var(--tw-hover); }
@@ -54,8 +80,8 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 30px;
+  width: 32px;
+  height: 36px;
   padding: 0;
   border-radius: 6px;
   color: var(--sub);
@@ -77,14 +103,11 @@
 }
 .tw-list [data-drop="before"]::after { top: 0; }
 .tw-list [data-drop="after"]::after { bottom: 0; }
-.tw-create { flex-shrink: 0; }
-.tw-create .new-tab { border-radius: 8px; color: var(--sub); }
-.tw-create .private-new { color: var(--tw-violet); }
 .tw-list .tw-pin[aria-pressed="true"], .tw-card-tools .tw-pin[aria-pressed="true"] {
   color: var(--tw-blue);
   background: var(--accent-soft);
 }
-.tw-header button:hover:enabled, .tw-list .tw-pin:hover, .tw-create button:hover,
+.tw-header button:hover:enabled, .tw-list .tw-pin:hover, .tw-side-top button:hover:enabled,
 .tw-summary button:hover, .tw-card-tools button:hover:enabled, .tab-overview .subtle:hover:enabled {
   background: var(--tw-hover);
   color: var(--text);
@@ -164,3 +187,18 @@
   .section-label.tw-header { gap: 2px; padding-inline: 4px 0; letter-spacing: .5px; }
   .tw-header button { padding-inline: 3px; }
 }
+
+/* —— B2：标签概览整理模式 —— */
+.tw-actions .tw-organize-toggle { min-height: 42px; padding-inline: 12px; font-size: var(--font-size-xs); }
+.tw-organize {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin: 0 0 10px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--color-surface);
+}
+.tw-organize-count { margin-right: auto; font-size: var(--font-size-xs); font-weight: 600; color: var(--color-text); font-variant-numeric: tabular-nums; }
+.tw-organize .ui-btn { min-height: 36px; padding-inline: 10px; font-size: var(--font-size-xs); }
+.tw-organize-msg { flex-basis: 100%; font-size: var(--font-size-xs); color: var(--tw-blue); }
+.tw-organize-hint { margin-top: -2px; }
+.tw-check { flex: none; width: 18px; height: 18px; margin: 0 2px 0 4px; accent-color: var(--color-accent); cursor: pointer; }
+.tw-grid .tab-card.is-checked { border-color: var(--tw-blue); background: var(--color-solid); }
+.tw-list .tab-row .tw-audio { flex: none; display: grid; place-items: center; width: 28px; height: 36px; border-radius: 6px; color: var(--sub); }

@@ -41,6 +41,11 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await wait(`(${hit})(document.querySelector('${selector}'))`);
     await click(selector);
   };
+  const openMore = async () => {
+    if (!(await evaluate(`!!document.querySelector('[data-testid="more-menu"]')`)))
+      await click('[data-testid="more-menu-button"]');
+    await wait(`document.querySelector('[data-testid="more-menu"]')`);
+  };
   const waitForPage = async wc => {
     const end = Date.now() + 9000;
     while (Date.now() < end) {
@@ -195,7 +200,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     window.setMinimumSize(760,560);
     for (const width of winWidths) {
       await resize(width);
-      await layout('open-page-tools',width);
+      await layout('more-menu-button',width);
       const checks = await evaluate(`(() => {
         const visible = ${hit};
         const controls = [...document.querySelectorAll('.window-controls button')];
@@ -206,16 +211,32 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
           separate: boxes.every((a,i)=>boxes.slice(i+1).every(b=>a.right<=b.left || b.right<=a.left || a.bottom<=b.top || b.bottom<=a.top)),
           editable: visible(address) && !address.readOnly,
           desktop: !document.querySelector('.mobile-bottom'),
-          fits: document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('.window-controls,.toolbar-actions')].every(el=>el.scrollWidth<=el.clientWidth+1)
+          fits: document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('.window-controls,.toolbar-actions')].every(el=>el.scrollWidth<=el.clientWidth+1),
+          detail: { innerWidth, controls: controls.map(el => { const r=el.getBoundingClientRect(); const at=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); return { label: el.getAttribute('aria-label'), left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), hit: at?.closest('button')?.getAttribute('aria-label') || at?.className || null }; }) }
         };
       })()`);
-      for (const [name,ok] of Object.entries(checks)) assert.ok(ok, `Windows toolbar ${width}px: ${name}`);
+      for (const [name,ok] of Object.entries(checks)) assert.ok(ok, `Windows toolbar ${width}px: ${name} ${JSON.stringify(checks.detail)}`);
       await enterAddress(`layout-${width}`);
       await wait(`document.activeElement===document.querySelector('.address-bar input')`);
       await key('Escape');
       await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
     }
     console.log(`MICA_WINDOWS_TOOLBAR_OK controls=3 address=editable bottom=hidden widths=${winWidths.join(',')}`);
+    // More menu: trigger opens the menu, arrow keys move focus, Escape closes and returns focus.
+    await click('[data-testid="more-menu-button"]');
+    await wait(`document.querySelector('[data-testid="more-menu"]') && document.activeElement?.getAttribute('data-testid')==='more-proxy'`);
+    const moreNav = await evaluate(`(() => {
+      const items=[...document.querySelectorAll('[data-testid="more-menu"] [role="menuitem"]')];
+      const labels=items.map(el=>el.textContent.trim());
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+      const next=document.activeElement?.getAttribute('data-testid');
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+      return {labels,next};
+    })()`);
+    assert.deepEqual(moreNav.labels, ['连接与订阅','下载中心','页面工具','偏好设置']);
+    assert.equal(moreNav.next, 'more-downloads');
+    await wait(`!document.querySelector('[data-testid="more-menu"]') && document.activeElement?.getAttribute('data-testid')==='more-menu-button'`);
+    console.log('MICA_MORE_MENU_OK items=4 keyboard=arrows+escape focus=restored');
     // Isolated tab so stopping a slow stream never perturbs the /back reader fixture.
     const stopTabId = await dispatch('newTab', {isPrivate: false});
     const stopTab = activeTab();
@@ -234,12 +255,16 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await resize(1430,900);
     await wait('Math.abs(innerWidth-1430)<=3');
     await click('[data-testid="sidebar-toggle"]');
-    await wait(`document.querySelector('.app').classList.contains('sidebar-off') && document.querySelector('.sidebar').offsetWidth===0`);
+    await wait(`document.querySelector('.app').classList.contains('sidebar-off') && document.querySelector('.sidebar').offsetWidth===64`);
+    const rail = await evaluate(`(() => { const label=document.querySelector('.sidebar .nav-label'); return { labelWidth: Math.round(label.getBoundingClientRect().width), search: getComputedStyle(document.querySelector('.tw-search')).display, brandText: getComputedStyle(document.querySelector('.brand > span:nth-child(2)')).display }; })()`);
+    assert.ok(rail.labelWidth<=1 && rail.search==='none' && rail.brandText==='none', `collapsed sidebar keeps an icon rail: ${JSON.stringify(rail)}`);
+    console.log('MICA_SIDEBAR_RAIL_OK width=64 labels=hidden');
     await click('[data-testid="sidebar-toggle"]');
     await evaluate(`document.querySelector('[data-testid="sidebar-width"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))`);
     await wait(`document.querySelector('.sidebar').offsetWidth===252`);
     await evaluate(`document.querySelector('[data-testid="sidebar-width"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
     await wait(`document.querySelector('.sidebar').offsetWidth===244`);
+    await openMore();
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('[data-testid="open-translate"]')?.disabled`);
     await click('[data-testid="open-reader"]');
@@ -320,7 +345,9 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     try {
       dialog.showSaveDialog = async () => ({canceled:false,filePath:plainFile});
       dialog.showOpenDialog = async () => ({canceled:false,filePaths:[plainFile]});
-      await clickVisible('[aria-label="偏好设置"]');
+      await clickVisible('[data-testid="more-menu-button"]');
+      await wait(`document.querySelector('[data-testid="more-menu"]')`);
+      await clickVisible('[data-testid="more-settings"]');
       await backupClick('export-plain');
       await wait(`document.querySelector('[data-testid="backup-message"]')?.textContent.includes('已导出')`);
       const plain = JSON.parse(fs.readFileSync(plainFile,'utf8'));
@@ -415,6 +442,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       assert.ok(window.contentView.children[0].getBounds().y >= Math.floor(bottom),'native view covers find bar');
     }
     await click('[aria-label="关闭查找"]');
+    await openMore();
     await click('[data-testid="open-page-tools"]');
     await click('[data-testid="zoom-in"]');
     await wait(`document.querySelector('[data-testid="zoom-reset"]')?.textContent==='110%'`);
@@ -447,13 +475,32 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await resize(760,900);
     await wait('Math.abs(innerWidth-760)<=3');
     await clickVisible('.mobile-menu');
+    // Sidebar tab search in the drawer: filters rows, reports count, clears back.
+    await typeDraft('[data-testid="tab-search"]','no-such-tab');
+    await wait(`document.querySelector('[data-testid="tab-search-empty"]') && document.querySelectorAll('.tab-row').length===0`);
+    await click('[data-testid="tab-search-clear"]');
+    await wait(`document.querySelectorAll('.tab-row').length===3 && !document.querySelector('[data-testid="tab-search-empty"]') && document.querySelector('[data-testid="tab-search"]')?.value===''`);
+    await typeDraft('[data-testid="tab-search"]','Local');
+    await wait(`document.querySelectorAll('.tab-row').length===2 && document.querySelector('[data-testid="tab-count"]')?.textContent==='2/3'`);
+    await click('[data-testid="tab-search-clear"]');
+    await wait(`document.querySelector('[data-testid="tab-search"]')?.value==='' && document.querySelectorAll('.tab-row').length===3`);
+    console.log('MICA_TAB_SEARCH_OK filter=title empty=state clear=restored');
     await clickVisible('[data-testid="open-tab-overview"]');
     await layout('tab-overview',760);
     console.log('MICA_WINDOWS_OVERVIEW_OK width=760 entry=menu-sidebar');
+    const minimal = await evaluate(`({checks:document.querySelectorAll('.tw-check').length, tools:document.querySelectorAll('.tw-card-tools').length, close:document.querySelectorAll('[data-testid="tab-close"]').length})`);
+    assert.deepEqual(minimal, {checks:0, tools:0, close:3}, 'overview cards stay minimal before organize mode');
+    await click('[data-testid="tab-organize-toggle"]');
+    await wait(`document.querySelector('[data-testid="tab-organize-bar"]') && document.querySelectorAll('.tw-check').length===3`);
     await click('.tab-card[data-active="true"] [data-testid="tab-move-next"]');
     await wait(`document.querySelectorAll('.tab-card')[2]?.dataset.active==='true'`);
     await click('.tab-card[data-active="true"] [data-testid="tab-pin"]');
     await wait(`document.querySelector('.tab-card')?.dataset.pinned==='true'`);
+    await click('.tab-card[data-active="true"] .tw-check');
+    await wait(`document.querySelector('[data-testid="tab-selected-count"]')?.textContent==='已选 1 页'`);
+    await click('.tab-card[data-active="true"] .tw-check');
+    await wait(`document.querySelector('[data-testid="tab-selected-count"]')?.textContent==='已选 0 页'`);
+    console.log('MICA_TAB_ORGANIZE_OK mode=toggle select=count minimal-cards=true');
     assert.equal(activeTab().id,secondExtra);
     assert.equal(activeTab().view.webContents,extraView);
     assert.equal(JSON.parse(fs.readFileSync(dataPath('session.json'),'utf8')).tabs[0].id,secondExtra);
@@ -505,7 +552,8 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await typeDraft('.private-home input','private-draft-search');
     await click('[aria-label="刷新"]');
     await wait('document.querySelector(".toast")');
-    await click('[aria-label="连接与订阅"]');
+    await openMore();
+    await click('[data-testid="more-proxy"]');
     await typeDraft('.settings-card form input[maxlength="60"]','private-draft-name');
     await typeDraft('.settings-card form input[type="url"]','https://private-draft.example/');
     await typeDraft('.settings-card form textarea','private-draft-config');
@@ -514,7 +562,8 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     assert.equal(activeTab().id,regular);
     await waitForPage(normal);
     assert.equal(await evaluate(`!!document.querySelector('.toast')`),false,'old toast did not follow the private tab');
-    await click('[aria-label="连接与订阅"]');
+    await openMore();
+    await click('[data-testid="more-proxy"]');
     await wait(`document.querySelector('.settings-card form textarea')`);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.settings-card form input,.settings-card form textarea')].map(el=>el.value)`),['我的订阅','','']);
     await click('.private-tab [role="tab"]');
@@ -533,6 +582,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await assert.rejects(dispatch('setAdBlock',policy),/无痕/);
     await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/private-one')}`);
     await waitForPage(first);
+    await openMore();
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('.tool-private')`);
     assert.equal(await evaluate(`!!document.querySelector('.tool-link,.tool-share,.tool-qr,.site-controls,[data-testid="open-reader"],[data-testid="open-translate"]')`),false);
@@ -604,6 +654,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await other.executeJavaScript(`localStorage.setItem('test','different origin')`);
     await dispatch('switchTab',{id:regular});
     await waitForPage(normal);
+    await openMore();
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('[data-testid="site-controls"]')`);
     const originalConfirm = dialog.showMessageBox;
@@ -638,6 +689,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       await dispatch('navigate',{input:publicPage+'?discard=not-shared#discard'});
       await waitForPage(activeTab().view.webContents);
       await wait(`document.querySelector('.address-bar input')?.value.includes('not-shared')`);
+      await openMore();
       await click('[data-testid="open-page-tools"]');
       await click('[data-testid="change-media"]');
       await wait(`document.querySelector('[data-testid="change-media"]')?.textContent==='恢复询问'`);

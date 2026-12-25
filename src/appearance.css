@@ -1,12 +1,37 @@
 .app .sidebar-toggle, .app .sidebar-resize { display: none; }
-.drawer-close, .drawer-home { display: none; }
+.drawer-close, .sidebar > .side-item.drawer-home { display: none; }
 .app .sidebar:not(.open) { visibility: hidden; }
 .app:not(.platform-android) > .sidebar { visibility: visible; }
 .app:not(.platform-android) .mobile-bottom { display: none !important; }
 @media (min-width: 821px) {
   .app:not(.platform-android) > .sidebar { width: min(var(--sidebar-size, 244px), max(180px, calc(100vw - 580px))); }
   .app:not(.platform-android) .toolbar .sidebar-toggle { display: inline-flex; }
-  .app:not(.platform-android).sidebar-off > .sidebar, .app.sidebar-off > .sidebar-resize { display: none; }
+  .app.sidebar-off > .sidebar-resize { display: none; }
+  /* 收起后是 64px 窄轨：只留图标与提示，文字仍留在无障碍树里 */
+  .app:not(.platform-android).sidebar-off > .sidebar { display: flex; width: 64px; padding: 14px 8px 10px; }
+  .app:not(.platform-android).sidebar-off > .sidebar .brand { justify-content: center; padding: 0; }
+  .app:not(.platform-android).sidebar-off > .sidebar .brand > span:not(.mica-mark),
+  .app:not(.platform-android).sidebar-off > .sidebar .sidebar-footnote,
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-search,
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-header,
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-list .tw-pin,
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-list .tab-close,
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-list .tw-audio,
+  .app:not(.platform-android).sidebar-off > .sidebar .sidebar-collections .section-label,
+  .app:not(.platform-android).sidebar-off > .sidebar .side-item .count,
+  .app:not(.platform-android).sidebar-off > .sidebar .sidebar-bottom b,
+  .app:not(.platform-android).sidebar-off > .sidebar .connection-line > svg { display: none; }
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-side-row { flex-direction: column; gap: 2px; }
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-side-row .tw-new { justify-content: center; padding: 0; }
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-list .tab-row { justify-content: center; padding: 0; }
+  .app:not(.platform-android).sidebar-off > .sidebar .tw-list .tab-row > button:first-child { justify-content: center; padding: 0; gap: 0; }
+  .app:not(.platform-android).sidebar-off > .sidebar .nav-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .app:not(.platform-android).sidebar-off > .sidebar .side-item,
+  .app:not(.platform-android).sidebar-off > .sidebar .sidebar-bottom > button:not(.icon-btn),
+  .app:not(.platform-android).sidebar-off > .sidebar .connection-line { justify-content: center; padding: 0; gap: 0; }
+  .app:not(.platform-android).sidebar-off > .sidebar .sidebar-bottom { flex-direction: column; gap: 2px; }
+  .app:not(.platform-android).sidebar-off > .sidebar .sidebar-bottom > .icon-btn { margin-left: 0; }
+  .app:not(.platform-android).sidebar-off > .sidebar .connection-line > i { width: 8px; height: 8px; }
   .app:not(.platform-android):not(.sidebar-off) > .sidebar-resize {
     display: block; width: 10px; position: relative; z-index: 21; flex: none;
     margin-inline: -5px; cursor: col-resize; touch-action: none;
@@ -17,18 +42,16 @@
   }
   .sidebar-resize:hover::after, .sidebar-resize:focus-visible::after, .resizing .sidebar-resize::after { opacity: 1; }
   .app.resizing { cursor: col-resize; user-select: none; }
-  .app:not(.platform-android) .toolbar { gap: clamp(5px, calc((100vw - 810px) * .023), 17px); }
   .app .toolbar .address-bar { min-width: 0; }
   .app .address-bar input { min-width: 0; }
 }
 @media (min-width:821px) and (max-width:1050px) {
-  .app:not(.platform-android) .toolbar-actions > .secondary-tool { display:none; }
   .app .address-bar kbd { display:none; }
-  .app .toolbar .address-bar { gap:4px; }
+  .app .toolbar .address-bar { gap: 4px; padding-left: 10px; }
 }
 @media (max-width: 820px) {
   .drawer-open .drawer-close { display: inline-flex; margin-left: auto; }
-  .drawer-open .drawer-home { display: flex; min-height: 44px; margin-bottom: 8px; }
+  .drawer-open .sidebar > .side-item.drawer-home { display: flex; min-height: 44px; margin-bottom: 8px; }
   .app.platform-android .toolbar > .mobile-menu { display: none; }
 }
 @media (min-width: 821px) {

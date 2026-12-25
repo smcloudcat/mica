@@ -74,6 +74,16 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
       await click('[data-testid="open-tab-overview"]');
     await wait(`document.querySelector('[data-testid="tab-overview"]')`);
   };
+  const openMore = async () => {
+    if (!(await evaluate(`!!document.querySelector('[data-testid="more-menu"]')`)))
+      await click('[data-testid="more-menu-button"]');
+    await wait(`document.querySelector('[data-testid="more-menu"]')`);
+  };
+  const organize = async () => {
+    if (!(await evaluate(`!!document.querySelector('[data-testid="tab-organize-bar"]')`)))
+      await click('[data-testid="tab-organize-toggle"]');
+    await wait(`document.querySelector('[data-testid="tab-organize-bar"]')`);
+  };
   const layout = async (condition, width) => {
     await wait(`(${condition}) && Math.abs(innerWidth-${width})<=1`);
     const overflow = await evaluate(`new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -198,6 +208,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
 
     // B. Page save: long PNG screenshot, PDF and cancel through the real UI.
     await goto('/page');
+    await openMore();
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('[data-testid="save-png"]')`);
     const pageBox = await activeTab().view.webContents.executeJavaScript(`({
@@ -247,6 +258,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     await assert.rejects(dispatch('videoControl', { ...videoBinding, command: 'pip' }), /未找到可用视频/);
     await assert.rejects(dispatch('videoControl', { ...videoBinding, command: 'seek', seconds: 5, duration: 0 }), /无效的视频操作/);
     await assert.rejects(dispatch('videoControl', { ...videoBinding, command: 'skip', seconds: 10 }), /无效的视频操作/);
+    await openMore();
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('[data-testid="save-png"]')`);
     await clickText('.tool-action', '视频画中画');
@@ -342,6 +354,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.equal(activeTab().id, sleepHome);
     await wait(`document.querySelector('.address-bar input')?.value === ''`);
     await showOverview();
+    await organize();
     await wait(`document.querySelector('.tab-card[data-tab-id="${videoId}"] [data-testid="tab-sleep"]')`);
     for (const width of [395, 627, 820, 1430]) {
       window.setContentSize(width, 900);
@@ -364,6 +377,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.equal(activeTab().id, formHome);
     await wait(`document.querySelector('.address-bar input')?.value === ''`);
     await showOverview();
+    await organize();
     await wait(`document.querySelector('.tab-card[data-tab-id="${formTab}"] [data-testid="tab-sleep"]')`);
     const formRow = snapshot().tabs.find(tab => tab.id === formTab);
     await assert.rejects(dispatch('sleepTab', {

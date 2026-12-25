@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowDown, ArrowUp, Globe2, LayoutGrid, LoaderCircle, LocateFixed, Moon, MoreHorizontal, Pin, PinOff,
-  Plus, Undo2, VenetianMask, Volume2, VolumeX, X,
+  Plus, Search, Undo2, VenetianMask, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { label, webAddress } from './library';
+import { Button } from './ui';
 import type { Snapshot, Tab } from './types';
 import './tab-workspace.css';
 
@@ -172,18 +173,15 @@ function ReopenButton({ ui, sidebar }: Controls) {
     title={ui.full ? '已达 40 页上限' : !ui.canReopen ? '暂无可恢复的标签页' : text + (ui.windows ? ' (Ctrl+Shift+T)' : '')}
     onClick={() => void ui.reopen()}><Undo2 size={sidebar ? 14 : 16} />{sidebar ? '恢复' : '恢复关闭页'}</button>;
 }
-function NewTabs({ ui, sidebar }: Controls) {
+function NewTabs({ ui }: { ui: Workspace }) {
   return <>
-    <button type="button" className={sidebar ? 'new-tab' : 'primary'} data-testid={sidebar ? undefined : 'overview-new-tab'}
-      disabled={!sidebar && ui.full} onClick={() => void ui.create()}>
+    <button type="button" className="primary" data-testid="overview-new-tab"
+      disabled={ui.full} onClick={() => void ui.create()}>
       <Plus size={17} /><span>{ui.privateMode ? '新建普通标签页' : '新标签页'}</span>
-      {sidebar && !ui.privateMode && ui.windows && <kbd>Ctrl T</kbd>}
     </button>
-    <button type="button" className={sidebar ? 'new-tab private-new' : 'subtle tw-private'}
-      data-testid={sidebar ? 'new-private' : 'overview-new-private'} disabled={!sidebar && ui.full && ui.privateAvailable}
-      onClick={ui.onPrivate}>
+    <button type="button" className="subtle tw-private" data-testid="overview-new-private"
+      disabled={ui.full && ui.privateAvailable} onClick={ui.onPrivate}>
       <VenetianMask size={17} />{ui.privateAvailable ? '新建无痕页' : '无痕浏览设置'}
-      {sidebar && ui.windows && ui.privateAvailable && <kbd>Ctrl ⇧ N</kbd>}
     </button>
   </>;
 }
@@ -193,8 +191,20 @@ export function TabSidebar(props: SidebarProps) {
   const ui = useWorkspace(props);
   const { tabs } = ui;
   const list = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
   const dragId = useRef('');
   const [drop, setDrop] = useState<{ id: string; edge: 'before' | 'after' }>();
+  const needle = query.trim().toLowerCase();
+  const filtering = needle.length > 0;
+  const visible = useMemo(() => filtering
+    ? tabs.filter(tab => `${tab.title} ${tab.site}`.toLowerCase().includes(needle))
+    : tabs, [tabs, filtering, needle]);
+  const clearSearch = (refocus = true) => {
+    setQuery('');
+    if (refocus) searchRef.current?.focus();
+  };
+  const choose = (tab: Item) => { setQuery(''); void ui.select(tab); };
   function endDrag() { dragId.current = ''; setDrop(undefined); }
   useLayoutEffect(() => {
     endDrag();
@@ -202,66 +212,105 @@ export function TabSidebar(props: SidebarProps) {
   }, [state.activeId, panelOpen]);
   function focusTab(event: KeyboardEvent, index: number) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const nodes = list.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    if (!nodes?.length) return;
     const next = event.key === 'ArrowUp' ? index - 1 : event.key === 'ArrowDown' ? index + 1 :
-      event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
+      event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : null;
     if (next === null) return;
     event.preventDefault();
-    list.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[(next + tabs.length) % tabs.length]?.focus();
+    nodes[(next + nodes.length) % nodes.length]?.focus();
   }
+  const newTitle = ui.privateMode ? '新建普通标签页' : '新建标签页';
+  const privateTitle = ui.privateAvailable ? '新建无痕页' : '无痕浏览设置';
   return <>
+    <div className="tw-side-top">
+      <div className="tw-side-row">
+        <button type="button" className="new-tab tw-new" data-testid="sidebar-new-tab"
+          title={newTitle + (ui.windows ? ' (Ctrl+T)' : '')} onClick={() => void ui.create()}>
+          <Plus size={16} /><span className="nav-label">新建</span>
+        </button>
+        <button type="button" className="tw-tool private-new" data-testid="new-private"
+          aria-label={privateTitle} title={privateTitle + (ui.windows && ui.privateAvailable ? ' (Ctrl+Shift+N)' : '')}
+          onClick={ui.onPrivate}><VenetianMask size={16} /></button>
+        <button type="button" className="tw-tool" data-testid="open-tab-overview"
+          aria-label="标签页概览" title="标签页概览" onClick={onOverview}><LayoutGrid size={16} /></button>
+      </div>
+      <div className="tw-search" role="search">
+        <Search size={14} aria-hidden="true" />
+        <input ref={searchRef} type="text" data-testid="tab-search" aria-label="搜索标签页"
+          placeholder="搜索标签…" value={query} autoComplete="off" spellCheck={false} maxLength={120}
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault(); event.stopPropagation();
+              if (query) clearSearch(); else event.currentTarget.blur();
+            } else if (event.key === 'ArrowDown' && visible.length) {
+              event.preventDefault();
+              list.current?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus();
+            } else if (event.key === 'Enter' && visible.length === 1) {
+              event.preventDefault(); choose(visible[0]);
+            }
+          }} />
+        {query && <button type="button" className="tw-search-clear" data-testid="tab-search-clear"
+          aria-label="清除标签搜索" title="清除搜索" onClick={() => clearSearch()}>
+          <X size={13} /></button>}
+      </div>
+    </div>
     <div className="section-label tw-header">
-      WORKSPACE <span>{tabs.length.toString().padStart(2, '0')}</span>
-      <button type="button" data-testid="open-tab-overview" aria-label="标签页概览" title="标签页概览" onClick={onOverview}>
-        <LayoutGrid size={14} />概览
-      </button>
+      <span className="tw-title">标签</span>
+      <span className="tw-count" data-testid="tab-count">{filtering ? `${visible.length}/${tabs.length}` : tabs.length.toString().padStart(2, '0')}</span>
       <ReopenButton ui={ui} sidebar />
     </div>
-    <div className="tab-list tw-list" role="tablist" aria-orientation="vertical" aria-label="浏览器标签页" ref={list}>
-      {tabs.map(tab => {
-        const active = tab.id === state.activeId;
-        const draggable = state.platform !== 'android' && (canMove(tab, tabs[tab.index - 1]) || canMove(tab, tabs[tab.index + 1]));
-        return <div key={tab.id} className={`tab-row${tab.isPrivate ? ' private-tab' : ''}${active && !panelOpen ? ' active' : ''}`}
-          data-tab-id={tab.id} data-pinned={tab.pinned} data-drop={drop?.id === tab.id ? drop.edge : undefined}
-          onContextMenu={event => { event.preventDefault(); ui.openMenu(tab, event.clientX, event.clientY); }}
-          onKeyDown={e => ui.keyMove(e, tab)} draggable={draggable}
-          onDragStart={e => {
-            if (!draggable) { e.preventDefault(); return; }
-            dragId.current = tab.id;
-            e.dataTransfer.effectAllowed = 'move';
-            // Keep the browser's internal drag payload and drag image free of page details.
-            e.dataTransfer.setData('application/x-mica-tab', 'move');
-            const icon = e.currentTarget.querySelector('.tab-icon');
-            if (icon) e.dataTransfer.setDragImage(icon, 10, 10);
-          }}
-          onDragOver={e => {
-            const source = tabs.find(t => t.id === dragId.current);
-            if (!source || !canMove(source, tab)) return;
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'move';
-            if (drop?.id !== tab.id) setDrop({ id: tab.id, edge: source.index < tab.index ? 'after' : 'before' });
-          }}
-          onDragLeave={e => {
-            if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setDrop(undefined);
-          }}
-          onDragEnd={endDrag}
-          onDrop={e => {
-            e.preventDefault();
-            const source = tabs.find(t => t.id === dragId.current);
-            endDrag();
-            if (source) ui.move(source, tab);
-          }}>
-          <button type="button" role="tab" aria-selected={active} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-            title={tab.title + (draggable ? ' · 拖动排序' : '')} onKeyDown={e => focusTab(e, tab.index)} onClick={() => void ui.select(tab)}>
-            <span className="tab-icon"><TabIcon tab={tab} /></span><span dir="auto">{tab.title}</span>
-          </button>
-          {!tab.isPrivate && <AudioButton ui={ui} tab={tab} sidebar />}
-          {!tab.isPrivate && <PinButton ui={ui} tab={tab} sidebar />}
-          <button type="button" className="tab-close" title="关闭标签页" aria-label={`关闭 ${tab.title}`}
-            onClick={() => void ui.close(tab)}><X size={14} /></button>
-        </div>;
-      })}
-    </div>
-    <div className="tw-create"><NewTabs ui={ui} sidebar /></div>
+    {filtering && visible.length === 0
+      ? <div className="tw-empty" role="status" data-testid="tab-search-empty">
+          <p>没有匹配“{query.trim()}”的标签页</p>
+          <button type="button" onClick={() => clearSearch()}>清除搜索</button>
+        </div>
+      : <div className="tab-list tw-list" role="tablist" aria-orientation="vertical" aria-label="浏览器标签页" ref={list}>
+          {visible.map(tab => {
+            const active = tab.id === state.activeId;
+            const draggable = !filtering && state.platform !== 'android' && (canMove(tab, tabs[tab.index - 1]) || canMove(tab, tabs[tab.index + 1]));
+            return <div key={tab.id} className={`tab-row${tab.isPrivate ? ' private-tab' : ''}${active && !panelOpen ? ' active' : ''}`}
+              data-tab-id={tab.id} data-pinned={tab.pinned} data-drop={drop?.id === tab.id ? drop.edge : undefined}
+              onContextMenu={event => { event.preventDefault(); ui.openMenu(tab, event.clientX, event.clientY); }}
+              onKeyDown={e => { if (!filtering) ui.keyMove(e, tab); }} draggable={draggable}
+              onDragStart={e => {
+                if (!draggable) { e.preventDefault(); return; }
+                dragId.current = tab.id;
+                e.dataTransfer.effectAllowed = 'move';
+                // Keep the browser's internal drag payload and drag image free of page details.
+                e.dataTransfer.setData('application/x-mica-tab', 'move');
+                const icon = e.currentTarget.querySelector('.tab-icon');
+                if (icon) e.dataTransfer.setDragImage(icon, 10, 10);
+              }}
+              onDragOver={e => {
+                const source = tabs.find(t => t.id === dragId.current);
+                if (!source || !canMove(source, tab)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (drop?.id !== tab.id) setDrop({ id: tab.id, edge: source.index < tab.index ? 'after' : 'before' });
+              }}
+              onDragLeave={e => {
+                if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setDrop(undefined);
+              }}
+              onDragEnd={endDrag}
+              onDrop={e => {
+                e.preventDefault();
+                const source = tabs.find(t => t.id === dragId.current);
+                endDrag();
+                if (source) ui.move(source, tab);
+              }}>
+              <button type="button" role="tab" aria-selected={active} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                title={tab.title + (draggable ? ' · 拖动排序' : '')} onKeyDown={e => focusTab(e, tab.index)} onClick={() => choose(tab)}>
+                <span className="tab-icon"><TabIcon tab={tab} /></span><span className="nav-label" dir="auto">{tab.title}</span>
+              </button>
+              {!tab.isPrivate && <AudioButton ui={ui} tab={tab} sidebar />}
+              {!tab.isPrivate && <PinButton ui={ui} tab={tab} sidebar />}
+              <button type="button" className="tab-close" title="关闭标签页" aria-label={`关闭 ${tab.title}`}
+                onClick={() => void ui.close(tab)}><X size={14} /></button>
+            </div>;
+          })}
+        </div>}
     <TabMenu ui={ui} />
   </>;
 }
@@ -270,10 +319,72 @@ export function TabOverview(props: Props) {
   const ui = useWorkspace(props);
   const { tabs } = ui;
   const current = useRef<HTMLButtonElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const [organize, setOrganize] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const afterClose = useRef<number | null>(null);
   const pinned = tabs.filter(t => t.pinned).length;
   const privateCount = tabs.filter(t => t.isPrivate).length;
+  const chosen = tabs.filter(t => selected.has(t.id));
+  const allChosen = tabs.length > 0 && chosen.length === tabs.length;
+  useEffect(() => {
+    setSelected(prev => {
+      const next = new Set([...prev].filter(id => tabs.some(t => t.id === id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [tabs]);
+  useEffect(() => {
+    if (busy || afterClose.current === null) return;
+    const index = afterClose.current;
+    afterClose.current = null;
+    const cards = grid.current?.querySelectorAll<HTMLElement>('.tab-card');
+    if (!cards?.length) return;
+    cards[Math.min(index, cards.length - 1)]?.querySelector<HTMLButtonElement>('.tw-switch')?.focus({ preventScroll: true });
+  }, [tabs, busy]);
+  const toggle = (id: string) => setSelected(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const selectAll = () => setSelected(allChosen ? new Set() : new Set(tabs.map(t => t.id)));
+  const leaveOrganize = () => { setOrganize(false); setSelected(new Set()); setMessage(''); };
+  async function closeChosen() {
+    if (!chosen.length || busy) return;
+    const total = chosen.length;
+    const note = chosen.some(t => t.isPrivate) ? '\n其中无痕标签页关闭后无法恢复。' : '';
+    if (!window.confirm(`关闭所选的 ${total} 个标签页？${note}`)) return;
+    const first = Math.min(...chosen.map(tab => tabs.findIndex(row => row.id === tab.id)).filter(i => i >= 0));
+    setBusy(true);
+    setMessage('');
+    afterClose.current = Number.isFinite(first) ? first : null;
+    let closed = 0;
+    for (const tab of chosen) {
+      try { await props.invoke('closeTab', { id: tab.id }); closed++; } catch { /* 计入未关闭 */ }
+    }
+    setSelected(new Set());
+    setBusy(false);
+    setMessage(closed === total ? `已关闭 ${closed} 个标签页` : `已关闭 ${closed} 个标签页，${total - closed} 个未关闭`);
+  }
   return <section className="tab-overview" data-testid="tab-overview">
-    <div className="tw-actions"><NewTabs ui={ui} /><ReopenButton ui={ui} /></div>
+    <div className="tw-actions">
+      <NewTabs ui={ui} />
+      <ReopenButton ui={ui} />
+      <Button variant={organize ? 'primary' : 'secondary'} className="tw-organize-toggle" data-testid="tab-organize-toggle"
+        aria-pressed={organize} onClick={() => organize ? leaveOrganize() : setOrganize(true)}>
+        {organize ? '完成整理' : '整理'}
+      </Button>
+    </div>
+    {organize && <div className="tw-organize" data-testid="tab-organize-bar" role="group" aria-label="整理标签页">
+      <span className="tw-organize-count" role="status" data-testid="tab-selected-count">已选 {chosen.length} 页</span>
+      <Button variant="secondary" data-testid="tab-select-all" onClick={selectAll} disabled={busy}>
+        {allChosen ? '取消全选' : '全选'}
+      </Button>
+      <Button variant="danger" data-testid="tab-close-selected" onClick={() => void closeChosen()}
+        disabled={!chosen.length} loading={busy}>关闭所选</Button>
+      {message && <span className="tw-organize-msg" role="status" data-testid="tab-organize-message">{message}</span>}
+    </div>}
     <div className="tw-summary">
       <span role="status">共 {tabs.length} 页{pinned > 0 && ` · 已固定 ${pinned} 页`}{privateCount > 0 && ` · 无痕 ${privateCount} 页`}</span>
       {tabs.length > 1 && <button type="button" data-testid="tab-locate-current" onClick={() => current.current?.focus()}>
@@ -282,13 +393,17 @@ export function TabOverview(props: Props) {
     </div>
     {ui.full && <p className="tw-note">已达 {MAX_TABS} 页上限，请先关闭一个标签页。</p>}
     {privateCount > 0 && <p className="tw-note">{ui.privateMode ? '关闭无痕标签页后无法恢复。' : '切换到无痕页后才会显示其标题和网站。'}</p>}
-    <div className="tw-grid">
+    {organize && <p className="tw-note tw-organize-hint" data-testid="tab-organize-hint">整理模式：勾选多页后一起关闭，或用卡片下方的「置顶／前移／后移」调整顺序，不必拖动。</p>}
+    <div className="tw-grid" ref={grid}>
       {tabs.map(tab => {
         const active = tab.id === props.state.activeId;
-        return <article className="tab-card" key={tab.id} data-tab-id={tab.id} data-pinned={tab.pinned}
-          data-private={tab.isPrivate} data-active={active} onKeyDown={e => ui.keyMove(e, tab)}
+        const checked = selected.has(tab.id);
+        return <article className={`tab-card${checked ? ' is-checked' : ''}`} key={tab.id} data-tab-id={tab.id} data-pinned={tab.pinned}
+          data-private={tab.isPrivate} data-active={active} data-selected={checked} onKeyDown={e => ui.keyMove(e, tab)}
           onContextMenu={event => { event.preventDefault(); ui.openMenu(tab, event.clientX, event.clientY); }}>
           <div className="tw-top">
+            {organize && <input type="checkbox" className="tw-check" checked={checked} aria-label={`选择 ${tab.title}`}
+              data-testid="tab-select" onChange={() => toggle(tab.id)} />}
             <button type="button" ref={active ? current : undefined} className="tw-switch" data-testid="tab-switch"
               aria-current={active ? 'page' : undefined} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               title={tab.title} onClick={() => void ui.select(tab)}>
@@ -305,24 +420,26 @@ export function TabOverview(props: Props) {
             <button type="button" className="tw-close" title="关闭标签页" aria-label={`关闭 ${tab.title}`}
               data-testid="tab-close" onClick={() => void ui.close(tab)}><X size={17} /></button>
           </div>
-          {!active && !ui.privateMode && !tab.isPrivate && !tab.home && !tab.sleeping && !tab.loading && !tab.pinned && props.state.platform!=='preview' &&
-            <button className="tw-sleep" data-testid="tab-sleep" onClick={()=>{
-              const row=props.state.tabs[tab.index];
-              if (window.confirm('休眠这个后台页？下次切换时会重新加载，页面位置、未提交内容和页内导航记录可能丢失。'))
-                void props.invoke('sleepTab',{id:row.id,tabId:props.state.activeId,viewportRevision:props.state.viewportRevision,
-                  documentRevision:row.documentRevision,expectedUrl:row.url});
-            }}>休眠此页 · 释放内存</button>}
-          <div className="tw-card-tools">
-            {tab.isPrivate ? <span className="tw-private"><VenetianMask size={16} />无痕</span> : <PinButton ui={ui} tab={tab} />}
-            <button type="button" data-testid="tab-move-prev" disabled={!canMove(tab, tabs[tab.index - 1])}
-              aria-label={`前移 ${tab.title}`} title="前移 (Alt+↑)" onClick={e => ui.move(tab, tabs[tab.index - 1], e.currentTarget)}>
-              <ArrowUp size={15} />前移
-            </button>
-            <button type="button" data-testid="tab-move-next" disabled={!canMove(tab, tabs[tab.index + 1])}
-              aria-label={`后移 ${tab.title}`} title="后移 (Alt+↓)" onClick={e => ui.move(tab, tabs[tab.index + 1], e.currentTarget)}>
-              <ArrowDown size={15} />后移
-            </button>
-          </div>
+          {organize && <>
+            {!active && !ui.privateMode && !tab.isPrivate && !tab.home && !tab.sleeping && !tab.loading && !tab.pinned && props.state.platform!=='preview' &&
+              <button className="tw-sleep" data-testid="tab-sleep" onClick={()=>{
+                const row=props.state.tabs[tab.index];
+                if (window.confirm('休眠这个后台页？下次切换时会重新加载，页面位置、未提交内容和页内导航记录可能丢失。'))
+                  void props.invoke('sleepTab',{id:row.id,tabId:props.state.activeId,viewportRevision:props.state.viewportRevision,
+                    documentRevision:row.documentRevision,expectedUrl:row.url});
+              }}>休眠此页 · 释放内存</button>}
+            <div className="tw-card-tools">
+              {tab.isPrivate ? <span className="tw-private"><VenetianMask size={16} />无痕</span> : <PinButton ui={ui} tab={tab} />}
+              <button type="button" data-testid="tab-move-prev" disabled={!canMove(tab, tabs[tab.index - 1])}
+                aria-label={`前移 ${tab.title}`} title="前移 (Alt+↑)" onClick={e => ui.move(tab, tabs[tab.index - 1], e.currentTarget)}>
+                <ArrowUp size={15} />前移
+              </button>
+              <button type="button" data-testid="tab-move-next" disabled={!canMove(tab, tabs[tab.index + 1])}
+                aria-label={`后移 ${tab.title}`} title="后移 (Alt+↓)" onClick={e => ui.move(tab, tabs[tab.index + 1], e.currentTarget)}>
+                <ArrowDown size={15} />后移
+              </button>
+            </div>
+          </>}
         </article>;
       })}
     </div>

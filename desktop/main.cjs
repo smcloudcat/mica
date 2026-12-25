@@ -3272,7 +3272,11 @@ async function featureTest() {
       assert.ok(Math.abs(viewport.width - width) <= 1, `FEATURE_VIEWPORT_${width}`);
       for (const panel of ["scripts", "settings"]) {
         if (panel === "scripts") send({ type: "ui", command: "scripts" });
-        else await mainWindow.webContents.executeJavaScript("document.querySelector('[aria-label=\"偏好设置\"]').click()");
+        else {
+          await mainWindow.webContents.executeJavaScript("document.querySelector('[data-testid=\"more-menu-button\"]').click()");
+          await waitFor(mainWindow.webContents, "document.querySelector('[data-testid=\"more-settings\"]')", "more-menu-settings");
+          await mainWindow.webContents.executeJavaScript("document.querySelector('[data-testid=\"more-settings\"]').click()");
+        }
         await waitFor(mainWindow.webContents, panel === "scripts" ? "document.querySelector('[data-testid=\"scripts-panel\"]')" : "document.querySelector('[data-testid=\"theme-light\"]')", `layout-panel-${panel}`);
         const metrics = await mainWindow.webContents.executeJavaScript(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
           const selectors=['.app','.main-shell','.page-area','.panel-page'];

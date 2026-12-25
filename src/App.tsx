@@ -62,6 +62,7 @@ import { bridge, isPreview } from "./bridge";
 import UserScriptsPanel from "./UserScriptsPanel";
 import PrivacyPanel from "./PrivacyPanel";
 import AddressBar from "./AddressBar";
+import { MoreMenu, type MoreMenuItem } from "./MoreMenu";
 import LibraryPanel from "./LibraryPanel";
 import CredentialsPanel from "./CredentialsPanel";
 import BackupSettings from "./BackupSettings";
@@ -620,11 +621,12 @@ export default function App() {
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
   const currentTabId = useRef("");
   const [matchesOpen, setMatchesOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [findPage, setFindPage] = useState("");
   const findRef = useRef<HTMLInputElement>(null);
   const sidebar = useSidebar();
   const [startEditing, setStartEditing] = useState(false);
-  const overlay = sidebar.resizing ? 'resize' : drawer ? 'drawer' : matchesOpen ? 'address' : panel ? 'panel' : startEditing ? 'start' : '';
+  const overlay = sidebar.resizing ? 'resize' : drawer ? 'drawer' : matchesOpen ? 'address' : moreOpen ? 'more' : panel ? 'panel' : startEditing ? 'start' : '';
   const overlayRef = useRef(overlay);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
@@ -781,6 +783,10 @@ export default function App() {
     setDeveloperConfirmation(null);
   }, [panel, state.settings.developerMode, state.settings.webDebugging]);
   useEffect(() => {
+    // 更多菜单只属于当前页面：切页、开面板、开抽屉或开始输入地址时自动收起。
+    setMoreOpen(false);
+  }, [panel, state.activeId, drawer, matchesOpen]);
+  useEffect(() => {
     const node = viewport.current;
     if (!node || !state.activeId) return;
     const send = () => {
@@ -826,6 +832,7 @@ export default function App() {
       if (event.key === 'Escape' && overlayRef.current && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) {
         event.preventDefault();
         if (overlayRef.current === 'drawer') setDrawer(false);
+        else if (overlayRef.current === 'more') setMoreOpen(false);
         else if (overlayRef.current === 'address') addressRef.current?.blur();
         else setPanel(null);
         return;
@@ -979,6 +986,38 @@ export default function App() {
         : hour < 18
           ? "午后好，留一点时间给好奇。"
           : "晚上好，让思绪自由漫游。";
+  const moreItems: MoreMenuItem[] = [
+    {
+      id: "proxy",
+      label: "连接与订阅",
+      icon: <Globe2 size={17} />,
+      testId: "more-proxy",
+      active: state.proxy.enabled,
+      onSelect: () => openPanel("proxy"),
+    },
+    {
+      id: "downloads",
+      label: "下载中心",
+      icon: <ArrowDownToLine size={17} />,
+      testId: "more-downloads",
+      badge: activeDownloads,
+      onSelect: () => openPanel("downloads"),
+    },
+    ...(documentKey ? [{
+      id: "tools",
+      label: "页面工具",
+      icon: <SlidersHorizontal size={17} />,
+      testId: "open-page-tools",
+      onSelect: () => openPanel("tools"),
+    }] : []),
+    {
+      id: "settings",
+      label: "偏好设置",
+      icon: <Settings2 size={17} />,
+      testId: "more-settings",
+      onSelect: () => openPanel("settings"),
+    },
+  ];
 
   return (
     <div className={`app platform-${state.platform}${drawer ? " drawer-open" : ""}${privateMode ? " private-mode" : ""}${sidebar.collapsed?' sidebar-off':''}${sidebar.resizing?' resizing':''}${barClass}`} style={sidebar.style}>
@@ -995,118 +1034,113 @@ export default function App() {
           <span>
             mica<span className="brand-dot">.</span>
           </span>
+          {privateMode && <span className="sidebar-mode"><VenetianMask size={12} />无痕</span>}
           {isPreview && <span className="alpha">PREVIEW</span>}
           {drawer && <button ref={drawerClose} className="icon-btn drawer-close" aria-label="关闭菜单" onClick={() => setDrawer(false)}><X size={20} /></button>}
         </div>
         <button className="side-item drawer-home" data-testid="drawer-home" onClick={() => { if (home) showTab(); else { setDrawer(false); navigate('mica://newtab'); } }}>
-          <Home size={17} /><span>主页</span>
-        </button>
-        <button
-          className="space-selector"
-          onClick={() => openPanel("privacy")}
-          aria-label="隐私与广告拦截"
-        >
-          <span className="avatar">{privateMode ? <VenetianMask size={18} /> : <Shield size={17} />}</span>
-          <span>
-            {privateMode ? "正在无痕浏览" : "隐私与广告拦截"}
-            <small>{filterPaused ? "当前未拦截" : home ? "管理规则与无痕标签" : `本页已拦截 ${active?.blockedCount ?? 0} 次`}</small>
-          </span>
-          <ChevronRight size={14} />
+          <Home size={17} /><span className="nav-label">主页</span>
         </button>
         <TabSidebar state={state} icons={icons} panelOpen={!!panel} invoke={invoke} onShowTab={showTab}
           onPrivate={requestPrivate} onOverview={() => openPanel("tabs")} />
-        <div className="sidebar-divider" />
-        <div className="section-label">YOUR COLLECTIONS</div>
-        <button
-          className={`side-item ${panel === "bookmarks" ? "selected" : ""}`}
-          onClick={() => openPanel("bookmarks")}
-        >
-          <Star size={17} />
-          <span>我的收藏</span>
-          <span className="count">{state.bookmarks.length || ""}</span>
-        </button>
-        <button
-          className={`side-item ${panel === "history" ? "selected" : ""}`}
-          onClick={() => openPanel("history")}
-        >
-          <History size={17} />
-          <span>浏览足迹</span>
-        </button>
-        <button
-          className={`side-item ${panel === "credentials" ? "selected" : ""}`}
-          data-testid="open-credentials"
-          aria-label="密码本"
-          onClick={() => openPanel("credentials")}
-        >
-          <KeyRound size={17} />
-          <span>密码本</span>
-          <span className="count">{state.credentials.length || ""}</span>
-        </button>
-        <button
-          className={`side-item ${panel === "scripts" ? "selected" : ""}`}
-          data-testid="open-scripts"
-          aria-label="插件与用户脚本"
-          onClick={() => openPanel("scripts")}
-        >
-          <Puzzle size={17} />
-          <span>插件与用户脚本</span>
-          <span className="count">{state.scripts.length || ""}</span>
-        </button>
-        <div className="sidebar-spacer" />
-        <button
-          className={`connection-card ${state.proxy.enabled ? "connected" : ""}`}
-          onClick={() => openPanel("proxy")}
-        >
-          <span className="connection-icon">
-            <ShieldCheck size={19} />
-          </span>
-          <span>
-            <strong>
-              {state.proxy.enabled ? "代理已连接" : "由你掌控的连接"}
-            </strong>
-            <small>
-              <i className={state.proxy.enabled ? "online" : ""} />
+        <div className="sidebar-bottom-group">
+          <div className="sidebar-collections">
+            <div className="section-label">资料</div>
+            <button
+              className={`side-item ${panel === "bookmarks" ? "selected" : ""}`}
+              title="我的收藏"
+              onClick={() => openPanel("bookmarks")}
+            >
+              <Star size={17} />
+              <span className="nav-label">我的收藏</span>
+              <span className="count">{state.bookmarks.length || ""}</span>
+            </button>
+            <button
+              className={`side-item ${panel === "history" ? "selected" : ""}`}
+              title="浏览足迹"
+              onClick={() => openPanel("history")}
+            >
+              <History size={17} />
+              <span className="nav-label">浏览足迹</span>
+            </button>
+            <button
+              className={`side-item ${panel === "credentials" ? "selected" : ""}`}
+              data-testid="open-credentials"
+              aria-label="密码本"
+              title="密码本"
+              onClick={() => openPanel("credentials")}
+            >
+              <KeyRound size={17} />
+              <span className="nav-label">密码本</span>
+              <span className="count">{state.credentials.length || ""}</span>
+            </button>
+            <button
+              className={`side-item ${panel === "scripts" ? "selected" : ""}`}
+              data-testid="open-scripts"
+              aria-label="插件与用户脚本"
+              title="插件与用户脚本"
+              onClick={() => openPanel("scripts")}
+            >
+              <Puzzle size={17} />
+              <span className="nav-label">插件与用户脚本</span>
+              <span className="count">{state.scripts.length || ""}</span>
+            </button>
+          </div>
+          <div className="sidebar-bottom">
+            <button
+              className={panel === "downloads" ? "selected" : ""}
+              title="下载"
+              onClick={() => openPanel("downloads")}
+            >
+              <ArrowDownToLine size={18} />
+              <span className="nav-label">下载</span>
+              {activeDownloads > 0 && <b>{activeDownloads}</b>}
+            </button>
+            <button
+              className={panel === "settings" ? "selected" : ""}
+              title="设置"
+              onClick={() => openPanel("settings")}
+            >
+              <Settings2 size={18} />
+              <span className="nav-label">设置</span>
+            </button>
+            <IconButton
+              label={resolvedTheme === "dark" ? "切换到日间主题" : "切换到夜间主题"}
+              testId="theme-quick-toggle"
+              onClick={() =>
+                void invoke("settings", {
+                  theme: resolvedTheme === "dark" ? "light" : "dark",
+                })
+              }
+            >
+              {resolvedTheme === "dark" ? (
+                <Sun size={17} />
+              ) : (
+                <Moon size={17} />
+              )}
+            </IconButton>
+          </div>
+          <button
+            type="button"
+            className={`connection-line${state.proxy.enabled ? " connected" : ""}`}
+            data-testid="sidebar-connection"
+            title={state.proxy.enabled
+              ? `连接与订阅 · ${state.proxy.node || "浏览器专属代理"}`
+              : "连接与订阅 · 未连接"}
+            onClick={() => openPanel("proxy")}
+          >
+            <i className={state.proxy.enabled ? "online" : ""} aria-hidden="true" />
+            <span className="nav-label">
+              <span className="sr-only">连接与订阅：</span>
               {state.proxy.enabled
-                ? state.proxy.node || "浏览器专属代理"
-                : "Clash 订阅 · 随时连接"}
-            </small>
-          </span>
-          <ChevronRight size={15} />
-        </button>
-        <div className="sidebar-bottom">
-          <button
-            className={panel === "downloads" ? "selected" : ""}
-            onClick={() => openPanel("downloads")}
-          >
-            <ArrowDownToLine size={18} />
-            <span>下载</span>
-            {activeDownloads > 0 && <b>{activeDownloads}</b>}
+                ? `已连接 · ${state.proxy.node || "浏览器专属代理"}`
+                : "未连接 · Clash 订阅"}
+            </span>
+            <ChevronRight size={13} aria-hidden="true" />
           </button>
-          <button
-            className={panel === "settings" ? "selected" : ""}
-            onClick={() => openPanel("settings")}
-          >
-            <Settings2 size={18} />
-            <span>设置</span>
-          </button>
-          <IconButton
-            label={resolvedTheme === "dark" ? "切换到日间主题" : "切换到夜间主题"}
-            testId="theme-quick-toggle"
-            onClick={() =>
-              void invoke("settings", {
-                theme: resolvedTheme === "dark" ? "light" : "dark",
-              })
-            }
-          >
-            {resolvedTheme === "dark" ? (
-              <Sun size={17} />
-            ) : (
-              <Moon size={17} />
-            )}
-          </IconButton>
-        </div>
-        <div className="sidebar-footnote">
-          为好奇心，留一扇窗。<span>v{state.version}</span>
+          <div className="sidebar-footnote">
+            为好奇心，留一扇窗。<span>v{state.version}</span>
+          </div>
         </div>
       </aside>
       {state.platform !== 'android' && <SidebarWidth sidebar={sidebar} />}
@@ -1180,22 +1214,10 @@ export default function App() {
             </IconButton>}
           </AddressBar>
           <div className="toolbar-actions">
-            <IconButton
-              label="连接与订阅"
-              className={`secondary-tool${state.proxy.enabled ? ' green' : ''}`}
-              onClick={() => openPanel("proxy")}
-            >
-              <ShieldCheck size={18} />
-            </IconButton>
-            <IconButton className="secondary-tool" label="下载中心" onClick={() => openPanel("downloads")}>
-              <ArrowDownToLine size={18} />
-            </IconButton>
-            {documentKey && <IconButton label="页面工具" className="page-tool-button" testId="open-page-tools" onClick={() => openPanel("tools")}>
-              <SlidersHorizontal size={18} />
-            </IconButton>}
-            <IconButton label="偏好设置" onClick={() => openPanel("settings")}>
-              <Ellipsis size={20} />
-            </IconButton>
+            <MoreMenu open={moreOpen} onOpenChange={(next) => {
+              if (next) addressRef.current?.blur();
+              setMoreOpen(next);
+            }} items={moreItems} />
           </div>
           {state.platform === "windows" && (
             <div className="window-controls">
