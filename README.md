@@ -19,7 +19,7 @@ npm test
 npm run test:desktop
 # Windows：隐私与广告拦截离线测试，使用独立临时配置和本地回环 HTTP 页面
 npm run build && node scripts/launch-desktop.cjs --privacy-test
-# Windows：0.7.2 回归 — 视频、下载、长截图/PDF、自定义搜索与标签休眠离线验收
+# Windows：离线回归 — 视频、下载、长截图/PDF、自定义搜索与标签休眠验收
 # 独立临时配置，仅访问 127.0.0.1 回环页面，替换保存对话框，下载写入临时目录
 npm run build && node scripts/launch-desktop.cjs --media-test
 ```
@@ -42,7 +42,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.7.2-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.8.0-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -53,7 +53,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.7.2` 对应 `versionCode=11`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.8.0` 对应 `versionCode=12`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
@@ -62,6 +62,16 @@ node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-releas
 校验独立检查 applicationId、版本名/码、非调试属性、APK v2/v3 签名及持久证书 SHA-256（`resources/android-release-certificate.sha256` 是可公开指纹，不是私钥）。本机 Windows 可使用 `scripts/android-release.ps1 -Initialize` 创建**仓库外**持久 PKCS12 身份，`-Build` 仅在当前构建进程解封密码并构建/验签；已有目录绝不覆盖。默认目录为用户主目录 `.mica-signing/mica-release`。初始化由使用者明确执行，不会在 npm/CI 中自动生成发布身份。
 
 **必须另行安全备份私钥及可恢复的密码。** 当前密码以 Windows DPAPI CurrentUser 保护，只能由当前 Windows 账户/机器解封；复制 `.clixml` 到新电脑不等于密码备份。重装系统、丢失账户或密钥都可能使已安装发布版无法继续更新。不要将整个签名目录放进安装包、Git 或日志。本仓库不自动上传密钥到 GitHub；云端签名 job 仅在 workflow_dispatch 显式选择 `signed_android=true` 时使用 `android-release` 环境，需要维护者设置环境审批保护与 `MICA_KEYSTORE_BASE64`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_PASSWORD`、`MICA_KEY_ALIAS` Secrets；未设置会失败，不能自动生成临时发布密钥。默认云端构建仍是隔离 `.dev` 开发包，签名 job 不会公开 Release。签名仅标识同一发布者，不等于商店上架、独立安全审计或已完成跨版本升级验收。
+
+## 界面改版、设置与无障碍（0.8.0）
+
+- **统一设计令牌与共享件**：颜色、间距、圆角、字号与触控尺寸集中在 `src/tokens.css`；按钮、图标按钮、分段控件、输入框、列表行／卡片、提示条只在 `src/ui/` 实现一份；界面样式不再写色值字面量（白名单外的 `styles.css` 字面量按棘轮只减不增）。浅色与深色 23 对文字／底色组合对比度全部达标（`npm run check:contrast`）。
+- **Windows 外壳**：侧栏分「标签／收藏与足迹／工具与设置」三段固定，可收起为窄轨；标签列表支持按标题或网址快速筛选；标签概览提供整理模式（多选、批量关闭、移动）。顶栏保留后退／前进／刷新／地址栏与更多菜单，窄窗自动折叠次要工具。
+- **Android 外壳与平板**：抽屉按组收纳，底部五键只保留最常用操作；平板与横屏按宽度自动切换为侧栏加标签轨，外接键盘与鼠标时沿用同一套按钮；面板统一页头、返回键按层退出，吸顶工具条不随内容滚动。
+- **资料面板与设置**：收藏、足迹、搜索记录、下载、连接与订阅、站点隐私、用户脚本、密码本统一到同一套列表与卡片；设置拆为主页加网络（含 DNS）、隐私与拦截、浏览、外观、数据、关于六组，备份与恢复重整为导出卡片与三步恢复；「关于」集中版本、更新检查、开源许可与开发者入口。
+- **页面状态**：空状态（资料为空／筛选无结果）、加载慢状态（约 400 毫秒出现细进度条，约 1 秒提示可继续等待或停止加载）、错误状态（给出原因与重新加载，并可直接打开连接设置）、连接中断横幅（区分网络断开、域名解析失败、连接与订阅不可用三类原因，只手动重试，不自动循环请求）。收藏、足迹、下载等操作失败改为内联持久提示（可关闭、切换页面自动清除），短暂确认仍用提示条。
+- **无障碍与命中区**：键盘焦点环覆盖按钮、链接、标签与开关角色；开关、主题分段、设置「关于」页链接的最小命中区为 36 px（Android 为 48 px）；动画遵循系统「减少动态效果」偏好；纯图标按钮与开关都有可读名称。`tests/a11y.test.cjs` 与 `node scripts/a11y-audit.cjs` 分别覆盖静态约束与预览页面的未命名控件／过小命中区审计。
+- **图标语义**：盾牌只表示隐私与拦截（站点隐私、拦截规则）；连接与订阅、代理、DNS 统一使用地球／路径／断网图标，不再与盾牌混用。
 
 ## 视频、下载与页面保存（0.7.1）
 
