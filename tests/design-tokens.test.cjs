@@ -73,10 +73,11 @@ test('shared components use tokens only — no raw colors in ui.css', () => {
 });
 
 test('color literal ratchet: legacy stylesheets only go down', () => {
-  // 上限 = B1 结束时的实测数量；新增界面一律用 tokens.css 变量，不抬高上限
+  // 上限 = 当前实测数量，只降不升；新增界面一律用 tokens.css 变量，不抬高上限
   const ceiling = {
-    'styles.css': 250,
-    'appearance.css': 6,
+    'styles.css': 218,
+    'appearance.css': 0,
+    'android-shell.css': 0,
     'tab-workspace.css': 18,
     'page-tools.css': 0,
     'start-page.css': 61,

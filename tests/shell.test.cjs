@@ -239,3 +239,109 @@ test('TabOverview: cards stay minimal until organize mode; organize enables sele
   assert.equal(byTestId(tree, 'tab-organize-bar').length, 0, '完成整理后回到常态卡片');
   assert.equal(findBy(tree, node => hasClass(node, 'tw-card-tools')).length, 0);
 });
+
+test('AndroidDrawer: groups follow the 0.8.0 order, every entry maps to a panel and private mode pins safety first', () => {
+  const host = createHost();
+  const { AndroidDrawer, ANDROID_WIDE_QUERY } = loadModule(src('AndroidShell.tsx'), host);
+  assert.equal(ANDROID_WIDE_QUERY, '(min-width: 900px)', '平板常驻侧栏门槛为 900px');
+  const state = snapshot();
+  state.platform = 'android';
+  state.tabs[0].blockedCount = 4;
+  state.bookmarks = [{ title: 'Mica', url: 'https://github.com/smcloudcat/mica', time: 1 }];
+  state.credentials = [{ id: 'c1', label: 'Example', url: 'https://example.org', host: 'example.org', username: 'u', note: '', updated: 1 }];
+  state.downloads = [{ id: 'd1', name: 'a.zip', url: 'https://example.org/a.zip', total: 10, received: 2, speed: 1, connections: 2, status: 'downloading' }];
+  state.proxy = { enabled: true, status: '运行中', node: '香港 01', coreAvailable: true };
+  state.scripts = [{ name: 's', version: '1', description: '', matches: [], excludeMatches: [], requires: [], grants: [], runAt: 'document-end', id: 's1', enabled: true }];
+  state.adBlock = { enabled: true, custom: [], allow: [], builtIn: 3 };
+  const calls = [];
+  const props = {
+    state, active: state.tabs[0], privateMode: false, home: false, filterPaused: false, blockedCount: 4,
+    bookmarked: true, documentOpen: true, mark: null, closeRef: { current: null },
+    onClose: () => calls.push('close'), onHome: () => calls.push('home'), onOpen: panel => calls.push(panel),
+    onBookmark: () => calls.push('bookmark'), onToggleTheme: () => calls.push('theme'), resolvedTheme: 'light',
+  };
+  const render = overrides => { host.begin(); return AndroidDrawer({ ...props, ...overrides }); };
+  let tree = render();
+  assert.equal(byTestId(tree, 'android-drawer').length, 1);
+  const groups = findBy(tree, node => hasClass(node, 'drawer-group'));
+  assert.deepEqual(
+    groups.map(group => textOf(findBy(group, node => hasClass(node, 'section-label'))[0])),
+    ['当前页面', '导航', '设置'],
+  );
+  const entries = ['tools', 'privacy', 'bookmark', 'home', 'tabs', 'bookmarks', 'history', 'downloads', 'proxy', 'credentials', 'scripts', 'adblock', 'settings', 'theme'];
+  for (const id of entries) assert.equal(byTestId(tree, `drawer-${id}`).length, 1, `缺少入口 drawer-${id}`);
+  assert.equal(byTestId(tree, 'drawer-safety').length, 0, '普通模式不显示无痕安全入口');
+  assert.equal(findBy(tree, node => hasClass(node, 'drawer-row')).length, 14);
+  assert.match(textOf(byTestId(tree, 'drawer-downloads')[0]), /下载中心.*1/);
+  assert.match(textOf(byTestId(tree, 'drawer-proxy')[0]), /连接与订阅.*已连接 · 香港 01/);
+  assert.match(textOf(byTestId(tree, 'drawer-tabs')[0]), /标签页.*3 个/);
+  assert.match(textOf(byTestId(tree, 'drawer-bookmark')[0]), /已收藏此页/);
+  assert.match(textOf(byTestId(tree, 'drawer-privacy')[0]), /本页隐私与拦截.*已拦截 4 次/);
+  assert.match(textOf(byTestId(tree, 'drawer-settings')[0]), /偏好设置/);
+  assert.match(textOf(findBy(tree, node => hasClass(node, 'brand'))[0]), /普通/);
+
+  for (const id of ['tools', 'privacy', 'tabs', 'bookmarks', 'history', 'downloads', 'proxy', 'credentials', 'scripts', 'adblock', 'settings']) {
+    byTestId(tree, `drawer-${id}`)[0].props.onClick();
+  }
+  byTestId(tree, 'drawer-bookmark')[0].props.onClick();
+  byTestId(tree, 'drawer-theme')[0].props.onClick();
+  byTestId(tree, 'drawer-home')[0].props.onClick();
+  byTestId(tree, 'drawer-close')[0].props.onClick();
+  assert.deepEqual(calls, ['tools', 'privacy', 'tabs', 'bookmarks', 'history', 'downloads', 'proxy', 'credentials', 'scripts', 'privacy', 'settings', 'bookmark', 'theme', 'home', 'close'], '本页隐私与全局隐私都进入隐私面板');
+
+  tree = render({ privateMode: true, filterPaused: true });
+  assert.equal(byTestId(tree, 'drawer-safety').length, 1, '无痕模式安全入口置顶');
+  assert.equal(byTestId(tree, 'drawer-bookmark').length, 0, '无痕页不能收藏');
+  assert.match(textOf(byTestId(tree, 'drawer-privacy')[0]), /本页已暂停拦截/);
+  assert.match(textOf(findBy(tree, node => hasClass(node, 'brand'))[0]), /无痕/);
+  const safety = byTestId(tree, 'drawer-safety')[0];
+  assert.equal(safety.props.className.includes('drawer-safety'), true);
+  safety.props.onClick();
+  assert.equal(calls[calls.length - 1], 'privacy');
+
+  tree = render({ home: true, documentOpen: false });
+  assert.equal(byTestId(tree, 'drawer-tools').length, 0, '起始页没有当前页面组');
+  assert.equal(byTestId(tree, 'drawer-privacy').length, 0);
+  assert.equal(byTestId(tree, 'drawer-settings').length, 1, '起始页仍可进入设置');
+});
+
+test('PanelHeader: Android uses a back button + title; desktop keeps eyebrow + close', () => {
+  const host = createHost();
+  const { PanelHeader } = loadModule(src('AndroidShell.tsx'), host);
+  const calls = [];
+  let tree = PanelHeader({ title: '偏好设置', android: true, onClose: () => calls.push('back') });
+  assert.equal(byTestId(tree, 'panel-header').length, 1);
+  const back = byTestId(tree, 'panel-back')[0];
+  assert.equal(back.props.label, '返回');
+  assert.equal(back.props.className, 'panel-back');
+  assert.equal(textOf(findBy(tree, node => node.type === 'h1')[0]), '偏好设置.');
+  assert.equal(findBy(tree, node => hasClass(node, 'eyebrow')).length, 0, 'Android 页头不显示装饰 eyebrow');
+  assert.equal(findBy(tree, node => node.props?.label === '返回浏览').length, 0);
+  back.props.onClick();
+  assert.deepEqual(calls, ['back']);
+
+  tree = PanelHeader({ title: '偏好设置', android: false, onClose: () => {} });
+  assert.equal(findBy(tree, node => hasClass(node, 'eyebrow')).length, 1);
+  assert.equal(findBy(tree, node => node.props?.label === '返回浏览').length, 1);
+  assert.equal(byTestId(tree, 'panel-back').length, 0);
+});
+
+test('Android shell stylesheet: 48dp targets, safe-area dock and zero raw colors', () => {
+  const css = fs.readFileSync(src('android-shell.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.deepEqual(css.match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)/g) || [], [], 'android-shell.css 只用 tokens.css 变量');
+  for (const needle of [
+    'min-height: var(--touch-android)',
+    'min-height: var(--row-min-android)',
+    'min-width: var(--touch-android)',
+    '.android-drawer-panel .drawer-row',
+    '.android-drawer-panel .section-label',
+    '.tabs-trigger .tabs-count',
+    'env(safe-area-inset-bottom, 0px)',
+    '.panel-header-android',
+    'position: sticky',
+    'min-width: 900px',
+    'max-width: 600px',
+    '.app.platform-android.android-wide > .sidebar',
+  ]) assert.ok(css.includes(needle), `android-shell.css 缺少 ${needle}`);
+  assert.equal((css.match(/\{/g) || []).length, (css.match(/\}/g) || []).length, '花括号必须配平');
+});

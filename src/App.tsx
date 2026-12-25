@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
 import {
@@ -58,11 +59,12 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { bridge, isPreview } from "./bridge";
+import { bridge, isPreview, previewPlatform } from "./bridge";
 import UserScriptsPanel from "./UserScriptsPanel";
 import PrivacyPanel from "./PrivacyPanel";
 import AddressBar from "./AddressBar";
 import { MoreMenu, type MoreMenuItem } from "./MoreMenu";
+import { AndroidDrawer, PanelHeader, useMediaQuery, ANDROID_WIDE_QUERY } from "./AndroidShell";
 import LibraryPanel from "./LibraryPanel";
 import CredentialsPanel from "./CredentialsPanel";
 import BackupSettings from "./BackupSettings";
@@ -77,7 +79,7 @@ import type { Snapshot } from "./types";
 type Panel =
   "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "credentials" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
-  platform: isPreview ? "preview" : window.MicaAndroid ? "android" : "windows",
+  platform: isPreview ? previewPlatform : window.MicaAndroid ? "android" : "windows",
   version: "0.7.2",
   bookmarkRevision: 0,
   historyRevision: 0,
@@ -469,6 +471,8 @@ function IconButton({
   className = "",
   disabled = false,
   testId,
+  "data-testid": dataTestId,
+  ...rest
 }: {
   children: ReactNode;
   label: string;
@@ -476,13 +480,15 @@ function IconButton({
   className?: string;
   disabled?: boolean;
   testId?: string;
-}) {
+  "data-testid"?: string;
+} & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className" | "disabled" | "onClick" | "title" | "type" | "aria-label">) {
   return (
     <button
+      {...rest}
       type="button"
       title={label}
       aria-label={label}
-      data-testid={testId}
+      data-testid={testId ?? dataTestId}
       className={`icon-btn ${className}`}
       onClick={onClick}
       disabled={disabled}
@@ -596,28 +602,44 @@ function Landscape() {
 
 export default function App() {
   const [state, setState] = useState<Snapshot>(initial);
+  const wideAndroid = useMediaQuery(ANDROID_WIDE_QUERY);
+  const android = state.platform === "android";
+  const androidWide = android && wideAndroid;
+  const androidDrawer = android && !wideAndroid;
   const [panel, setPanel] = useState<Panel>(null);
   const [historyTab, setHistoryTab] = useState<'visits' | 'queries'>('visits');
   const [drawer, setDrawer] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
   const drawerClose = useRef<HTMLButtonElement>(null);
+  const panelTrigger = useRef<HTMLElement | null>(null);
   const openDrawer = () => {
     drawerTrigger.current = document.activeElement as HTMLElement | null;
     addressRef.current?.blur();
     setDrawer(true);
   };
+  // 跨过平板门槛（Android 900 / 桌面 821）时收起抽屉，且不把焦点还给已隐藏的触发按钮。
+  useEffect(() => {
+    if (!drawer || !androidWide) return;
+    drawerTrigger.current = null;
+    setDrawer(false);
+  }, [drawer, androidWide]);
   useLayoutEffect(() => {
     if (!drawer) {
-      drawerTrigger.current?.focus({ preventScroll: true });
+      const trigger = drawerTrigger.current;
       drawerTrigger.current = null;
+      if (trigger && trigger.isConnected && trigger.offsetParent !== null) trigger.focus({ preventScroll: true });
       return;
     }
     drawerClose.current?.focus();
-    const desktop = window.matchMedia('(min-width: 821px)');
-    const close = () => { if (desktop.matches || state.platform === 'windows' && !window.matchMedia('(max-width: 820px)').matches) setDrawer(false); };
+    const desktop = window.matchMedia(state.platform === 'android' ? ANDROID_WIDE_QUERY : '(min-width: 821px)');
+    const close = () => {
+      if (!desktop.matches) return;
+      drawerTrigger.current = null;
+      setDrawer(false);
+    };
     desktop.addEventListener('change', close);
     return () => desktop.removeEventListener('change', close);
-  }, [drawer]);
+  }, [drawer, state.platform]);
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
   const currentTabId = useRef("");
   const [matchesOpen, setMatchesOpen] = useState(false);
@@ -626,7 +648,7 @@ export default function App() {
   const findRef = useRef<HTMLInputElement>(null);
   const sidebar = useSidebar();
   const [startEditing, setStartEditing] = useState(false);
-  const overlay = sidebar.resizing ? 'resize' : drawer ? 'drawer' : matchesOpen ? 'address' : moreOpen ? 'more' : panel ? 'panel' : startEditing ? 'start' : '';
+  const overlay = sidebar.resizing ? 'resize' : drawer && !androidWide ? 'drawer' : matchesOpen ? 'address' : moreOpen ? 'more' : panel ? 'panel' : startEditing ? 'start' : '';
   const overlayRef = useRef(overlay);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
@@ -662,6 +684,25 @@ export default function App() {
   const notify = useCallback((message: string, tabId: string | null = currentTabId.current) => {
     if (tabId === null || tabId === currentTabId.current) setToast({ message, tabId });
   }, []);
+  // 关闭面板后把焦点还给触发它的按钮；Android 从抽屉进入时触发按钮已卸载，回落到顶栏菜单键（平板回落到侧栏开关）。
+  const restorePanelFocus = useCallback(() => {
+    const trigger = panelTrigger.current;
+    panelTrigger.current = null;
+    requestAnimationFrame(() => {
+      if (trigger && trigger.isConnected && trigger.offsetParent !== null) trigger.focus({ preventScroll: true });
+      else if (android) {
+        const menu = document.querySelector<HTMLElement>('[data-testid="mobile-menu"]');
+        const fallback = menu && menu.offsetParent !== null ? menu : document.querySelector<HTMLElement>('[data-testid="sidebar-toggle"]');
+        fallback?.focus({ preventScroll: true });
+      }
+    });
+  }, [android]);
+  const dismissPanel = useCallback(() => { setPanel(null); restorePanelFocus(); }, [restorePanelFocus]);
+  // Android 全屏面板打开时把焦点送进「返回」键，读屏与键盘不会停在面板背后的界面上。
+  useLayoutEffect(() => {
+    if (!panel || !android) return;
+    document.querySelector<HTMLElement>('[data-testid="panel-back"]')?.focus({ preventScroll: true });
+  }, [panel, android]);
   const watch = useWatch(state, active, documentKey, notify);
   const openFind = useCallback(() => {
     if (!documentKey || active?.loading) {
@@ -730,7 +771,8 @@ export default function App() {
         } else if (event.command === "backOverlay") {
           if (overlayRef.current === 'address') addressRef.current?.blur();
           else if (overlayRef.current === 'drawer') setDrawer(false);
-          else if (overlayRef.current === 'panel') setPanel(null);
+          else if (overlayRef.current === 'more') setMoreOpen(false);
+          else if (overlayRef.current === 'panel') dismissPanel();
           else setFindPage("");
         } else if (event.command === "downloads" || event.command === "scripts" || event.command === "history" || event.command === "bookmarks") {
           addressRef.current?.blur();
@@ -748,7 +790,7 @@ export default function App() {
       alive = false;
       unsubscribe();
     };
-  }, [notify]);
+  }, [notify, dismissPanel]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 4200);
@@ -834,7 +876,7 @@ export default function App() {
         if (overlayRef.current === 'drawer') setDrawer(false);
         else if (overlayRef.current === 'more') setMoreOpen(false);
         else if (overlayRef.current === 'address') addressRef.current?.blur();
-        else setPanel(null);
+        else dismissPanel();
         return;
       }
       if (event.key === 'Escape' && finding && !overlayRef.current) {
@@ -890,7 +932,7 @@ export default function App() {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [invoke, active, home, finding, openFind, state]);
+  }, [invoke, active, home, finding, openFind, state, dismissPanel]);
   const showTab = () => { setPanel(null); setDrawer(false); };
   const requestPrivate = () => state.privateAvailable ? void openPrivate() : openPanel('privacy');
   const openPrivate = async () => {
@@ -914,7 +956,18 @@ export default function App() {
   const openPanel = (next: Panel, tab?: 'visits' | 'queries') => {
     addressRef.current?.blur();
     if (next === 'history') setHistoryTab(tab ?? 'visits');
+    const focus = typeof document !== 'undefined' ? document.activeElement : null;
+    const fromSidebar = focus instanceof HTMLElement && !!focus.closest('.sidebar');
+    if (panel !== next || tab) panelTrigger.current = focus instanceof HTMLElement && !(androidDrawer && fromSidebar) ? focus : null;
     setPanel((p) => (p === next && !tab ? null : next));
+    setDrawer(false);
+  };
+  // 抽屉里的入口总是直接打开对应面板（不因重复点击而收起），并把焦点交给面板返回键。
+  const openFromDrawer = (next: Exclude<Panel, null>) => {
+    addressRef.current?.blur();
+    if (next === 'history') setHistoryTab('visits');
+    panelTrigger.current = null;
+    setPanel(next);
     setDrawer(false);
   };
   const run = async (key: string, fn: () => Promise<void>) => {
@@ -1019,16 +1072,57 @@ export default function App() {
     },
   ];
 
+  const reloadButton = (testId: string) => (
+    <IconButton
+      key={testId}
+      label={!home && active?.loading ? "停止加载" : "刷新"}
+      className="reload-button"
+      data-testid={testId}
+      disabled={!!panel}
+      onClick={() => {
+        if (home) notify("新的一页，已经为你准备好了");
+        else if (active) void invoke("reload", {
+          tabId: active.id, expectedUrl: active.url, ...(active.loading ? { stop: true } : {}),
+        });
+      }}
+    >
+      {!home && active?.loading ? <X size={18} /> : <RefreshCw size={17} />}
+    </IconButton>
+  );
+
   return (
-    <div className={`app platform-${state.platform}${drawer ? " drawer-open" : ""}${privateMode ? " private-mode" : ""}${sidebar.collapsed?' sidebar-off':''}${sidebar.resizing?' resizing':''}${barClass}`} style={sidebar.style}>
-      {drawer && (
+    <div className={`app platform-${state.platform}${androidDrawer ? " android-drawer" : ""}${androidWide ? " android-wide" : ""}${drawer ? " drawer-open" : ""}${privateMode ? " private-mode" : ""}${sidebar.collapsed && !androidDrawer ? ' sidebar-off' : ''}${sidebar.resizing?' resizing':''}${barClass}`} style={sidebar.style}>
+      {drawer && !androidWide && (
         <button
           className="drawer-scrim"
           aria-label="关闭侧栏"
           onClick={() => setDrawer(false)}
         />
       )}
-      <aside id="mica-sidebar" className={`sidebar ${drawer ? "open" : ""}`}>
+      <aside id="mica-sidebar" className={`sidebar${drawer && !androidWide ? " open" : ""}${androidDrawer ? " android-sidebar" : ""}`}>
+        {androidDrawer ? (
+          <AndroidDrawer
+            state={state}
+            active={active}
+            privateMode={privateMode}
+            home={home}
+            filterPaused={filterPaused}
+            blockedCount={active?.blockedCount ?? 0}
+            bookmarked={bookmarked}
+            documentOpen={!!documentKey}
+            mark={<MicaMark />}
+            closeRef={drawerClose}
+            onClose={() => setDrawer(false)}
+            onHome={() => { if (home) showTab(); else { setDrawer(false); navigate('mica://newtab'); } }}
+            onOpen={openFromDrawer}
+            onBookmark={() => {
+              setDrawer(false);
+              if (active && !home) void invoke(bookmarked ? 'removeBookmark' : 'bookmark', { url: active.url, tabId: state.activeId });
+            }}
+            onToggleTheme={() => void invoke('settings', { theme: resolvedTheme === 'dark' ? 'light' : 'dark' })}
+            resolvedTheme={resolvedTheme}
+          />
+        ) : (<>
         <div className="brand">
           <MicaMark />
           <span>
@@ -1142,14 +1236,18 @@ export default function App() {
             为好奇心，留一扇窗。<span>v{state.version}</span>
           </div>
         </div>
+        </>)}
       </aside>
       {state.platform !== 'android' && <SidebarWidth sidebar={sidebar} />}
-      <main className="main-shell" inert={drawer}>
+      <main className="main-shell" inert={drawer && !androidWide}>
         <header className="toolbar">
-          {state.platform !== 'android' && <SidebarToggle sidebar={sidebar} />}
+          {(!android || androidWide) && <SidebarToggle sidebar={sidebar} />}
           <IconButton
-            label="标签页与菜单"
+            label={android ? "菜单" : "标签页与菜单"}
             className="mobile-menu"
+            data-testid="mobile-menu"
+            aria-expanded={drawer}
+            aria-controls="mica-sidebar"
             onClick={openDrawer}
           >
             <Menu size={19} />
@@ -1169,19 +1267,7 @@ export default function App() {
             >
               <ArrowRight size={17} />
             </IconButton>
-            <IconButton
-              label={!home && active?.loading ? '停止加载' : '刷新'}
-              className="reload-button"
-              disabled={!!panel}
-              onClick={() => {
-                if (home) notify('新的一页，已经为你准备好了');
-                else if (active) void invoke('reload', {
-                  tabId: active.id, expectedUrl: active.url, ...(active.loading ? { stop: true } : {}),
-                });
-              }}
-            >
-              {!home && active?.loading ? <X size={18} /> : <RefreshCw size={17} />}
-            </IconButton>
+            {reloadButton("reload-button")}
           </div>
           <AddressBar key={state.activeId} state={state} inputRef={addressRef} onOpen={setMatchesOpen}
             onManageQueries={() => privateMode ? undefined : openPanel('history', 'queries')}
@@ -1203,6 +1289,7 @@ export default function App() {
             </IconButton>
             {!privateMode && <IconButton
               label={bookmarked ? "已收藏" : "收藏此页面"}
+              className="bookmark-button"
               disabled={home}
               onClick={() =>
                 void invoke(bookmarked ? "removeBookmark" : "bookmark", {
@@ -1213,12 +1300,21 @@ export default function App() {
               <Star size={15} fill={bookmarked ? "currentColor" : "none"} />
             </IconButton>}
           </AddressBar>
+          {/* 手机顶栏（≤600px）：菜单 → 地址 → 刷新／停止，其余入口在抽屉里。 */}
+          <div className="phone-reload">{reloadButton("phone-reload")}</div>
           <div className="toolbar-actions">
             <MoreMenu open={moreOpen} onOpenChange={(next) => {
               if (next) addressRef.current?.blur();
               setMoreOpen(next);
             }} items={moreItems} />
           </div>
+          {android && (
+            <div
+              className={`toolbar-progress${!home && active?.loading && !panel ? " active" : ""}`}
+              data-testid="toolbar-progress"
+              aria-hidden="true"
+            />
+          )}
           {state.platform === "windows" && (
             <div className="window-controls">
               <IconButton
@@ -1294,28 +1390,13 @@ export default function App() {
             </div>
           )}
           {panel && (
-            <div className="panel-page">
-              <div className="panel-header">
-                <div>
-                  <span className="eyebrow">YOUR MICA, YOUR WAY</span>
-                  <h1>
-                    {titles[panel]}
-                    <span>.</span>
-                  </h1>
-                </div>
-                <IconButton
-                  label="返回浏览"
-                  className="close-panel"
-                  onClick={() => setPanel(null)}
-                >
-                  <X size={20} />
-                </IconButton>
-              </div>
+            <div className="panel-page" data-testid="panel-page">
+              <PanelHeader title={titles[panel]} android={android} onClose={dismissPanel} />
               {panel === "tabs" && <TabOverview state={state} icons={icons} invoke={invoke} onShowTab={showTab} onPrivate={requestPrivate} />}
               {panel === "tools" && active && <PageTools key={documentKey} state={state} tab={active} invoke={invoke}
                 openFind={openFind} back={showTab} clearIcon={clearIcon} />}
               {panel === "privacy" && (
-                <PrivacyPanel key={state.activeId} state={state} host={site} openPrivate={openPrivate} invoke={invoke} back={() => setPanel(null)} />
+                <PrivacyPanel key={state.activeId} state={state} host={site} openPrivate={openPrivate} invoke={invoke} back={dismissPanel} />
               )}
               {panel === "downloads" && (
                 <>
@@ -2153,19 +2234,19 @@ export default function App() {
             </div>
           )}
         </div>
-        {state.platform !== 'windows' && <nav className="mobile-bottom" aria-label="底部导航">
-          <button disabled={!panel && !active?.canGoBack} onClick={() => panel ? showTab() : void invoke('back', { tabId: state.activeId })}>
+        {android && !androidWide && <nav className="mobile-bottom" data-testid="mobile-dock" aria-label="底部导航">
+          <button type="button" data-testid="mobile-back" disabled={!panel && !active?.canGoBack} onClick={() => panel ? showTab() : void invoke('back', { tabId: state.activeId })}>
             <ArrowLeft size={20} /><span>后退</span>
           </button>
-          <button disabled={!!panel || !active?.canGoForward} onClick={() => void invoke('forward', { tabId: state.activeId })}>
+          <button type="button" data-testid="mobile-forward" disabled={!!panel || !active?.canGoForward} onClick={() => void invoke('forward', { tabId: state.activeId })}>
             <ArrowRight size={20} /><span>前进</span>
           </button>
-          <button className={`tabs-trigger${panel === 'tabs' ? ' active' : ''}`} data-testid="mobile-tabs"
+          <button type="button" className={`tabs-trigger${panel === 'tabs' ? ' active' : ''}`} data-testid="mobile-tabs"
             aria-pressed={panel === 'tabs'} onClick={() => openPanel('tabs')}>
-            <span>{state.tabs.length}</span><small>标签页</small>
+            <span className="tabs-count">{state.tabs.length}</span><small>标签页</small>
           </button>
-          <button onClick={() => void newTab()}><Plus size={20} /><span>新建</span></button>
-          <button aria-expanded={drawer} aria-controls="mica-sidebar" onClick={openDrawer}>
+          <button type="button" data-testid="mobile-new" onClick={() => void newTab()}><Plus size={20} /><span>新建</span></button>
+          <button type="button" data-testid="mobile-more" aria-expanded={drawer && !androidWide} aria-controls="mica-sidebar" onClick={openDrawer}>
             <Ellipsis size={20} /><span>更多</span>
           </button>
         </nav>}

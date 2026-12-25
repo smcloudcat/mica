@@ -49,7 +49,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
-    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts, dnsWebOnly;
+    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts, dnsWebOnly, shellRequested;
     private String migrationStage;
     private String upgradeStage, expectedUpgradeVersion = "0.7.1", expectedUpgradeVersionCode = "10";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
@@ -77,8 +77,9 @@ public final class MicaInstrumentation extends Instrumentation {
         auditOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("auditOnly","false"));
         cleanTestHosts = arguments != null && "true".equalsIgnoreCase(arguments.getString("cleanTestHosts","false"));
         dnsWebOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("dnsWebOnly","false"));
+        shellRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("shellTest","false"));
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); arguments.remove("dnsWebOnly"); }
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); arguments.remove("dnsWebOnly"); arguments.remove("shellTest"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
@@ -145,6 +146,12 @@ public final class MicaInstrumentation extends Instrumentation {
             }
             JsonElement initial = invoke("snapshot","{}"); require(initial.isJsonObject(),"snapshot returns complete object");
             JsonObject state = initial.getAsJsonObject(); require(state.getAsJsonArray("tabs").size() >= 1 && state.get("platform").getAsString().equals("android"),"valid Android initial state");
+            if (shellRequested) {
+                require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null && migrationStage == null && !dnsWebOnly,"shell test is exclusive");
+                require(BuildConfig.APPLICATION_ID.endsWith(".dev"),"shellTest runs only on isolated .dev package");
+                runShellCheck();
+                note("MICA_ANDROID_SHELL_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             if (privacyRequested) {
                 require(!upgradeRequested && !featureRequested && !liveRequested && sessionStage == null,"privacy test is exclusive");
                 runPrivacy(state);
@@ -1690,6 +1697,250 @@ public final class MicaInstrumentation extends Instrumentation {
         return false;
     }
 
+    /** 0.8.0 B3 Android shell: width-driven drawer/rail, 48dp targets, back layering, sticky panel header, rotation retention. */
+    private void runShellCheck() throws Exception {
+        String originalTab = invoke("snapshot","{}").getAsJsonObject().get("activeId").getAsString();
+        String testTab = null, privateTab = null;
+        boolean rotated = false;
+        int originalOrientation = activity.getRequestedOrientation();
+        try {
+            testTab = invoke("newTab","{}").getAsString(); require(testId(testTab),"shell test tab id");
+            JsonObject nav = new JsonObject(); nav.addProperty("input","https://example.com/");
+            invoke("navigate",nav.toString());
+            await("shell page loaded","window.__lastNativeSnapshot&&window.__lastNativeSnapshot.tabs.some(t=>t.id===" + SafeHttp.JSON.toJson(testTab) + "&&t.title==='Example Domain')",25000);
+            await("shell chrome ready","document.querySelector('.app.platform-android')&&document.querySelector('.address-bar input')?.value.includes('example.com')",8000);
+
+            JsonObject home = shellLayout();
+            boolean wide = home.get("wide").getAsBoolean();
+            int homeWidth = home.get("vw").getAsInt();
+            note("SHELL_MODE width=" + homeWidth + " height=" + home.get("vh").getAsInt() + " mode=" + (wide ? "wide" : "drawer"));
+            require(!home.get("overflow").getAsBoolean(),"no horizontal overflow at shell width");
+            JsonObject toolbar = home.getAsJsonObject("toolbar");
+            require(toolbar.get("h").getAsInt() >= 52 && toolbar.get("h").getAsInt() <= 60,"toolbar height 52-60: " + toolbar);
+            if (wide) {
+                JsonObject sidebar = home.getAsJsonObject("sidebar");
+                require(sidebar != null && sidebar.get("w").getAsInt() >= 220 && sidebar.get("w").getAsInt() <= 260,"tablet sidebar 220-260: " + sidebar);
+                require(isNull(home,"dock"),"wide mode hides the five-key dock");
+                require(isNull(home,"menu"),"wide toolbar hides the drawer menu button");
+                JsonObject toggle = home.getAsJsonObject("toggle");
+                require(toggle != null && toggle.get("w").getAsInt() >= 48 && toggle.get("h").getAsInt() >= 48,"sidebar toggle is 48dp: " + toggle);
+                require(home.get("nav").getAsBoolean() && home.get("actions").getAsBoolean(),"wide toolbar keeps navigation and more menu");
+                require(home.get("sidebarHit").getAsBoolean(),"sidebar rows are >= 48dp");
+                screenshot("b3-tablet-wide");
+                clickShell("[data-testid=\"sidebar-toggle\"]");
+                await("rail collapsed","document.querySelector('.app').classList.contains('sidebar-off')",4000);
+                JsonObject rail = shellLayout();
+                require(rail.getAsJsonObject("sidebar").get("w").getAsInt() == 64,"rail is 64px: " + rail.getAsJsonObject("sidebar"));
+                require(rail.get("railHit").getAsBoolean(),"rail icons are >= 48dp");
+                require(rail.get("labelW").getAsInt() <= 1,"rail hides labels visually");
+                await("rail preference stored","localStorage.getItem('mica.sidebar.v1')?.includes('\\\"collapsed\\\":true')",3000);
+                screenshot("b3-tablet-rail");
+                clickShell("[data-testid=\"sidebar-toggle\"]");
+                await("rail expanded","!document.querySelector('.app').classList.contains('sidebar-off')&&Math.round(document.querySelector('.sidebar').getBoundingClientRect().width)>=220",4000);
+                note("SHELL_TABLET_OK sidebar=" + sidebar.get("w").getAsInt() + " rail=64 toggle=48 hit=48 stored=true");
+                clickShellExpr("[...document.querySelectorAll('.sidebar-bottom button')].find(b=>b.title==='设置')");
+            } else {
+                JsonObject dock = home.getAsJsonObject("dock");
+                require(dock != null && dock.get("b").getAsInt() >= home.get("vh").getAsInt() - 1,"dock reaches the bottom and reserves safe area: " + dock);
+                JsonArray keys = home.getAsJsonArray("keys");
+                require(keys.size() == 5,"five dock keys");
+                String[] order = {"mobile-back","mobile-forward","mobile-tabs","mobile-new","mobile-more"};
+                String[] labels = {"后退","前进","标签页","新建","更多"};
+                for (int i = 0; i < 5; i++) {
+                    JsonObject k = keys.get(i).getAsJsonObject();
+                    require(order[i].equals(k.get("id").getAsString()),"dock order " + i + ": " + k);
+                    require(k.get("label").getAsString().contains(labels[i]),"dock label " + labels[i] + ": " + k);
+                    require(k.get("w").getAsInt() >= 48 && k.get("h").getAsInt() >= 48,"dock hit >= 48dp: " + k);
+                    require(k.get("l").getAsInt() >= 0 && k.get("r").getAsInt() <= homeWidth,"dock key inside viewport: " + k);
+                }
+                boolean phone = homeWidth <= 600;
+                JsonObject menu = home.getAsJsonObject("menu");
+                require(menu != null && menu.get("w").getAsInt() >= 48 && menu.get("h").getAsInt() >= 48,"drawer menu button >= 48dp: " + menu);
+                if (phone) {
+                    JsonObject reload = home.getAsJsonObject("reload");
+                    require(reload != null && reload.get("w").getAsInt() >= 48 && reload.get("h").getAsInt() >= 48,"phone reload/stop >= 48dp: " + reload);
+                    require(!home.get("nav").getAsBoolean(),"phone hides back/forward in the top bar");
+                    require(!home.get("actions").getAsBoolean(),"phone hides the more menu (entries live in the drawer)");
+                    require(!home.get("privacy").getAsBoolean() && !home.get("star").getAsBoolean(),"phone address bar keeps only site mark + address");
+                    require(home.getAsJsonObject("address").get("h").getAsInt() >= 44,"address field >= 44dp");
+                    require(reload.get("l").getAsInt() > home.getAsJsonObject("address").get("r").getAsInt(),"phone order is menu -> address -> reload");
+                    screenshot("b3-phone-home");
+                } else {
+                    require(home.get("nav").getAsBoolean() && home.get("actions").getAsBoolean(),"tablet drawer mode keeps the full toolbar");
+                    screenshot("b3-tablet-drawer");
+                }
+                note("SHELL_DOCK_OK keys=5 hit=48 order=fixed mode=" + (phone ? "phone" : "tablet-drawer"));
+
+                clickShell("[data-testid=\"mobile-more\"]");
+                await("drawer opens","!!document.querySelector('.sidebar.open')&&document.querySelector('.main-shell').inert",4000);
+                JsonObject drawer = shellLayout();
+                require(drawer.get("drawerRows").getAsInt() >= 13,"drawer rows rendered: " + drawer.get("drawerRows"));
+                require(drawer.get("drawerRowMin").getAsInt() >= 48,"drawer rows >= 48dp: " + drawer.get("drawerRowMin"));
+                require(drawer.get("labelFont").getAsDouble() == 12.0,"group label 12px: " + drawer.get("labelFont"));
+                require(drawer.get("drawerClose").getAsInt() >= 48,"drawer close >= 48dp: " + drawer.get("drawerClose"));
+                require(drawer.get("focusClose").getAsBoolean(),"focus enters the drawer close button");
+                require("当前页面,导航,设置".equals(drawer.get("groups").getAsString()),"drawer group order: " + drawer.get("groups"));
+                require(drawer.get("currentRows").getAsInt() == 3,"current page group has tools/privacy/bookmark: " + drawer.get("currentRows"));
+                require(drawer.get("sameNames").getAsBoolean(),"drawer reuses the more-menu names");
+                screenshot("b3-" + (homeWidth <= 600 ? "phone" : "tablet") + "-drawer");
+                runOnMainSync(() -> activity.onBackPressed());
+                await("back closes only the drawer","!document.querySelector('.sidebar.open')&&!!document.querySelector('[data-testid=\"mobile-dock\"]')",4000);
+                require(!activity.isFinishing(),"back closes the drawer without leaving Mica");
+                await("focus returns to the dock trigger","document.activeElement?.getAttribute('data-testid')==='mobile-more'",4000);
+                note("SHELL_DRAWER_OK groups=3 rows=" + drawer.get("drawerRows").getAsInt() + " rowMin=" + drawer.get("drawerRowMin").getAsInt() + " label=12 close=48 focus=restored");
+                clickShell("[data-testid=\"mobile-more\"]");
+                await("drawer opens for panel","!!document.querySelector('.sidebar.open')",4000);
+                clickShell("[data-testid=\"drawer-settings\"]");
+            }
+            await("settings panel opens","!!document.querySelector('.panel-page')&&document.querySelector('.panel-header-android h1')?.textContent.includes('偏好设置')",4000);
+            await("drawer closed for panel","!document.querySelector('.sidebar.open')",4000);
+            require(waitPageHidden(4000),"native page hidden while a panel is open");
+            JsonObject panel = shellLayout();
+            require(panel.get("panelBack").getAsInt() >= 48,"panel back button >= 48dp: " + panel.get("panelBack"));
+            require(!panel.get("panelEyebrow").getAsBoolean(),"Android panel header has no decorative eyebrow");
+            require(panel.get("panelScrolled").getAsInt() > 100 && Math.abs(panel.get("stickyTop").getAsInt() - toolbar.get("h").getAsInt()) <= 2,"panel header stays sticky under the toolbar: " + panel);
+            screenshot("b3-" + (wide ? "tablet" : homeWidth <= 600 ? "phone" : "tablet") + "-panel");
+            clickShell("[data-testid=\"panel-back\"]");
+            await("panel closes","!document.querySelector('.panel-page')",4000);
+            require(waitCurrentPage(4000) != null,"native page restored after closing the panel");
+            if (wide) await("focus returns to sidebar trigger","document.activeElement?.title==='设置'",4000);
+            else await("focus falls back to the menu trigger","document.activeElement?.getAttribute('data-testid')==='mobile-menu'",4000);
+            if (!wide) { clickShell("[data-testid=\"mobile-more\"]"); await("drawer opens for back","!!document.querySelector('.sidebar.open')",4000); clickShell("[data-testid=\"drawer-settings\"]"); }
+            else clickShellExpr("[...document.querySelectorAll('.sidebar-bottom button')].find(b=>b.title==='设置')");
+            await("panel open for system back","!!document.querySelector('.panel-page')",4000);
+            runOnMainSync(() -> activity.onBackPressed());
+            await("system back closes only the panel","!document.querySelector('.panel-page')&&!document.querySelector('.sidebar.open')",4000);
+            require(!activity.isFinishing(),"system back closes the panel without leaving Mica");
+            require(waitCurrentPage(4000) != null,"native page visible after system back");
+            note("SHELL_PANEL_OK back=48 sticky=under-toolbar scroll=single focus=restored back-key=layer");
+
+            if (!wide) {
+                JsonObject priv = new JsonObject(); priv.addProperty("isPrivate",true);
+                privateTab = invoke("newTab",priv.toString()).getAsString();
+                await("private tab active","!!document.querySelector('[data-testid=\"private-home\"]')",6000);
+                clickShell("[data-testid=\"mobile-more\"]");
+                await("private drawer open","!!document.querySelector('.sidebar.open')&&!!document.querySelector('[data-testid=\"drawer-safety\"]')",4000);
+                JsonObject privateDrawer = shellLayout();
+                require(privateDrawer.get("safetyFirst").getAsBoolean(),"private safety entry is the first row");
+                require(privateDrawer.get("privateBadge").getAsBoolean(),"drawer shows the 无痕 mode badge");
+                require(privateDrawer.get("privateBookmark").getAsInt() == 0,"private pages hide the bookmark row");
+                screenshot("b3-" + (homeWidth <= 600 ? "phone" : "tablet") + "-drawer-private");
+                runOnMainSync(() -> activity.onBackPressed());
+                await("private drawer closes","!document.querySelector('.sidebar.open')",4000);
+                JsonObject closePrivate = new JsonObject(); closePrivate.addProperty("id",privateTab);
+                invoke("closeTab",closePrivate.toString()); privateTab = null;
+                JsonObject backToTest = new JsonObject(); backToTest.addProperty("id",testTab);
+                invoke("switchTab",backToTest.toString());
+                await("back on normal page","document.querySelector('.address-bar input')?.value.includes('example.com')",6000);
+                note("SHELL_PRIVATE_OK safety=pinned mode=badge bookmark=hidden");
+            }
+
+            String draft = "mica-shell-draft";
+            require("true".equals(evaluate(chrome,"(()=>{const i=document.querySelector('.address-bar input');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i," + SafeHttp.JSON.toJson(draft) + ");i.dispatchEvent(new Event('input',{bubbles:true}));i.focus();return true})()")),"draft input accepted");
+            await("draft typed","document.querySelector('.address-bar input').value===" + SafeHttp.JSON.toJson(draft),3000);
+            runOnMainSync(() -> activity.setRequestedOrientation(wide ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+            rotated = true;
+            await("orientation width changed","innerWidth!==" + homeWidth,8000);
+            CountDownLatch settle = new CountDownLatch(1); new Handler(Looper.getMainLooper()).postDelayed(settle::countDown,1800); settle.await(4,TimeUnit.SECONDS);
+            JsonObject after = shellLayout();
+            boolean afterWide = after.get("wide").getAsBoolean();
+            boolean crossed = (homeWidth >= 900) != (after.get("vw").getAsInt() >= 900);
+            require(!after.get("overflow").getAsBoolean(),"no horizontal overflow after rotation");
+            require(afterWide == (after.get("vw").getAsInt() >= 900),"shell form follows the 900px content width: " + after.get("vw"));
+            if (crossed) require(afterWide != wide,"crossing 900px switches drawer <-> persistent sidebar");
+            require("true".equals(evaluate(chrome,"document.querySelector('.address-bar input')?.value===" + SafeHttp.JSON.toJson(draft))),"address draft survives rotation");
+            require(testTab.equals(invoke("snapshot","{}").getAsJsonObject().get("activeId").getAsString()),"active tab survives rotation");
+            require(!after.get("drawerOpen").getAsBoolean() && !after.get("panelOpen").getAsBoolean(),"rotation does not open overlays");
+            require(afterWide ? isNull(after,"dock") : !isNull(after,"dock"),"dock visibility matches the rotated shell form");
+            screenshot("b3-rotated-" + (afterWide ? "wide" : "drawer"));
+            note("SHELL_ROTATE_OK from=" + (wide ? "wide" : "drawer") + " to=" + (afterWide ? "wide" : "drawer") + " crossed=" + crossed + " width=" + homeWidth + "->" + after.get("vw").getAsInt() + " tab=kept draft=kept overflow=none");
+        } catch (Throwable error) {
+            note("SHELL_FAILED " + error.getClass().getSimpleName() + ": " + String.valueOf(error.getMessage()));
+            throw error;
+        } finally {
+            if (rotated) { try { runOnMainSync(() -> activity.setRequestedOrientation(originalOrientation)); Thread.sleep(800); } catch (Exception ignored) { } }
+            try { evaluate(chrome,"(()=>{const i=document.querySelector('.address-bar input');if(i&&i.value==='mica-shell-draft'){const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,'');i.dispatchEvent(new Event('input',{bubbles:true}));i.blur();}return true})()"); } catch (Exception ignored) { }
+            for (String id : new String[]{privateTab, testTab}) {
+                if (id == null) continue;
+                try {
+                    boolean exists = false;
+                    for (JsonElement item : invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("tabs")) if (id.equals(item.getAsJsonObject().get("id").getAsString())) exists = true;
+                    if (exists) { JsonObject close = new JsonObject(); close.addProperty("id",id); invoke("closeTab",close.toString()); }
+                } catch (Exception ignored) { }
+            }
+            try {
+                if (!originalTab.equals(invoke("snapshot","{}").getAsJsonObject().get("activeId").getAsString())) { JsonObject select = new JsonObject(); select.addProperty("id",originalTab); invoke("switchTab",select.toString()); }
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private JsonObject shellLayout() throws Exception {
+        String js = """
+            (() => {
+              const R = e => { const b = e.getBoundingClientRect(); return { l: Math.round(b.left), t: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height), r: Math.round(b.right), b: Math.round(b.bottom) }; };
+              const V = e => !!e && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' && e.getBoundingClientRect().width > 0;
+              const app = document.querySelector('.app');
+              const dock = document.querySelector('[data-testid="mobile-dock"]');
+              const keys = dock && V(dock) ? [...dock.querySelectorAll(':scope > button')].map(b => ({ id: b.dataset.testid, label: b.textContent.trim(), ...R(b) })) : [];
+              const sidebar = document.querySelector('.sidebar');
+              const sideItems = [...document.querySelectorAll('.sidebar .side-item, .sidebar .new-tab, .sidebar .tw-tool')].filter(V).map(e => Math.round(e.getBoundingClientRect().height));
+              const rows = [...document.querySelectorAll('.drawer-row')];
+              const labels = [...document.querySelectorAll('.android-drawer-panel .section-label')].map(e => e.textContent.trim());
+              const panel = document.querySelector('.panel-page');
+              const header = document.querySelector('.panel-header-android');
+              if (panel) { panel.scrollTop = 240; panel.getBoundingClientRect(); }
+              return {
+                vw: innerWidth, vh: innerHeight,
+                wide: app.classList.contains('android-wide'), drawer: app.classList.contains('android-drawer'),
+                overflow: document.documentElement.scrollWidth > innerWidth + 1,
+                toolbar: R(document.querySelector('.toolbar')),
+                menu: V(document.querySelector('.mobile-menu')) ? R(document.querySelector('.mobile-menu')) : null,
+                reload: V(document.querySelector('[data-testid="phone-reload"]')) ? R(document.querySelector('[data-testid="phone-reload"]')) : null,
+                nav: V(document.querySelector('.nav-buttons')), actions: V(document.querySelector('.toolbar-actions')),
+                address: R(document.querySelector('.address-bar')), privacy: V(document.querySelector('.privacy-button')), star: V(document.querySelector('.bookmark-button')),
+                sidebar: V(sidebar) ? R(sidebar) : null,
+                toggle: V(document.querySelector('.sidebar-toggle')) ? R(document.querySelector('.sidebar-toggle')) : null,
+                dock: dock && V(dock) ? R(dock) : null,
+                keys,
+                sidebarHit: sideItems.length > 0 && sideItems.every(h => h >= 48),
+                railHit: (() => { const els = [...document.querySelectorAll('.sidebar .side-item, .sidebar .new-tab, .sidebar .tw-tool, .sidebar .connection-line')].filter(V); return els.length > 0 && els.every(e => { const b = e.getBoundingClientRect(); return b.width >= 47 && b.height >= 47; }); })(),
+                labelW: (() => { const l = document.querySelector('.sidebar .nav-label'); return l ? Math.round(l.getBoundingClientRect().width) : 0; })(),
+                drawerOpen: !!document.querySelector('.sidebar.open'), panelOpen: !!panel,
+                drawerRows: rows.length,
+                drawerRowMin: rows.length ? Math.min(...rows.map(r => Math.round(r.getBoundingClientRect().height))) : 0,
+                labelFont: labels.length ? parseFloat(getComputedStyle(document.querySelector('.android-drawer-panel .section-label')).fontSize) : 0,
+                drawerClose: (() => { const c = document.querySelector('[data-testid="drawer-close"]'); return c && V(c) ? Math.round(c.getBoundingClientRect().width) : 0; })(),
+                focusClose: document.activeElement?.getAttribute('data-testid') === 'drawer-close',
+                groups: labels.join(','),
+                currentRows: rows.filter(r => ['drawer-tools','drawer-privacy','drawer-bookmark'].includes(r.dataset.testid)).length,
+                sameNames: rows.some(r => r.dataset.testid === 'drawer-downloads' && r.textContent.includes('下载中心')) && rows.some(r => r.dataset.testid === 'drawer-proxy' && r.textContent.includes('连接与订阅')) && rows.some(r => r.dataset.testid === 'drawer-settings' && r.textContent.includes('偏好设置')),
+                safetyFirst: rows.length > 0 && rows[0].dataset.testid === 'drawer-safety',
+                privateBadge: (() => { const m = document.querySelector('.android-drawer-panel .brand'); return !!m && m.textContent.includes('无痕'); })(),
+                privateBookmark: document.querySelectorAll('[data-testid="drawer-bookmark"]').length,
+                panelBack: (() => { const b = document.querySelector('[data-testid="panel-back"]'); return b && V(b) ? Math.round(b.getBoundingClientRect().width) : 0; })(),
+                panelEyebrow: !!document.querySelector('.panel-header .eyebrow'),
+                panelScrolled: panel ? Math.round(panel.scrollTop) : 0,
+                stickyTop: header ? Math.round(header.getBoundingClientRect().top) : -1
+              };
+            })()
+            """;
+        return SafeHttp.JSON.fromJson(evaluate(chrome,js),JsonObject.class);
+    }
+    private static boolean isNull(JsonObject object,String key) { JsonElement value = object.get(key); return value == null || value.isJsonNull(); }
+    private void clickShell(String selector) throws Exception { clickShellExpr("document.querySelector(" + SafeHttp.JSON.toJson(selector) + ")"); }
+    private void clickShellExpr(String expression) throws Exception {
+        if (!"true".equals(evaluate(chrome,"(()=>{const e=" + expression + ";if(!e)return false;e.focus?.();e.click();return true})()"))) throw new AssertionError("shell control missing: " + expression);
+    }
+    private boolean waitPageHidden(long timeoutMs) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) { if (currentPage() == null) return true; CountDownLatch tick = new CountDownLatch(1); new Handler(Looper.getMainLooper()).postDelayed(tick::countDown,100); tick.await(1,TimeUnit.SECONDS); }
+        return currentPage() == null;
+    }
+    private WebView waitCurrentPage(long timeoutMs) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) { WebView page = currentPage(); if (page != null) return page; CountDownLatch tick = new CountDownLatch(1); new Handler(Looper.getMainLooper()).postDelayed(tick::countDown,100); tick.await(1,TimeUnit.SECONDS); }
+        return currentPage();
+    }
     private void note(String value) { log.append(value).append('\n'); Bundle progress = new Bundle(); progress.putString("stream",value+"\n"); sendStatus(0,progress); }
     private static void require(boolean value,String label) { if (!value) throw new AssertionError(label); }
     private JsonElement invoke(String action,String payload) throws Exception {

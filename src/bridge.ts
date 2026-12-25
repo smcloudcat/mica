@@ -32,8 +32,11 @@ if (window.MicaAndroid) {
     onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }
+// 仅界面预览：?platform=android 让无原生环境的浏览器按 Android 外壳渲染，用于版式与截图核对（不模拟原生行为）。
+const previewPlatform: 'android' | 'preview' =
+  typeof location !== 'undefined' && new URLSearchParams(location.search).get('platform') === 'android' ? 'android' : 'preview';
 const previewState: Snapshot = {
-  platform: 'preview', version: '0.7.2', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, credentialRevision: 0, credentialsLocked: false,
+  platform: previewPlatform, version: '0.7.2', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, credentialRevision: 0, credentialsLocked: false,
   tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
@@ -164,3 +167,4 @@ const preview: NativeBridge = {
 };
 export const bridge = window.mica ?? preview;
 export const isPreview = !window.mica;
+export { previewPlatform };

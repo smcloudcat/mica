@@ -2075,7 +2075,6 @@ select {
     font-size: 8px;
   }
   /* The frameless desktop shell still needs its title bar and window controls. */
-  .platform-windows .mobile-bottom { display: none; }
   .platform-windows .toolbar { height: 54px; padding-inline: 10px; gap: 6px; }
   .platform-windows .window-controls { flex: none; margin: 0 0 0 6px; }
   .platform-windows .window-controls .icon-btn { width: var(--touch-windows); height: var(--touch-windows); }
@@ -2088,58 +2087,6 @@ select {
   .toast {
     left: 50%;
     bottom: 85px;
-  }
-  .mobile-bottom {
-    display: flex;
-    height: 65px;
-    flex-shrink: 0;
-    border-top: 1px solid var(--line);
-    background: var(--surface);
-    justify-content: space-around;
-    align-items: center;
-    padding: 3px 5px;
-  }
-  .mobile-bottom > button {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-    gap: 4px;
-    flex: 1;
-    min-width: 48px;
-    min-height: 52px;
-    padding: 5px 3px;
-    color: #506078;
-  }
-  .mobile-bottom > button > span, .mobile-bottom .tabs-trigger small {
-    font-size: 12px;
-    line-height: 1.35;
-  }
-  .mobile-bottom > button.active {
-    background: #e5edf8;
-    border-radius: 12px;
-    color: #264f7a;
-    font-weight: 600;
-  }
-  .mobile-bottom > button.tabs-trigger {
-    padding: 3px 10px;
-    gap: 5px;
-  }
-  .tabs-trigger > span {
-    border: 1.5px solid #9aa9bf;
-    border-radius: 5px;
-    width: 21px;
-    height: 21px;
-    display: grid;
-    place-items: center;
-    font-size: 11px !important;
-    line-height: 1;
-  }
-  .tabs-trigger small {
-    font-size: 8px;
-  }
-  .platform-android .sidebar {
-    padding-top: 32px;
   }
   .home-footer {
     margin-top: 27px;
@@ -2346,10 +2293,6 @@ select {
     font-size: 8px;
     line-height: 1.8;
     margin-top: 18px;
-  }
-  .mobile-bottom {
-    height: 64px;
-    padding-bottom: 4px;
   }
   .panel-page {
     padding: 26px 20px 24px;
@@ -3017,7 +2960,6 @@ select {
 }
 [data-theme="dark"] .side-item,
 [data-theme="dark"] .sidebar-bottom > button:not(.icon-btn),
-[data-theme="dark"] .mobile-bottom > button,
 [data-theme="dark"] .new-tab {
   color: #b0bed1;
 }
