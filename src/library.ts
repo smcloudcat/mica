@@ -94,32 +94,46 @@ export function suggestions(input: string, state: SuggestionState): Suggestion[]
     const entry = indexed(tab);
     if (entry.href && !opened.has(entry.href)) opened.set(entry.href, tab);
   }
-  const matches = new Map<string, { rank: number; row: Suggestion }>();
   const bookmarkRows = rowsIndex('bookmarks', state.bookmarks, state.bookmarkRevision);
   const historyRows = rowsIndex('history', state.history, state.historyRevision);
+  // 高命中查询会命中全部几千行；只维护按“排名降序、同分先到先得”排序的前 7 条，
+  // 不再为每次按键建立整张匹配表并排序全部结果。
+  const best: { rank: number; row: Suggestion }[] = [];
+  const seenHref = new Set<string>();
+  const matches = (text: string) => {
+    for (let i = 0; i < words.length; i++) if (!text.includes(words[i])) return false;
+    return true;
+  };
   function add(item: Indexable, entry: Indexed, source: Suggestion['source'], tabId?: string) {
     if (typeof item.url !== 'string' || typeof item.title !== 'string') return;
-    if (!words.every(word => entry.text.includes(word))) return;
-    if (!entry.href || matches.has(entry.href)) return;
-    const target = source === 'tab' ? undefined : opened.get(entry.href);
+    if (!matches(entry.text)) return;
+    const href = entry.href;
+    if (!href || seenHref.has(href)) return;
+    seenHref.add(href);
+    const target = source === 'tab' ? undefined : opened.get(href);
     const kind = target ? 'tab' : source;
     const host = entry.host;
     const title = entry.titleFold;
-    const rank = (host === query || entry.href.toLowerCase() === query ? 100 :
+    const rank = (host === query || href.toLowerCase() === query ? 100 :
       host.startsWith(query) || title.startsWith(query) ? 60 : title.includes(query) ? 40 : 20)
       + (kind === 'tab' ? 15 : kind === 'bookmark' ? 8 : 0);
-    matches.set(entry.href, { rank, row: { source: kind, tabId: target?.id ?? tabId, url: target?.url ?? item.url, title: entry.titleLabel || host } });
+    // 插到所有严格更高分条目之后、同分条目之后，保持与稳定排序一致的先到先得顺序。
+    if (best.length === 7 && rank <= best[6].rank) return;
+    let at = best.length;
+    while (at > 0 && best[at - 1].rank < rank) at--;
+    best.splice(at, 0, { rank, row: { source: kind, tabId: target?.id ?? tabId, url: target?.url ?? item.url, title: entry.titleLabel || host } });
+    if (best.length > 7) best.pop();
   }
   for (const t of ordinary) add(t, indexed(t), 'tab', t.id);
   for (const row of bookmarkRows) add(row.item, row.entry, 'bookmark');
   for (const row of historyRows) add(row.item, row.entry, 'history');
-  const urlRows = [...matches.values()].sort((a,b) => b.rank - a.rank).slice(0, 7).map(m => m.row);
+  const urlRows = best.map(m => m.row);
   if (addressLike(raw)) return urlRows;
   const queryRows: { rank: number; row: Suggestion }[] = [];
   const seen = new Set<string>();
   for (const row of state.searchQueries ?? []) {
     const text = fold(row.text);
-    if (!words.every(word => text.includes(word)) || seen.has(text)) continue;
+    if (!matches(text) || seen.has(text)) continue;
     seen.add(text);
     const rank = text === query ? 240 : text.startsWith(query) ? 190 : 130;
     queryRows.push({ rank, row: { url: '', title: label(row.text, 160), source: 'query', query: row.text, time: row.time } });

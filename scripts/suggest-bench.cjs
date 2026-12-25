@@ -8,7 +8,9 @@ const path = require('path');
 const ts = require('typescript');
 
 const root = path.join(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'src/library.ts'), 'utf8');
+// MICA_BENCH_LIB 可指向另一份 library.ts（如上一提交），用于同机 A/B 对照。
+const libraryPath = process.env.MICA_BENCH_LIB ? path.resolve(process.env.MICA_BENCH_LIB) : path.join(root, 'src/library.ts');
+const source = fs.readFileSync(libraryPath, 'utf8');
 const js = ts.transpileModule(source, {
   fileName: 'library.ts',
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
