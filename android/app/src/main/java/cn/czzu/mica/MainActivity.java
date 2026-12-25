@@ -2083,7 +2083,8 @@ public final class MainActivity extends Activity {
         if (credentialsLocked || vaultKey == null) throw new IllegalStateException("密码本已锁定或本机密钥不可用，未修改任何记录");
         try {
             String encoded = CredentialVault.encrypt(SafeHttp.JSON.toJson(next).getBytes(java.nio.charset.StandardCharsets.UTF_8), vaultKey);
-            preferences.edit().putString("credentialVault",encoded).apply();
+            if (!preferences.edit().putString("credentialVault",encoded).commit())
+                throw new IllegalStateException("密码本写入本机存储失败，未修改记录");
         } catch (Exception e) { throw new IllegalStateException("密码本加密保存失败，未修改记录"); }
     }
     private String credentialProgram() {

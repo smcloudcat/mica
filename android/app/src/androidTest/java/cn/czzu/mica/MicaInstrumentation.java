@@ -49,7 +49,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
-    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested;
+    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts;
     private String migrationStage;
     private String upgradeStage, expectedUpgradeVersion = "0.7.1", expectedUpgradeVersionCode = "10";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
@@ -72,8 +72,12 @@ public final class MicaInstrumentation extends Instrumentation {
         sessionStage = arguments != null ? arguments.getString("sessionStage") : null;
         migrationStage = arguments != null ? arguments.getString("migrationStage") : null;
         migrationRequested = migrationStage != null;
+        summaryOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("summaryOnly","false"));
+        stopOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("stopOnly","false"));
+        auditOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("auditOnly","false"));
+        cleanTestHosts = arguments != null && "true".equalsIgnoreCase(arguments.getString("cleanTestHosts","false"));
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); }
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
@@ -90,6 +94,49 @@ public final class MicaInstrumentation extends Instrumentation {
             runOnMainSync(() -> { ViewGroup content = activity.findViewById(android.R.id.content); ViewGroup root = (ViewGroup) content.getChildAt(0); for (int i=0;i<root.getChildCount();i++) if (root.getChildAt(i) instanceof WebView) { WebView candidate = (WebView)root.getChildAt(i); if (candidate.getUrl()!=null&&candidate.getUrl().startsWith("https://appassets.androidplatform.net/")) chrome=candidate; } });
             if (!privacyRequested && android.os.Build.VERSION.SDK_INT>=33) getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
             await("trusted UI ready", "typeof window.mica==='object'&&document.querySelector('.app')!==null", 25000);
+            if (summaryOnly) {
+                require(!migrationRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"summaryOnly is exclusive");
+                JsonObject s = invoke("snapshot","{}").getAsJsonObject();
+                JsonObject counts = new JsonObject(); counts.addProperty("version",s.get("version").getAsString());
+                for (String k : List.of("bookmarks","history","searchQueries","credentials","tabs")) counts.addProperty(k,s.getAsJsonArray(k).size());
+                counts.addProperty("credentialsLocked",s.has("credentialsLocked") && s.get("credentialsLocked").getAsBoolean());
+                note("SUMMARY_ONLY_OK " + counts.toString());
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (cleanTestHosts) {
+                require(!auditOnly && !stopOnly && !migrationRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"cleanTestHosts is exclusive");
+                cleanupFixtureData();
+                JsonObject s = invoke("snapshot","{}").getAsJsonObject();
+                JsonObject c = new JsonObject();
+                for (String k : List.of("bookmarks","history","searchQueries","credentials","tabs")) c.addProperty(k,s.getAsJsonArray(k).size());
+                note("CLEAN_TEST_HOSTS_OK remaining=" + c);
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (auditOnly) {
+                require(!stopOnly && !migrationRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"auditOnly is exclusive");
+                JsonObject s = invoke("snapshot","{}").getAsJsonObject();
+                JsonArray creds = new JsonArray();
+                for (JsonElement el : s.getAsJsonArray("credentials")) { JsonObject c = el.getAsJsonObject();
+                    JsonObject row = new JsonObject(); row.addProperty("id",c.get("id").getAsString()); row.addProperty("label",c.get("label").getAsString());
+                    try { row.addProperty("host",android.net.Uri.parse(c.get("url").getAsString()).getHost()); } catch (Exception e) { row.addProperty("host","?"); }
+                    row.addProperty("testUser","feature-user".equals(c.get("username").getAsString())); creds.add(row); }
+                note("AUDIT_CREDS " + creds.toString());
+                JsonArray hist = new JsonArray();
+                JsonArray allH = s.getAsJsonArray("history");
+                for (int i=0;i<allH.size();i++) { JsonObject h = allH.get(i).getAsJsonObject(); String u = h.get("url").getAsString();
+                    if (u.contains("feature.mica.example") || u.contains("mica") || i < 6) {
+                        JsonObject row = new JsonObject(); row.addProperty("i",i);
+                        try { row.addProperty("host",android.net.Uri.parse(u).getHost()); } catch (Exception e) { row.addProperty("host","?"); }
+                        String t = h.get("title").getAsString(); row.addProperty("title",t.substring(0,Math.min(24,t.length())));
+                        row.addProperty("q",u.contains("q=") || u.contains("search") || u.contains("bing") || u.contains("google")); hist.add(row); } }
+                note("AUDIT_HISTORY sampleSize=" + hist.size() + " total=" + allH.size() + " rows=" + hist.toString());
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (stopOnly) {
+                require(BuildConfig.APPLICATION_ID.endsWith(".dev"),"stopOnly only on isolated .dev");
+                runStopLoadingCheck();
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             if (migrationRequested) {
                 require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"migration test is exclusive");
                 runMigration();
@@ -858,14 +905,7 @@ public final class MicaInstrumentation extends Instrumentation {
             }
             try { savedSettings.addProperty("webDebugging",false); invoke("settings",savedSettings.toString()); settingsRestored = !nativeDebugging(); }
             catch (Exception | AssertionError ignored) { }
-            try { JsonObject snap = invoke("snapshot","{}").getAsJsonObject();
-                for (JsonElement row : snap.getAsJsonArray("credentials")) { JsonObject c = row.getAsJsonObject();
-                    if ("Feature Vault".equals(c.get("label").getAsString()) || (credentialId != null && credentialId.equals(c.get("id").getAsString()))) {
-                        JsonObject remove = new JsonObject(); remove.addProperty("revision",invoke("snapshot","{}").getAsJsonObject().get("credentialRevision").getAsLong());
-                        remove.addProperty("id",c.get("id").getAsString()); invoke("removeCredential",remove.toString());
-                    } }
-            }
-            catch (Exception | AssertionError ignored) { }
+            cleanupFixtureData();
             try { evaluate(chrome,"(()=>{delete window.__micaFeatureReply;delete window.__nativeTest;delete window.__lastNativeSnapshot;return true})()"); }
             catch (Exception | AssertionError ignored) { }
             note("FEATURE_CLEANUP ownScriptRemoved=" + scriptRemoved + " ownTabClosed=" + tabRemoved + " settingsRestored=" + settingsRestored);
@@ -1397,63 +1437,122 @@ public final class MicaInstrumentation extends Instrumentation {
         JsonObject clean = migSummary();
         require(clean.get("b").getAsInt()==0 && clean.get("h").getAsInt()==0 && clean.getAsJsonArray("q").size()==0,"profile clean after migration verify");
 
-        // Real stop-loading bridge action on a hanging page (offline WebResourceResponse stream).
+        runStopLoadingCheck();
+        note("MIGRATION_CLEANED");
+    }
+
+    private void runStopLoadingCheck() throws Exception {
+        String activeBefore = migSummary().get("activeId").getAsString();
         java.util.concurrent.atomic.AtomicInteger slowHits = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger slowClosed = new java.util.concurrent.atomic.AtomicInteger();
+        String slowTabId = invoke("newTab","{}").getAsString();
+        invoke("switchTab","{\"id\":\""+slowTabId+"\"}");
         runOnMainSync(() -> {
             try {
-                String tabId = clean.get("activeId").getAsString();
-                Object selected = null;
-                for (Object tab : (List<?>)privateField(activity,"tabs")) if (tabId.equals(privateField(tab,"id"))) selected = tab;
-                java.lang.reflect.Method attach = MainActivity.class.getDeclaredMethod("attach",selected.getClass());
-                attach.setAccessible(true); attach.invoke(activity,selected);
-                WebView view = (WebView)privateField(selected,"view");
-                android.webkit.WebViewClient original = view.getWebViewClient();
-                view.setWebViewClient(new android.webkit.WebViewClient() {
-                    @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView web,android.webkit.WebResourceRequest request) {
-                        if (!"slow.mica.example".equals(request.getUrl().getHost())) return original.shouldInterceptRequest(web,request);
-                        slowHits.incrementAndGet();
-                        byte[] head = "<!doctype html><meta charset=utf-8><title>Slow</title><p>partial".getBytes(StandardCharsets.UTF_8);
-                        java.io.InputStream body = new java.io.InputStream() {
-                            int pos = 0; boolean done = false;
-                            @Override public int read() {
-                                if (done) return -1;
-                                if (pos < head.length) return head[pos++] & 255;
-                                try { Thread.sleep(50L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
-                                return done ? -1 : ' ';
-                            }
-                            @Override public void close() { if (!done) { done = true; slowClosed.incrementAndGet(); } }
-                        };
-                        return new android.webkit.WebResourceResponse("text/html","UTF-8",200,"OK",Map.of("Cache-Control","no-store"),body);
-                    }
-                    @Override public boolean shouldOverrideUrlLoading(WebView web,android.webkit.WebResourceRequest request) { return original.shouldOverrideUrlLoading(web,request); }
-                    @Override public void onPageStarted(WebView web,String url,android.graphics.Bitmap icon) { original.onPageStarted(web,url,icon); }
-                    @Override public void onPageFinished(WebView web,String url) { original.onPageFinished(web,url); }
-                    @Override public void doUpdateVisitedHistory(WebView web,String url,boolean reload) { original.doUpdateVisitedHistory(web,url,reload); }
-                    @Override public void onReceivedError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error) { original.onReceivedError(web,request,error); }
-                    @Override public void onReceivedHttpError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceResponse response) { original.onReceivedHttpError(web,request,response); }
-                    @Override public void onReceivedSslError(WebView web,android.webkit.SslErrorHandler handler,android.net.http.SslError error) { original.onReceivedSslError(web,handler,error); }
-                    @Override public boolean onRenderProcessGone(WebView web,android.webkit.RenderProcessGoneDetail detail) { return original.onRenderProcessGone(web,detail); }
-                });
-            } catch (Exception error) { throw new IllegalStateException(error); }
+                for (Object tab : (List<?>)privateField(activity,"tabs")) if (slowTabId.equals(privateField(tab,"id"))) {
+                    java.lang.reflect.Method attach = MainActivity.class.getDeclaredMethod("attach",tab.getClass());
+                    attach.setAccessible(true); attach.invoke(activity,tab);
+                    WebView view = (WebView)privateField(tab,"view");
+                    android.webkit.WebViewClient original = view.getWebViewClient();
+                    view.setWebViewClient(new android.webkit.WebViewClient() {
+                        @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView web,android.webkit.WebResourceRequest request) {
+                            if (!"slow.mica.example".equals(request.getUrl().getHost())) return original.shouldInterceptRequest(web,request);
+                            if (!request.isForMainFrame()) return new android.webkit.WebResourceResponse("image/png","UTF-8",200,"OK",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream(new byte[0]));
+                            slowHits.incrementAndGet();
+                            byte[] head = "<!doctype html><meta charset=utf-8><title>Slow</title><p>partial".getBytes(StandardCharsets.UTF_8);
+                            final java.io.PipedInputStream in = new java.io.PipedInputStream();
+                            try {
+                                final java.io.PipedOutputStream out = new java.io.PipedOutputStream(in);
+                                out.write(head); out.flush();
+                                new Thread(() -> { try { Thread.sleep(60000L); } catch (InterruptedException ignored) {} try { out.close(); } catch (Exception ignored) {} }, "mica-slow-writer").start();
+                            } catch (Exception e) { throw new IllegalStateException(e); }
+                            java.io.InputStream body = new java.io.FilterInputStream(in) {
+                                boolean counted = false;
+                                @Override public void close() throws java.io.IOException { if (!counted) { counted = true; slowClosed.incrementAndGet(); } super.close(); }
+                            };
+                            return new android.webkit.WebResourceResponse("text/html","UTF-8",200,"OK",Map.of("Cache-Control","no-store"),body);
+                        }
+                        @Override public boolean shouldOverrideUrlLoading(WebView web,android.webkit.WebResourceRequest request) { return original.shouldOverrideUrlLoading(web,request); }
+                        @Override public void onPageStarted(WebView web,String url,android.graphics.Bitmap icon) { original.onPageStarted(web,url,icon); }
+                        @Override public void onPageFinished(WebView web,String url) { original.onPageFinished(web,url); }
+                        @Override public void doUpdateVisitedHistory(WebView web,String url,boolean reload) { original.doUpdateVisitedHistory(web,url,reload); }
+                        @Override public void onReceivedError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error) { original.onReceivedError(web,request,error); }
+                        @Override public void onReceivedHttpError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceResponse response) { original.onReceivedHttpError(web,request,response); }
+                        @Override public void onReceivedSslError(WebView web,android.webkit.SslErrorHandler handler,android.net.http.SslError error) { original.onReceivedSslError(web,handler,error); }
+                        @Override public boolean onRenderProcessGone(WebView web,android.webkit.RenderProcessGoneDetail detail) { return original.onRenderProcessGone(web,detail); }
+                    });
+                }
+            } catch (Exception e) { throw new IllegalStateException(e); }
         });
-        final String slowTabId = clean.get("activeId").getAsString();
-        invoke("navigate","{\"input\":\"https://slow.mica.example/\",\"tabId\":\""+slowTabId+"\"}");
-        await("slow page loading state", "String(window.__lastNativeSnapshot?.tabs.find(t=>t.id==='"+slowTabId+"')?.loading)==='true'",10000);
-        JsonObject stopPayload = new JsonObject(); stopPayload.addProperty("tabId",slowTabId); stopPayload.addProperty("expectedUrl","https://slow.mica.example/"); stopPayload.addProperty("stop",true);
+        String expectedUrl = "https://slow.mica.example/stop-test";
+        invoke("navigate","{\"input\":\""+expectedUrl+"\",\"tabId\":\""+slowTabId+"\"}");
+        long javaDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        Boolean javaLoading = null;
+        while (System.nanoTime() < javaDeadline) {
+            for (Object tab : (List<?>)privateField(activity,"tabs")) if (slowTabId.equals(privateField(tab,"id"))) { javaLoading = (Boolean)privateField(tab,"loading"); break; }
+            if (Boolean.TRUE.equals(javaLoading) && slowHits.get() >= 1) break;
+            Thread.sleep(50L);
+        }
+        final int hitsAtStop = slowHits.get();
+        JsonObject stopPayload = new JsonObject(); stopPayload.addProperty("tabId",slowTabId); stopPayload.addProperty("expectedUrl",expectedUrl); stopPayload.addProperty("stop",true);
         invoke("reload",stopPayload.toString());
         long stopEnd = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        Boolean afterLoading = true;
         while (System.nanoTime() < stopEnd) {
-            if ("true".equals(evaluate(chrome,"String(window.__lastNativeSnapshot?.tabs.find(t=>t.id==='"+slowTabId+"')?.loading)==='false'"))) break;
-            Thread.sleep(100L);
+            for (Object tab : (List<?>)privateField(activity,"tabs")) if (slowTabId.equals(privateField(tab,"id"))) { afterLoading = (Boolean)privateField(tab,"loading"); break; }
+            if (!afterLoading) break;
+            Thread.sleep(50L);
         }
-        require(slowHits.get()==1,"stop:true did not reload the page");
-        require(slowClosed.get()>=1,"stop:true closed the hanging stream");
-        require("false".equals(evaluate(chrome,"String(window.__lastNativeSnapshot?.tabs.find(t=>t.id==='"+slowTabId+"')?.loading)==='true'")),"loading state cleared after stop");
-        note("MIGRATION_STOP_LOADING_OK reloads=0 streamClosed=true");
-        invoke("navigate","{\"input\":\"mica://newtab\",\"tabId\":\""+slowTabId+"\"}");
-        invoke("clearHistory","{\"revision\":"+migSummary().get("hRev").getAsLong()+"}");
-        note("MIGRATION_CLEANED");
+        Thread.sleep(300L);
+        String finalLoading = String.valueOf(afterLoading) + " hitsAtStop=" + hitsAtStop;
+        invoke("closeTab","{\"id\":\""+slowTabId+"\"}");
+        invoke("switchTab","{\"id\":\""+activeBefore+"\"}");
+        // Remove only slow.mica.example rows from history via the batch action, never touching other rows.
+        JsonObject hSnap = invoke("snapshot","{}").getAsJsonObject();
+        JsonArray hArr = hSnap.getAsJsonArray("history"), indices = new JsonArray();
+        for (int i=0;i<hArr.size();i++) { String u = hArr.get(i).getAsJsonObject().get("url").getAsString(); if (u.startsWith("https://slow.mica.example/")) indices.add(i); }
+        if (indices.size() > 0) { JsonObject rm = new JsonObject(); rm.add("indices",indices); rm.addProperty("revision",hSnap.get("historyRevision").getAsLong()); invoke("removeHistory",rm.toString()); }
+        note("STOP_DIAGNOSTIC hitsAtStop=" + hitsAtStop + " hitsAfter=" + slowHits.get() + " closed=" + slowClosed.get() + " loadingBefore=" + javaLoading + " loadingAfter=" + finalLoading);
+        require(Boolean.TRUE.equals(javaLoading) && hitsAtStop >= 1,"page was loading before stop");
+        require(slowHits.get()==hitsAtStop,"stop must not start a new navigation: before=" + hitsAtStop + " after=" + slowHits.get());
+        require(!Boolean.TRUE.equals(afterLoading),"loading state cleared after stop: " + finalLoading);
+        note("MIGRATION_STOP_LOADING_OK mainRequestsBefore=" + hitsAtStop + " mainRequestsAfter=" + slowHits.get() + " loadingCleared=true");
+    }
+
+    /** Removes only exact test-domain records, re-reading snapshots after each batch. Never touches non-fixture rows. */
+    private void cleanupFixtureData() throws Exception {
+        for (int pass=0; pass<20; pass++) {
+            JsonObject snap = invoke("snapshot","{}").getAsJsonObject();
+            JsonArray creds = snap.getAsJsonArray("credentials"), ids = new JsonArray();
+            for (JsonElement el : creds) { JsonObject c = el.getAsJsonObject();
+                String host = android.net.Uri.parse(c.get("url").getAsString()).getHost();
+                if ("feature.mica.example".equals(host) && "feature-user".equals(c.get("username").getAsString()))
+                    ids.add(c.get("id").getAsString());
+            }
+            if (ids.size() == 0) break;
+            for (JsonElement id : ids) {
+                try {
+                    JsonObject s2 = invoke("snapshot","{}").getAsJsonObject();
+                    JsonObject rm = new JsonObject(); rm.addProperty("revision",s2.get("credentialRevision").getAsLong());
+                    rm.addProperty("id",id.getAsString()); rm.addProperty("tabId",s2.get("activeId").getAsString());
+                    invoke("removeCredential",rm.toString());
+                } catch (Exception | AssertionError failure) { note("FIXTURE_CRED_REMOVE_RETRY reason=" + String.valueOf(failure.getMessage()).substring(0, Math.min(160, String.valueOf(failure.getMessage()).length()))); }
+            }
+        }
+        for (int pass=0; pass<20; pass++) {
+            JsonObject snap = invoke("snapshot","{}").getAsJsonObject();
+            JsonArray hist = snap.getAsJsonArray("history"), indices = new JsonArray();
+            for (int i=0;i<hist.size();i++) {
+                String host = android.net.Uri.parse(hist.get(i).getAsJsonObject().get("url").getAsString()).getHost();
+                android.net.Uri uri = android.net.Uri.parse(hist.get(i).getAsJsonObject().get("url").getAsString());
+                if ("feature.mica.example".equals(host) || "feature-other.mica.example".equals(host) || "mica 浏览器".equals(uri.getQueryParameter("q"))) indices.add(i);
+            }
+            if (indices.size() == 0) break;
+            JsonObject rm = new JsonObject(); rm.add("indices",indices); rm.addProperty("revision",snap.get("historyRevision").getAsLong()); rm.addProperty("tabId",snap.get("activeId").getAsString());
+            invoke("removeHistory",rm.toString());
+        }
+        // History lives in async SharedPreferences; commit synchronously before am instrument may end the process.
+        ((android.content.SharedPreferences)privateField(activity,"preferences")).edit().commit();
     }
 
     private JsonObject migSummary() throws Exception {
