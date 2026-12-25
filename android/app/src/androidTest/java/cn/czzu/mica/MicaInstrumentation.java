@@ -256,10 +256,10 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonObject updateReply = SafeHttp.JSON.fromJson(evaluate(chrome,"window.__nativeUpdateCheck"),JsonObject.class);
             require(updateReply.get("ok").getAsBoolean(),"real stable update request succeeds: "+updateReply);
             JsonObject update = updateReply.getAsJsonObject("value");
-            require(!update.get("available").getAsBoolean(),"current 0.7.1 does not advertise a newer Android update");
+            require(!update.get("available").getAsBoolean(),"current 0.8.0-dev does not advertise a newer Android update");
             require("stable".equals(update.get("channel").getAsString()),"only stable latest channel is checked");
-            require("https://github.com/smcloudcat/mica/releases/tag/v0.7.1".equals(update.get("url").getAsString()),"latest stable release page is official");
-            // Release build matches the stable APK; a .dev build has no matching dev asset on v0.7.1 yet.
+            require("https://github.com/smcloudcat/mica/releases/tag/v0.8.0".equals(update.get("url").getAsString()),"latest stable release page is official");
+            // Release build matches the stable APK; a .dev build has no matching dev asset on v0.8.0 yet.
             String updateStatus = update.get("message").getAsString();
             boolean devNoAsset = updateStatus.contains("暂未提供有效的 Android arm64 .dev 开发安装包");
             require(updateStatus.contains("当前已是最新") || devNoAsset,"already-current or dev-channel status is reported: " + updateStatus);

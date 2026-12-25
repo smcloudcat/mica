@@ -207,9 +207,17 @@ final class UserScripts {
             catch (IOException error) { valuesFailed = true; }
         }
     }
-    synchronized int importBackup(com.google.gson.JsonArray rows) throws java.io.IOException {
+    // 0.8.1：备份恢复先在后台线程规划（解析、校验依赖、编码），再由跨存储事务提交文件；
+    // 主线程只在提交成功后替换内存列表，避免主线程做重活或出现“内存已改、磁盘失败”。
+    static final class ImportPlan {
+        final List<Script> next;
+        final int added;
+        final byte[] bytes;
+        ImportPlan(List<Script> next, int added, byte[] bytes) { this.next = next; this.added = added; this.bytes = bytes; }
+    }
+    synchronized ImportPlan planImportBackup(com.google.gson.JsonArray rows) throws java.io.IOException {
         requireWritable();
-        if (rows == null) return 0;
+        if (rows == null) return new ImportPlan(scripts, 0, null);
         List<Script> next = new ArrayList<>(scripts);
         java.util.Set<String> existing = new java.util.HashSet<>();
         for (Script script : scripts) existing.add(script.id);
@@ -234,8 +242,16 @@ final class UserScripts {
                 existing.add(id); added++;
             } catch (RuntimeException ignored) {}
         }
-        if (added > 0) { persist(next); scripts = next; }
-        return added;
+        if (added == 0) return new ImportPlan(scripts, 0, null);
+        return new ImportPlan(next, added, encode(next));
+    }
+    synchronized void applyImport(ImportPlan plan) {
+        if (plan != null && plan.added > 0) scripts = plan.next;
+    }
+    synchronized int importBackup(com.google.gson.JsonArray rows) throws java.io.IOException {
+        ImportPlan plan = planImportBackup(rows);
+        if (plan.added > 0) { persist(plan.next); scripts = plan.next; }
+        return plan.added;
     }
     private static String str(JsonObject obj, String key) {
         return obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isString() ? obj.get(key).getAsString() : "";
@@ -724,11 +740,15 @@ final class UserScripts {
         try { return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString(); }
         catch (CharacterCodingException invalid) { throw new IOException(error); }
     }
-    private void persist(List<Script> values) throws IOException {
+    private byte[] encode(List<Script> values) throws IOException {
         List<Map<String,Object>> data = new ArrayList<>(); for (Script value : values) data.add(value.stored());
         byte[] bytes = JSON.toJson(data).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > STORAGE_LIMIT) throw new IllegalStateException("用户脚本私有存储最多 16 MiB，请先移除旧项目");
         if (!directory.isDirectory()) throw new IOException("用户脚本私有目录不可用");
+        return bytes;
+    }
+    private void persist(List<Script> values) throws IOException {
+        byte[] bytes = encode(values);
         File temp = new File(directory,"userscripts.json.tmp");
         try {
             try (FileOutputStream output = new FileOutputStream(temp)) { output.write(bytes); output.getFD().sync(); }

@@ -1262,19 +1262,37 @@ public final class MainActivity extends Activity {
         try { startActivityForResult(intent, BACKUP_DOCUMENT); }
         catch (RuntimeException ex) { pickerRequest = null; throw new IllegalStateException("无法打开系统文件选择器"); }
     }
-    private JsonObject backupDocument(String startJson, boolean encrypted, String categoriesJson) {
+    // 0.8.1：备份导出、预览与恢复先在主线程截取内存副本，重活（JSON 树、读取脚本文件、口令派生、
+    // 合并、编码与文件写入）全部放在 operations 线程；主线程只在成功后替换内存并给出回执。
+    private static final class BackupSnapshot {
+        final String version;
+        final List<Map<String,Object>> bookmarks, history, searchQueries, credentials, scripts;
+        final Map<String,Object> settings;
+        BackupSnapshot(String version, List<Map<String,Object>> bookmarks, List<Map<String,Object>> history,
+                       List<Map<String,Object>> searchQueries, List<Map<String,Object>> credentials,
+                       List<Map<String,Object>> scripts, Map<String,Object> settings) {
+            this.version = version; this.bookmarks = bookmarks; this.history = history; this.searchQueries = searchQueries;
+            this.credentials = credentials; this.scripts = scripts; this.settings = settings;
+        }
+    }
+    private BackupSnapshot captureBackupSnapshot() {
+        return new BackupSnapshot(BuildConfig.VERSION_NAME, new ArrayList<>(bookmarks), new ArrayList<>(history),
+            new ArrayList<>(searchQueries), new ArrayList<>(credentials),
+            userScripts == null ? new ArrayList<>() : userScripts.snapshot(), new LinkedHashMap<>(settings));
+    }
+    private JsonObject backupDocument(BackupSnapshot snapshot, String startJson, boolean encrypted, String categoriesJson) {
         JsonArray categories = null;
         if (categoriesJson != null && !categoriesJson.isEmpty()) {
             try { categories = SafeHttp.JSON.fromJson(categoriesJson, JsonArray.class); } catch (Exception ignored) {}
         }
         JsonObject doc = new JsonObject();
-        doc.addProperty("version",BuildConfig.VERSION_NAME);
-        doc.addProperty("exported",System.currentTimeMillis());
-        doc.add("bookmarks",BackupStore.pickedForExport(categories,"bookmarks") ? SafeHttp.JSON.toJsonTree(bookmarks) : new JsonArray());
-        doc.add("history",BackupStore.pickedForExport(categories,"history") ? SafeHttp.JSON.toJsonTree(history) : new JsonArray());
-        doc.add("searchQueries",BackupStore.pickedForExport(categories,"searchQueries") ? SafeHttp.JSON.toJsonTree(searchQueries) : new JsonArray());
-        doc.add("credentials",encrypted && !credentialsLocked && BackupStore.pickedForExport(categories,"credentials")
-            ? SafeHttp.JSON.toJsonTree(credentials) : new JsonArray());
+        doc.addProperty("version", snapshot.version);
+        doc.addProperty("exported", System.currentTimeMillis());
+        doc.add("bookmarks", BackupStore.pickedForExport(categories,"bookmarks") ? SafeHttp.JSON.toJsonTree(snapshot.bookmarks) : new JsonArray());
+        doc.add("history", BackupStore.pickedForExport(categories,"history") ? SafeHttp.JSON.toJsonTree(snapshot.history) : new JsonArray());
+        doc.add("searchQueries", BackupStore.pickedForExport(categories,"searchQueries") ? SafeHttp.JSON.toJsonTree(snapshot.searchQueries) : new JsonArray());
+        doc.add("credentials", encrypted && !credentialsLocked && BackupStore.pickedForExport(categories,"credentials")
+            ? SafeHttp.JSON.toJsonTree(snapshot.credentials) : new JsonArray());
         JsonArray scripts = new JsonArray();
         if (BackupStore.pickedForExport(categories,"scripts")) {
             File file = new File(getFilesDir(),"userscripts.json");
@@ -1286,30 +1304,31 @@ public final class MainActivity extends Activity {
             }
         }
         doc.add("scripts",scripts);
-        doc.add("settings",BackupStore.pickedForExport(categories,"settings") ? SafeHttp.JSON.toJsonTree(settings) : new JsonObject());
+        doc.add("settings",BackupStore.pickedForExport(categories,"settings") ? SafeHttp.JSON.toJsonTree(snapshot.settings) : new JsonObject());
         if (BackupStore.pickedForExport(categories,"startSettings") && startJson != null && !startJson.isEmpty()) {
             try { doc.add("startSettings",SafeHttp.JSON.fromJson(startJson,JsonObject.class)); } catch (Exception ignored) {}
         }
         return doc;
     }
-    private JsonObject currentBackupDoc() {
+    private JsonObject currentBackupDoc(BackupSnapshot snapshot) {
         JsonObject current = new JsonObject();
-        current.add("bookmarks",SafeHttp.JSON.toJsonTree(bookmarks));
-        current.add("history",SafeHttp.JSON.toJsonTree(history));
-        current.add("searchQueries",SafeHttp.JSON.toJsonTree(searchQueries));
-        current.add("credentials",SafeHttp.JSON.toJsonTree(credentials));
-        current.add("scripts",SafeHttp.JSON.toJsonTree(userScripts.snapshot()));
+        current.add("bookmarks",SafeHttp.JSON.toJsonTree(snapshot.bookmarks));
+        current.add("history",SafeHttp.JSON.toJsonTree(snapshot.history));
+        current.add("searchQueries",SafeHttp.JSON.toJsonTree(snapshot.searchQueries));
+        current.add("credentials",SafeHttp.JSON.toJsonTree(snapshot.credentials));
+        current.add("scripts",SafeHttp.JSON.toJsonTree(snapshot.scripts));
         return current;
     }
     private void previewBackupAsync(JsonObject payload, String request) {
         String token = string(payload,"token",""), pass = string(payload,"passphrase","");
-        final JsonObject current = currentBackupDoc();
+        final BackupSnapshot snapshot = captureBackupSnapshot();
         operations.execute(() -> {
             try {
                 String raw;
                 synchronized (backupSelection) { raw = backupSelection.take(token,false,System.currentTimeMillis()); }
                 JsonObject preview = BackupStore.parseBackup(raw,pass.isEmpty() ? null : pass);
                 JsonObject data = preview.getAsJsonObject("data");
+                JsonObject current = currentBackupDoc(snapshot);
                 JsonObject out = new JsonObject();
                 out.addProperty("token",token); out.addProperty("encrypted",preview.get("encrypted").getAsBoolean());
                 out.addProperty("exported",preview.get("exported").getAsLong());
@@ -1323,6 +1342,8 @@ public final class MainActivity extends Activity {
     private void applyBackupAsync(JsonObject payload, String request) {
         String token = string(payload,"token",""), pass = string(payload,"passphrase","");
         JsonArray categories = payload.has("categories") && payload.get("categories").isJsonArray() ? payload.getAsJsonArray("categories") : null;
+        final BackupSnapshot snapshot = captureBackupSnapshot();
+        final long expectBookmarks = bookmarkRevision, expectHistory = historyRevision, expectQueries = searchQueryRevision, expectCredentials = credentialRevision;
         operations.execute(() -> {
             JsonObject data;
             try {
@@ -1330,106 +1351,154 @@ public final class MainActivity extends Activity {
                 synchronized (backupSelection) { raw = backupSelection.take(token,true,System.currentTimeMillis()); }
                 data = BackupStore.parseBackup(raw,pass.isEmpty() ? null : pass).getAsJsonObject("data");
             } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); return; }
-            main.post(() -> {
-                try {
-                    JsonObject current = currentBackupDoc();
-                    JsonObject merged = BackupStore.mergeBackup(current,data,categories);
-                    applyBackupOnMain(request,merged,categories);
-                } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
-            });
+            try {
+                JsonObject merged = BackupStore.mergeBackup(currentBackupDoc(snapshot),data,categories);
+                applyBackupPlanned(request,merged,categories,expectBookmarks,expectHistory,expectQueries,expectCredentials);
+            } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
         });
     }
-    private void applyBackupOnMain(String request, JsonObject merged, JsonArray categories) {
+    private void failPlanned(JsonObject added, JsonObject skipped, JsonObject errors, String key, String message) {
+        int planned = added.get(key).getAsInt();
+        if (planned <= 0) return;
+        skipped.addProperty(key,skipped.get(key).getAsInt() + planned);
+        added.addProperty(key,0);
+        errors.addProperty(key,message);
+    }
+    private BackupCommit.Sink backupSink() {
+        final File scriptsFile = new File(getFilesDir(),"userscripts.json");
+        return new BackupCommit.Sink() {
+            @Override public byte[] readScripts() throws Exception { return BackupCommit.readFile(scriptsFile); }
+            @Override public void writeScripts(byte[] bytes) throws Exception { BackupCommit.writeAtomic(scriptsFile,bytes); }
+            @Override public void restoreScripts(byte[] previous) throws Exception { BackupCommit.restoreFile(scriptsFile,previous); }
+            @Override public boolean writePrefs(Map<String,String> values) {
+                SharedPreferences.Editor editor = preferences.edit();
+                for (Map.Entry<String,String> entry : values.entrySet()) editor.putString(entry.getKey(),entry.getValue());
+                return editor.commit();
+            }
+        };
+    }
+    private void applyBackupPlanned(String request, JsonObject merged, JsonArray categories,
+                                    long expectBookmarks, long expectHistory, long expectQueries, long expectCredentials) {
         List<String> picked = new ArrayList<>();
         if (categories == null) picked.addAll(BackupStore.CATEGORIES);
         else for (JsonElement el : categories) if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) picked.add(el.getAsString());
         JsonObject added = merged.getAsJsonObject("added"), skipped = merged.getAsJsonObject("skipped");
         JsonObject duplicates = merged.getAsJsonObject("duplicates"), capacity = merged.getAsJsonObject("capacity");
         JsonObject errors = new JsonObject();
-        JsonObject plannedAdded = added.deepCopy();
-        try {
-            for (String kind : List.of("bookmarks","history","searchQueries")) if (picked.contains(kind) && merged.has(kind))
-                for (JsonElement el : merged.getAsJsonArray(kind)) if (!el.isJsonObject()) throw new IllegalArgumentException("备份记录格式无效");
-            for (String kind : List.of("bookmarks","history","searchQueries")) {
-                if (plannedAdded.get(kind).getAsInt() == 0) continue;
-                if ("bookmarks".equals(kind)) {
-                    List<Map<String,Object>> next = new ArrayList<>();
-                    for (JsonElement el : merged.getAsJsonArray(kind)) {
-                        JsonObject row = el.getAsJsonObject();
-                        next.add(BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),
-                            row.get("time").getAsLong(),row.has("folder") ? row.get("folder").getAsString() : ""));
-                    }
-                    bookmarks.clear(); bookmarks.addAll(next); bookmarkRevision++;
-                } else if ("history".equals(kind)) {
-                    List<Map<String,Object>> next = new ArrayList<>();
-                    for (JsonElement el : merged.getAsJsonArray(kind)) {
-                        JsonObject row = el.getAsJsonObject();
-                        Map<String,Object> item = BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),row.get("time").getAsLong(),"");
-                        item.put("visits",row.has("visits") ? row.get("visits").getAsLong() : 1L);
-                        next.add(item);
-                    }
-                    next.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
-                    history.clear(); history.addAll(next); historyRevision++;
-                } else {
-                    List<Map<String,Object>> next = new ArrayList<>();
-                    for (JsonElement el : merged.getAsJsonArray(kind)) {
-                        JsonObject row = el.getAsJsonObject();
-                        next.add(Map.of("text",row.get("text").getAsString(),"time",row.get("time").getAsLong()));
-                    }
-                    next.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
-                    searchQueries.clear(); searchQueries.addAll(next); searchQueryRevision++;
-                }
+        for (String kind : List.of("bookmarks","history","searchQueries")) if (picked.contains(kind) && merged.has(kind))
+            for (JsonElement el : merged.getAsJsonArray(kind)) if (!el.isJsonObject()) throw new IllegalArgumentException("备份记录格式无效");
+
+        List<Map<String,Object>> nextBookmarks = null, nextHistory = null, nextQueries = null, nextCredentials = null;
+        String encodedVault = null;
+        UserScripts.ImportPlan scriptPlan = null;
+        Map<String,String> prefsNext = new LinkedHashMap<>();
+        List<String> planned = new ArrayList<>();
+
+        if (picked.contains("bookmarks") && added.get("bookmarks").getAsInt() > 0) {
+            List<Map<String,Object>> next = new ArrayList<>();
+            for (JsonElement el : merged.getAsJsonArray("bookmarks")) {
+                JsonObject row = el.getAsJsonObject();
+                next.add(BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),
+                    row.get("time").getAsLong(),row.has("folder") ? row.get("folder").getAsString() : ""));
             }
-            saveLocal();
-        } catch (Throwable failure) {
-            for (String kind : List.of("bookmarks","history","searchQueries")) if (picked.contains(kind)) {
-                skipped.addProperty(kind,Math.max(0,skipped.get(kind).getAsInt() + added.get(kind).getAsInt()));
-                added.addProperty(kind,0);
-                errors.addProperty(kind,"本地资料保存失败");
+            nextBookmarks = next; prefsNext.put("bookmarks",SafeHttp.JSON.toJson(next)); planned.add("bookmarks");
+        }
+        if (picked.contains("history") && added.get("history").getAsInt() > 0) {
+            List<Map<String,Object>> next = new ArrayList<>();
+            for (JsonElement el : merged.getAsJsonArray("history")) {
+                JsonObject row = el.getAsJsonObject();
+                Map<String,Object> item = BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),row.get("time").getAsLong(),"");
+                item.put("visits",row.has("visits") ? row.get("visits").getAsLong() : 1L);
+                next.add(item);
             }
+            next.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
+            nextHistory = next; prefsNext.put("history",SafeHttp.JSON.toJson(next)); planned.add("history");
+        }
+        if (picked.contains("searchQueries") && added.get("searchQueries").getAsInt() > 0) {
+            List<Map<String,Object>> next = new ArrayList<>();
+            for (JsonElement el : merged.getAsJsonArray("searchQueries")) {
+                JsonObject row = el.getAsJsonObject();
+                next.add(Map.of("text",row.get("text").getAsString(),"time",row.get("time").getAsLong()));
+            }
+            next.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
+            nextQueries = next; prefsNext.put("searchQueries",SafeHttp.JSON.toJson(next)); planned.add("searchQueries");
         }
         if (picked.contains("credentials") && added.get("credentials").getAsInt() > 0) {
             try {
-                if (credentialsLocked) throw new IllegalStateException("密码本已锁定，未导入密码记录");
+                if (credentialsLocked || vaultKey == null) throw new IllegalStateException("密码本已锁定，未导入密码记录");
                 List<Map<String,Object>> next = CredentialVault.parse(merged.getAsJsonArray("credentials"));
-                persistCredentials(next);
-                credentials.clear(); credentials.addAll(next); credentialRevision++;
+                String encoded = CredentialVault.encrypt(SafeHttp.JSON.toJson(next).getBytes(StandardCharsets.UTF_8),vaultKey);
+                nextCredentials = next; encodedVault = encoded;
+                prefsNext.put("credentialVault",encoded); planned.add("credentials");
             } catch (Throwable failure) {
-                skipped.addProperty("credentials",skipped.get("credentials").getAsInt() + added.get("credentials").getAsInt());
-                added.addProperty("credentials",0);
-                errors.addProperty("credentials",SafeHttp.error(failure));
+                failPlanned(added,skipped,errors,"credentials",SafeHttp.error(failure));
             }
         }
-        if (picked.contains("scripts") && merged.has("scripts")) {
+        if (picked.contains("scripts") && merged.has("scripts") && added.get("scripts").getAsInt() > 0) {
             try {
-                int imported = userScripts.importBackup(merged.getAsJsonArray("scripts"));
-                int planned = added.get("scripts").getAsInt();
-                if (imported != planned) {
-                    skipped.addProperty("scripts",skipped.get("scripts").getAsInt() + Math.max(0,planned-imported));
+                scriptPlan = userScripts.planImportBackup(merged.getAsJsonArray("scripts"));
+                int wanted = added.get("scripts").getAsInt();
+                if (scriptPlan.added != wanted) {
+                    skipped.addProperty("scripts",skipped.get("scripts").getAsInt() + Math.max(0,wanted - scriptPlan.added));
                     errors.addProperty("scripts","部分脚本未通过依赖或存储校验，已按实际导入数返回");
                 }
-                added.addProperty("scripts",imported);
-                if (imported > 0) scriptsChanged();
+                added.addProperty("scripts",scriptPlan.added);
+                if (scriptPlan.added > 0) planned.add("scripts");
             } catch (Throwable failure) {
-                skipped.addProperty("scripts",skipped.get("scripts").getAsInt() + added.get("scripts").getAsInt());
-                added.addProperty("scripts",0);
-                errors.addProperty("scripts",SafeHttp.error(failure));
+                failPlanned(added,skipped,errors,"scripts",SafeHttp.error(failure));
             }
         }
-        String settingsError = "";
-        boolean settingsRestored = merged.get("settingsRestored").getAsBoolean();
-        if (settingsRestored) {
-            try { updateSettings(SafeHttp.JSON.fromJson(SafeHttp.JSON.toJson(merged.getAsJsonObject("settings")),JsonObject.class)); }
-            catch (Exception failure) { settingsError = SafeHttp.error(failure); }
+
+        if (!prefsNext.isEmpty() || (scriptPlan != null && scriptPlan.added > 0)) {
+            // The plan is built off the main thread; verify nothing changed on the main thread since
+            // the snapshot before committing files, so a concurrent edit is never overwritten.
+            final boolean[] allowed = new boolean[1];
+            final java.util.concurrent.CountDownLatch checked = new java.util.concurrent.CountDownLatch(1);
+            main.post(() -> {
+                allowed[0] = !destroyed && bookmarkRevision == expectBookmarks && historyRevision == expectHistory
+                    && searchQueryRevision == expectQueries && credentialRevision == expectCredentials;
+                checked.countDown();
+            });
+            boolean proceed;
+            try { proceed = checked.await(5,java.util.concurrent.TimeUnit.SECONDS) && allowed[0]; }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); proceed = false; }
+            if (!proceed) { reply(request,null,"资料已变化，请重新导入"); return; }
+            BackupCommit.Result result = BackupCommit.commit(backupSink(),prefsNext,
+                scriptPlan != null && scriptPlan.added > 0 ? scriptPlan.bytes : null);
+            if (!result.ok) {
+                for (String key : planned) failPlanned(added,skipped,errors,key,"本地资料保存失败");
+                // 提交失败时没有任何资料写入成功：内存与其他类别都保持导入前的状态。
+                nextBookmarks = null; nextHistory = null; nextQueries = null; nextCredentials = null; scriptPlan = null;
+            }
         }
-        changed();
-        JsonObject out = new JsonObject();
-        out.add("added",added); out.add("skipped",skipped); out.add("duplicates",duplicates); out.add("capacity",capacity);
-        out.add("errors",errors);
-        out.addProperty("settingsRestored",settingsRestored && settingsError.isEmpty());
-        out.addProperty("settingsError",settingsError);
-        if (merged.has("startSettings")) out.add("startSettings",merged.getAsJsonObject("startSettings"));
-        reply(request,out,null);
+
+        final List<Map<String,Object>> finalBookmarks = nextBookmarks, finalHistory = nextHistory,
+            finalQueries = nextQueries, finalCredentials = nextCredentials;
+        final UserScripts.ImportPlan finalScripts = scriptPlan;
+        main.post(() -> {
+            if (destroyed) return;
+            try {
+                if (finalBookmarks != null) { bookmarks.clear(); bookmarks.addAll(finalBookmarks); bookmarkRevision++; }
+                if (finalHistory != null) { history.clear(); history.addAll(finalHistory); historyRevision++; }
+                if (finalQueries != null) { searchQueries.clear(); searchQueries.addAll(finalQueries); searchQueryRevision++; }
+                if (finalCredentials != null) { credentials.clear(); credentials.addAll(finalCredentials); credentialRevision++; }
+                if (finalScripts != null && finalScripts.added > 0) { userScripts.applyImport(finalScripts); scriptsChanged(); }
+                String settingsError = "";
+                boolean settingsRestored = merged.get("settingsRestored").getAsBoolean();
+                if (settingsRestored) {
+                    try { updateSettings(SafeHttp.JSON.fromJson(SafeHttp.JSON.toJson(merged.getAsJsonObject("settings")),JsonObject.class)); }
+                    catch (Exception failure) { settingsError = SafeHttp.error(failure); }
+                }
+                changed();
+                JsonObject out = new JsonObject();
+                out.add("added",added); out.add("skipped",skipped); out.add("duplicates",duplicates); out.add("capacity",capacity);
+                out.add("errors",errors);
+                out.addProperty("settingsRestored",settingsRestored && settingsError.isEmpty());
+                out.addProperty("settingsError",settingsError);
+                if (merged.has("startSettings")) out.add("startSettings",merged.getAsJsonObject("startSettings"));
+                reply(request,out,null);
+            } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
+        });
     }
     private void chooseBookmarkFile(boolean exporting, String requestId) {
         if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
@@ -1487,16 +1556,16 @@ public final class MainActivity extends Activity {
             decodeWallpaper(request,target); return;
         }
         if (code == BACKUP_DOCUMENT) {
-            final JsonObject current = currentBackupDoc();
             if (!foreground || active() == null || active().isPrivate || !pickerTab.equals(activeId)
                     || pickerRevision != bookmarkRevision || android.os.SystemClock.elapsedRealtime() - pickerStarted >= 300000L) {
                 synchronized (backupSelection) { backupSelection.clear(); }
                 reply(request,null,"列表已变化或操作已过期，请重新选择"); return;
             }
-            JsonObject doc = exporting ? backupDocument(startJson, encrypted, categoriesJson) : null;
+            final BackupSnapshot snapshot = captureBackupSnapshot();
             operations.execute(() -> {
                 try {
                     if (exporting) {
+                        JsonObject doc = backupDocument(snapshot,startJson,encrypted,categoriesJson);
                         JsonObject payloadData = BackupStore.buildBackup(doc,encrypted);
                         String text = encrypted ? BackupCrypto.encrypt(SafeHttp.JSON.toJson(payloadData),pass) : SafeHttp.JSON.toJson(payloadData);
                         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
@@ -1536,7 +1605,7 @@ public final class MainActivity extends Activity {
                             out.addProperty("exported",preview.get("exported").getAsLong());
                             out.addProperty("version", previewData.has("version") && previewData.get("version").isJsonPrimitive() ? previewData.get("version").getAsString() : "");
                             out.add("counts",preview.getAsJsonObject("counts"));
-                            out.add("diff", BackupStore.previewDiff(current, previewData));
+                            out.add("diff", BackupStore.previewDiff(currentBackupDoc(snapshot), previewData));
                         }
                         reply(request,out,null);
                     }
