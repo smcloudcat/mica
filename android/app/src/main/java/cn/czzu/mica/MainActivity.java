@@ -205,7 +205,7 @@ public final class MainActivity extends Activity {
         });
         root.addView(ui, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         restoreTabs(); ui.loadUrl(UI_URL);
-        if (!String.valueOf(settings.get("dns")).isEmpty()) operations.execute(() -> { try { proxy.setDns(String.valueOf(settings.get("dns"))); } catch (Exception ignored) { } });
+        if (!String.valueOf(settings.get("dns")).isEmpty()) applyDnsAsync(String.valueOf(settings.get("dns")), null);
         scheduleUserScriptPoll();
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if (r-l != or-ol || b-t != ob-ot) positionPages(); });
         operations.execute(this::loadProfiles);
@@ -1154,6 +1154,13 @@ public final class MainActivity extends Activity {
                         chooseBookmarkFile(action.equals("exportBookmarks"),id);
                     } else if (action.equals("installUserScript")) {
                         confirmUserScriptInstall(string(payload,"source",""),id);
+                    } else if (action.equals("settings") && payload.has("dns") && !(hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())) {
+                        JsonObject rest = payload.deepCopy(); rest.remove("dns");
+                        if (rest.size() > 0) updateSettings(rest);
+                        if (!payload.get("dns").isJsonPrimitive() || !payload.get("dns").getAsJsonPrimitive().isString())
+                            throw new IllegalArgumentException("自定义 DNS 地址无效");
+                        final String targetDns = String.join(",",SafeHttp.dnsServers(payload.get("dns").getAsString().trim()));
+                        applyDnsAsync(targetDns,id);
                     } else if (action.equals("settings") && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean()) {
                         updateSettings(payload); confirmWebDebugging(id);
                     } else if (List.of("download","importProfile","removeProfile","connectProxy","disconnectProxy","selectNode","checkUpdate").contains(action)) {
@@ -1857,16 +1864,12 @@ public final class MainActivity extends Activity {
             if (!payload.get("dns").isJsonPrimitive() || !payload.get("dns").getAsJsonPrimitive().isString())
                 throw new IllegalArgumentException("自定义 DNS 地址无效");
             nextDns = String.join(",",SafeHttp.dnsServers(payload.get("dns").getAsString().trim()));
-            // WebView ProxyController callbacks are delivered on the main thread;
-            // switch the DNS core off the main thread to avoid blocking that callback.
-            final String applyingDns = nextDns;
-            operations.execute(() -> { try { proxy.setDns(applyingDns); } catch (Exception error) { runOnUiThread(() -> toast(SafeHttp.error(error))); } });
         }
         if (nextTheme != null) settings.put("theme",nextTheme);
         if (nextConnections > 0) { connectionCount = nextConnections; settings.put("connections",nextConnections); }
         settings.put("searchTemplate",nextTemplate);
         settings.put("searchEngine",nextEngine);
-        if (nextDns != null) settings.put("dns",nextDns);
+        if (nextDns != null) applyDnsAsync(nextDns,null);
         if (nextLimit != null) { settings.put("downloadLimit",nextLimit); downloads.setRateLimit(nextLimit); }
         if (nextAutoSleep != null) settings.put("autoSleep",nextAutoSleep);
         if (nextAutoMinutes != null) settings.put("autoSleepMinutes",nextAutoMinutes);
@@ -1879,6 +1882,40 @@ public final class MainActivity extends Activity {
             setWebDebugging(false); if (pendingDebugging != null) pendingDebugging.cancel();
         }
         applyNativeTheme(); saveLocal(); saveSession(); changed();
+    }
+    private void applyDnsAsync(String targetDns, String replyId) {
+        if (targetDns.equals(proxy.currentDns())) {
+            settings.put("dns",targetDns); saveLocal(); changed();
+            if (replyId != null) reply(replyId,true,null);
+            return;
+        }
+        operations.execute(() -> {
+            try {
+                proxy.setDns(targetDns);
+                final String applied = proxy.currentDns();
+                runOnUiThread(() -> {
+                    if (destroyed) return;
+                    settings.put("dns",applied); saveLocal(); changed();
+                    if (replyId != null) reply(replyId,true,null);
+                });
+            } catch (Throwable failure) {
+                final String applied = proxy.currentDns();
+                runOnUiThread(() -> {
+                    if (destroyed) return;
+                    settings.put("dns",applied); saveLocal(); changed();
+                    if (replyId != null) reply(replyId,null,SafeHttp.error(failure));
+                    else toast("自定义 DNS 未启用，已保持原网络：" + SafeHttp.error(failure));
+                });
+            }
+        });
+    }
+    void onDnsCoreStopped() {
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            settings.put("dns",""); saveLocal();
+            reloadNetworkPages(); changed();
+            toast("自定义 DNS 内核已停止，已自动恢复系统 DNS");
+        });
     }
     private void setWebDebugging(boolean enabled) {
         boolean allowed = enabled && !viewportState.protectedWindow && foreground && Boolean.TRUE.equals(settings.get("developerMode"));

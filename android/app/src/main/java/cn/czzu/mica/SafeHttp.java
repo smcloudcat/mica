@@ -63,33 +63,87 @@ final class SafeHttp {
         return value;
     }
     static boolean webUrl(String value) { try { url(value, false); return true; } catch (Exception e) { return false; } }
+    private static final List<String> IP_DOH_BOOTSTRAP = List.of("https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query");
+    private static boolean ipLiteral(String ip) {
+        return ip.matches("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$") || (ip.contains(":") && ip.matches("^[0-9a-fA-F:.]+$"));
+    }
+    private static boolean publicDnsHost(String host) {
+        if (host.isEmpty() || host.startsWith("::ffff:")) return false;
+        try {
+            if (ipLiteral(host)) return isPublic(InetAddress.getByName(host));
+            requirePublicHostname(host);
+            return host.matches("(?i)[a-z0-9.-]{1,253}");
+        } catch (Exception invalid) { return false; }
+    }
     static List<String> dnsServers(String value) {
         if (value == null || value.isEmpty()) return List.of();
-        if (value.length() > 200) throw new IllegalArgumentException("自定义 DNS 地址无效");
+        if (value.length() > 500) throw new IllegalArgumentException("自定义 DNS 地址无效");
         java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
         for (String part : value.split("[,，\\s]+")) {
             if (part.isEmpty()) continue;
-            if (result.size() >= 3) throw new IllegalArgumentException("自定义 DNS 最多 3 个地址");
-            String ip = part.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
-            boolean literal = ip.matches("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$") ||
-                ip.contains(":") && ip.matches("^[0-9a-f:.]+$");
-            if (!literal || ip.startsWith("::ffff:"))
-                throw new IllegalArgumentException("自定义 DNS 只能填写公网 IPv4／IPv6 地址");
+            if (result.size() >= 3 || part.length() > 260) throw new IllegalArgumentException("自定义 DNS 最多 3 个地址");
+            String lower = part.toLowerCase(Locale.ROOT);
+            String normalized;
             try {
-                if (!isPublic(InetAddress.getByName(ip)))
-                    throw new IllegalArgumentException("自定义 DNS 只能填写公网 IPv4／IPv6 地址");
-            } catch (UnknownHostException invalid) { throw new IllegalArgumentException("自定义 DNS 只能填写公网 IPv4／IPv6 地址"); }
-            if (!result.add(ip)) throw new IllegalArgumentException("自定义 DNS 地址重复");
+                if (lower.startsWith("https://")) {
+                    HttpUrl u = HttpUrl.parse(part);
+                    if (u == null || !u.isHttps() || !u.username().isEmpty() || !u.password().isEmpty() || u.fragment() != null || u.query() != null || u.port() < 1)
+                        throw new IllegalArgumentException("DoH 地址必须是不含账号、查询参数或锚点的 HTTPS 地址");
+                    String host = u.host().toLowerCase(Locale.ROOT);
+                    if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+                    if (!publicDnsHost(host)) throw new IllegalArgumentException("自定义 DNS 只能使用公网地址或公网域名");
+                    String path = u.encodedPath();
+                    if (path.isEmpty() || path.equals("/")) path = "/dns-query";
+                    String hostPart = host.contains(":") ? "[" + host + "]" : host;
+                    normalized = "https://" + hostPart + (u.port() == 443 ? "" : ":" + u.port()) + path;
+                } else if (lower.startsWith("tcp://")) {
+                    String rest = part.substring(6);
+                    if (rest.isEmpty() || rest.contains("@") || rest.contains("?") || rest.contains("#") || rest.contains("/"))
+                        throw new IllegalArgumentException("TCP DNS 只能填写公网 IP，如 tcp://223.5.5.5");
+                    String host, portPart = "53";
+                    if (rest.startsWith("[")) {
+                        int close = rest.indexOf(']');
+                        if (close < 0) throw new IllegalArgumentException("TCP DNS 格式无效");
+                        host = rest.substring(1, close);
+                        if (close + 1 < rest.length()) {
+                            if (rest.charAt(close + 1) != ':') throw new IllegalArgumentException("TCP DNS 格式无效");
+                            portPart = rest.substring(close + 2);
+                        }
+                    } else {
+                        int colon = rest.indexOf(':');
+                        if (colon >= 0) {
+                            if (rest.indexOf(':', colon + 1) >= 0) throw new IllegalArgumentException("IPv6 地址请加方括号");
+                            host = rest.substring(0, colon); portPart = rest.substring(colon + 1);
+                        } else host = rest;
+                    }
+                    int port = Integer.parseInt(portPart);
+                    if (port < 1 || port > 65535) throw new IllegalArgumentException("自定义 DNS 端口无效");
+                    host = host.toLowerCase(Locale.ROOT);
+                    if (!ipLiteral(host) || !publicDnsHost(host)) throw new IllegalArgumentException("TCP DNS 只能填写公网 IP，如 tcp://223.5.5.5");
+                    normalized = "tcp://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
+                } else {
+                    String ip = lower.replaceAll("^\\[|\\]$", "");
+                    if (!ipLiteral(ip) || !publicDnsHost(ip))
+                        throw new IllegalArgumentException("自定义 DNS 只能填写公网 IPv4／IPv6 地址或 https:// 加密 DNS 地址");
+                    normalized = ip;
+                }
+            } catch (IllegalArgumentException bad) { throw bad; }
+            catch (Exception bad) { throw new IllegalArgumentException("自定义 DNS 地址无效"); }
+            if (!result.add(normalized)) throw new IllegalArgumentException("自定义 DNS 地址重复");
         }
         return new ArrayList<>(result);
     }
     static Map<String, Object> mihomoDns(List<String> servers) {
         Map<String, Object> config = new LinkedHashMap<>();
-        if (servers.isEmpty()) { config.put("enable", false); return config; }
+        if (servers == null || servers.isEmpty()) { config.put("enable", false); return config; }
         List<String> nameservers = new ArrayList<>();
-        for (String ip : servers) nameservers.add(ip.contains(":") ? "[" + ip + "]" : ip);
+        for (String entry : servers) nameservers.add(entry.contains(":") && !entry.contains("://") ? "[" + entry + "]" : entry);
         config.put("enable", true); config.put("enhanced-mode", "normal");
-        config.put("nameserver", nameservers); config.put("proxy-server-nameserver", nameservers);
+        config.put("respect-rules", true);
+        config.put("nameserver", nameservers);
+        // IP-literal DoH avoids bootstrapping DoH hostnames over UDP 53, which many networks block.
+        config.put("default-nameserver", IP_DOH_BOOTSTRAP);
+        config.put("proxy-server-nameserver", IP_DOH_BOOTSTRAP);
         config.put("direct-nameserver", nameservers); config.put("fallback", List.of());
         config.put("use-hosts", false); config.put("ipv6", false);
         return config;

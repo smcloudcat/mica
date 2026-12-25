@@ -302,31 +302,61 @@ function parseProfileImport(text) {
   if (!candidates.length) throw new Error("订阅中的节点均要求关闭证书校验，已全部拒绝；请修复节点证书配置");
   return { nodes: sanitizeProfileNodes(candidates), excludedUnsafeTls };
 }
+const IP_DOH_BOOTSTRAP = ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"];
 function dnsServers(value) {
   if (value === undefined || value === null || value === "") return [];
-  if (typeof value !== "string" || value.length > 200) throw new Error("自定义 DNS 地址无效");
+  if (typeof value !== "string" || value.length > 500) throw new Error("自定义 DNS 地址无效");
   const parts = value.split(/[,，\s]+/).filter(Boolean);
   if (parts.length > 3) throw new Error("自定义 DNS 最多 3 个地址");
   const seen = new Set();
   for (const raw of parts) {
-    const ip = String(raw).toLowerCase().replace(/^\[|\]$/g, "");
-    if (!net.isIP(ip) || !publicAddress(ip) || ip.startsWith("::ffff:"))
-      throw new Error("自定义 DNS 只能填写公网 IPv4／IPv6 地址");
-    if (seen.has(ip)) throw new Error("自定义 DNS 地址重复");
-    seen.add(ip);
+    let normalized = "";
+    const lower = raw.toLowerCase();
+    if (lower.startsWith("https://")) {
+      let u;
+      try { u = new URL(raw); } catch { throw new Error("自定义 DoH 地址无效"); }
+      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (u.protocol !== "https:" || u.username || u.password || u.hash || u.search || (u.port && Number(u.port) < 1))
+        throw new Error("DoH 地址必须是不含账号、查询参数或锚点的 HTTPS 地址");
+      if (!publicHostname(host)) throw new Error("自定义 DNS 只能使用公网地址或公网域名");
+      u.pathname = !u.pathname || u.pathname === "/" ? "/dns-query" : u.pathname;
+      normalized = u.origin + u.pathname;
+    } else if (lower.startsWith("tcp://")) {
+      let u;
+      try { u = new URL(raw); } catch { throw new Error("自定义 TCP DNS 地址无效"); }
+      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (u.protocol !== "tcp:" || u.username || u.password || u.hash || u.search || (u.pathname && u.pathname !== "/") || !net.isIP(host) || !publicAddress(host) || host.startsWith("::ffff:"))
+        throw new Error("TCP DNS 只能填写公网 IP，如 tcp://223.5.5.5");
+      normalized = `tcp://${net.isIP(host) === 6 ? `[${host}]` : host}:${u.port || "53"}`;
+    } else {
+      const ip = lower.replace(/^\[|\]$/g, "");
+      if (!net.isIP(ip) || !publicAddress(ip) || ip.startsWith("::ffff:"))
+        throw new Error("自定义 DNS 只能填写公网 IPv4／IPv6 地址或 https:// 加密 DNS 地址");
+      normalized = ip;
+    }
+    if (seen.has(normalized)) throw new Error("自定义 DNS 地址重复");
+    seen.add(normalized);
   }
   return [...seen];
 }
+function plainDnsServers(value) {
+  return dnsServers(value).filter((entry) => net.isIP(entry) !== 0);
+}
 function mihomoDns(servers) {
   const list = dnsServers(Array.isArray(servers) ? servers.join(",") : servers).map(
-    (ip) => (net.isIP(ip) === 6 ? `[${ip}]` : ip),
+    (entry) => (net.isIP(entry) === 6 ? `[${entry}]` : entry),
   );
   if (!list.length) return { enable: false };
   return {
     enable: true,
     "enhanced-mode": "normal",
+    // Route DoH through the active proxy in rule mode (and direct in DNS-only mode).
+    "respect-rules": true,
     nameserver: list,
-    "proxy-server-nameserver": list,
+    // IP-literal DoH bootstrap avoids resolving DoH hostnames over UDP 53, which
+    // many networks block or hijack.
+    "default-nameserver": [...IP_DOH_BOOTSTRAP],
+    "proxy-server-nameserver": [...IP_DOH_BOOTSTRAP],
     "direct-nameserver": list,
     fallback: [],
     "use-hosts": false,
@@ -446,6 +476,7 @@ module.exports = {
   parseProfileImport,
   runtimeConfig,
   dnsServers,
+  plainDnsServers,
   mihomoDns,
   compareVersions,
   parseReleaseUpdate,

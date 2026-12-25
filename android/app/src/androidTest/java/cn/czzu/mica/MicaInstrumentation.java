@@ -49,7 +49,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
-    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts;
+    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts, dnsWebOnly;
     private String migrationStage;
     private String upgradeStage, expectedUpgradeVersion = "0.7.1", expectedUpgradeVersionCode = "10";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
@@ -76,8 +76,9 @@ public final class MicaInstrumentation extends Instrumentation {
         stopOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("stopOnly","false"));
         auditOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("auditOnly","false"));
         cleanTestHosts = arguments != null && "true".equalsIgnoreCase(arguments.getString("cleanTestHosts","false"));
+        dnsWebOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("dnsWebOnly","false"));
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); }
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); arguments.remove("dnsWebOnly"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
@@ -159,6 +160,13 @@ public final class MicaInstrumentation extends Instrumentation {
                 result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
             }
             note("SNAPSHOT_OK tabs=" + state.getAsJsonArray("tabs").size() + " coreAvailable=" + state.getAsJsonObject("proxy").get("coreAvailable"));
+            if (dnsWebOnly) {
+                require(!featureRequested && !liveRequested && !upgradeRequested && !privacyRequested && migrationStage == null && sessionStage == null,"dnsWebOnly is exclusive");
+                require(BuildConfig.APPLICATION_ID.endsWith(".dev"),"dnsWebOnly runs only on isolated .dev package");
+                runDnsWebCheck();
+                note("CUSTOM_DNS_WEB_OK dohPageLoaded=true badDnsRejected=true fallbackBrowsing=true");
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             if (featureRequested) {
                 require(!liveRequested,"feature and private proxy tests must run separately");
                 runFeatures(state);
@@ -756,8 +764,24 @@ public final class MicaInstrumentation extends Instrumentation {
             note("FEATURE_DEVELOPER_GUARDS_OK");
 
             JsonObject dns = new JsonObject(); dns.addProperty("dns","127.0.0.1"); reject("settings",dns.toString());
-            dns.addProperty("dns","1.1.1.1"); invoke("settings",dns.toString());
-            require("1.1.1.1".equals(featureSettings().get("dns").getAsString()),"custom DNS persisted");
+            // Unreachable upstream (public IP with closed DoH port 1) must be rejected by preflight without changing settings.
+            dns.addProperty("dns","https://223.5.5.5:1/dns-query"); reject("settings",dns.toString());
+            require("".equals(featureSettings().get("dns").getAsString()),"failed custom DNS does not persist");
+            Object micaProxy = privateField(activity,"proxy");
+            java.lang.reflect.Method availableMethod = micaProxy.getClass().getDeclaredMethod("available"); availableMethod.setAccessible(true);
+            boolean coreAvailable = (boolean)availableMethod.invoke(micaProxy);
+            if (coreAvailable) {
+                // Verified DoH applies over HTTPS 443 and commits only after live resolution succeeds.
+                dns.addProperty("dns","https://dns.alidns.com/dns-query"); invoke("settings",dns.toString());
+                require("https://dns.alidns.com/dns-query".equals(featureSettings().get("dns").getAsString()),"verified DoH persisted");
+                // Failing to switch away from a working DoH keeps the working setting and resolver.
+                dns.addProperty("dns","https://223.5.5.5:1/dns-query"); reject("settings",dns.toString());
+                require("https://dns.alidns.com/dns-query".equals(featureSettings().get("dns").getAsString()),"failed switch keeps previous DoH");
+            } else {
+                // Non-arm64 test environments without mihomo still must not persist unapplied DNS.
+                dns.addProperty("dns","https://dns.alidns.com/dns-query"); reject("settings",dns.toString());
+                require("".equals(featureSettings().get("dns").getAsString()),"missing core leaves system DNS active");
+            }
             dns.addProperty("dns",""); invoke("settings",dns.toString());
             require("".equals(featureSettings().get("dns").getAsString()),"custom DNS cleared");
             note("FEATURE_CUSTOM_DNS_OK");
@@ -1555,6 +1579,52 @@ public final class MicaInstrumentation extends Instrumentation {
         ((android.content.SharedPreferences)privateField(activity,"preferences")).edit().commit();
     }
 
+    private void runDnsWebCheck() throws Exception {
+        invoke("snapshot","{}");
+        String t1 = invoke("newTab","{}").getAsString();
+        try {
+            invoke("settings","{\"dns\":\"https://dns.alidns.com/dns-query\"}");
+            require("https://dns.alidns.com/dns-query".equals(featureSettings().get("dns").getAsString()),"DoH active before page load");
+            invoke("navigate","{\"input\":\"https://example.com/\",\"tabId\":\""+t1+"\"}");
+            awaitTabLoaded(t1,"https://example.com");
+        } catch (Throwable failure) { noteTabState("DoH load failure", t1); throw failure; }
+        reject("settings","{\"dns\":\"https://223.5.5.5:1/dns-query\"}");
+        require("https://dns.alidns.com/dns-query".equals(featureSettings().get("dns").getAsString()),"working DoH kept after rejected switch");
+        invoke("settings","{\"dns\":\"\"}");
+        require("".equals(featureSettings().get("dns").getAsString()),"custom DNS cleared");
+        invoke("closeTab","{\"id\":\""+t1+"\"}");
+
+        reject("settings","{\"dns\":\"https://223.5.5.5:1/dns-query\"}");
+        String t2 = invoke("newTab","{}").getAsString();
+        try {
+            invoke("navigate","{\"input\":\"https://example.com/\",\"tabId\":\""+t2+"\"}");
+            awaitTabLoaded(t2,"https://example.com");
+        } catch (Throwable failure) { noteTabState("fallback load failure", t2); throw failure; }
+        invoke("closeTab","{\"id\":\""+t2+"\"}");
+        // Remove only the example.com history entries produced by this check on the disposable .dev package.
+        for (int pass = 0; pass < 10; pass++) {
+            JsonObject snap = invoke("snapshot","{}").getAsJsonObject();
+            JsonArray indices = new JsonArray();
+            JsonArray hist = snap.getAsJsonArray("history");
+            for (int i = 0; i < hist.size(); i++) {
+                String host = android.net.Uri.parse(hist.get(i).getAsJsonObject().get("url").getAsString()).getHost();
+                if ("example.com".equals(host)) indices.add(i);
+            }
+            if (indices.size() == 0) break;
+            JsonObject rm = new JsonObject(); rm.add("indices",indices); rm.addProperty("revision",snap.get("historyRevision").getAsLong());
+            invoke("removeHistory",rm.toString());
+        }
+    }
+    private void awaitTabLoaded(String tabId, String urlPrefix) throws Exception {
+        await("tab " + tabId + " loaded " + urlPrefix, "window.__lastNativeSnapshot && window.__lastNativeSnapshot.tabs.some(t=>t.id==='"+tabId+"' && t.url.startsWith('"+urlPrefix+"') && t.loading===false && !t.error && t.title)",25000);
+        noteTabState("loaded", tabId);
+    }
+    private void noteTabState(String tag, String tabId) throws Exception {
+        try {
+            String desc = evaluate(chrome, "JSON.stringify((window.__lastNativeSnapshot?.tabs||[]).filter(t=>t.id==='"+tabId+"').map(t=>({url:t.url,title:t.title,loading:t.loading,error:t.error||null})))");
+            note("TAB_STATE " + tag + " " + desc);
+        } catch (Exception ignored) {}
+    }
     private JsonObject migSummary() throws Exception {
         String script = "(()=>{window.__migSum=null;mica.invoke('snapshot',{}).then(s=>{window.__migSum={"
             + "activeId:s.activeId,b:s.bookmarks.length,h:s.history.length,q:s.searchQueries.map(x=>x.text),"

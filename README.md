@@ -130,7 +130,11 @@ Android 测试 APK 的 `privacyTest=true` 是独立选用的离线仪器化分�
 
 ## 自定义 DNS
 
-设置中的「自定义 DNS」支持填写 1–3 个公网 IPv4／IPv6 地址（逗号分隔，也可选 Cloudflare、Google、阿里快捷项），留空恢复系统 DNS。启用后由本机自带的 mihomo 内核以直连模式解析网页与应用内请求（订阅、更新、下载、用户脚本依赖），不建立系统 VPN、不修改操作系统 DNS；已有代理节点连接时 DNS 配置一并作用于代理内核。地址仅接受字面公网 IP，拒绝本地、私有与保留网段，避免 DNS 劫持到本机服务；切换失败会回退原设置。
+设置中的「自定义 DNS」支持填写 1–3 个公网 IPv4／IPv6 地址、`tcp://IP` 或 `https://...` 加密 DNS（DoH）地址（逗号分隔，提供系统默认、阿里加密 DNS、腾讯加密 DNS、阿里 IP、Cloudflare 加密快捷项），留空恢复系统 DNS。启用后由本机自带的 mihomo 内核解析网页与应用内请求（订阅、更新、下载、用户脚本依赖），不建立系统 VPN、不修改操作系统 DNS；已有代理节点连接时 DNS 配置一并作用于代理内核，且加密 DNS 在代理模式下按代理规则连接（`respect-rules`）。
+
+地址仅接受公网 IP 或公网域名的 HTTPS DoH（拒绝本地、私有与保留网段及账号密码），避免 DNS 劫持到本机服务。mihomo 的 `default-nameserver` 与 `proxy-server-nameserver` 固定使用 IP 形式的加密 DNS（`https://223.5.5.5/dns-query`、`https://1.12.12.12/dns-query`），避免在 53 端口受限网络里用被封的 UDP 53 去解析加密 DNS 域名。
+
+所有入口（手动切换、快捷项、备份恢复、启动恢复）都**先启动候选解析内核并实测域名解析（`/dns/query`），通过后才把网页流量切过去，并只在校验通过后写入设置和落盘**。若解析超时或上游不可达：直连 DNS 模式自动回退并保持系统 DNS 可用，代理模式恢复原代理设置；失败原因会持久显示在 DNS 设置卡片中。启动时保存的 DNS 若在当前网络已不可用，会自动清理并恢复系统 DNS；运行中 DNS 内核意外退出也会自动清理代理指向、恢复系统 DNS。部分国内网络会拦截公网 UDP/TCP 53 或直连不到 Cloudflare（`1.1.1.1`），此时建议优先使用国内加密 DNS（如 `https://dns.alidns.com/dns-query` 或 `https://doh.pub/dns-query`），或在开启代理后使用 Cloudflare 加密 DNS。
 
 ## 开发者模式、脚本插件与主题
 

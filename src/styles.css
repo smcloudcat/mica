@@ -3289,9 +3289,14 @@ select {
 .library-prompt .library-actions { margin-top: 13px; }
 .library .destructive { background: #a34345; border-color: #a34345; }
 .library .destructive:hover:not(:disabled) { background: #8b3438; }
-.dns-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
-.dns-controls input { width: 224px; max-width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 13px; }
-.dns-presets { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.dns-setting-row { flex-direction: column; align-items: stretch; gap: 14px; }
+.dns-setting-row .dns-controls { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; }
+.dns-setting-row .dns-controls input { width: 100%; box-sizing: border-box; height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 14px; }
+.setting-row .dns-message-ok { color: #1d6b4a; font-size: 12px; font-weight: 500; }
+.setting-row .dns-message-error { color: #b3261e; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
+[data-theme="dark"] .setting-row .dns-message-ok, .app.theme-dark .setting-row .dns-message-ok { color: #89dfbc; }
+[data-theme="dark"] .setting-row .dns-message-error, .app.theme-dark .setting-row .dns-message-error { color: #ffb4ab; }
+.dns-setting-row .dns-presets { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-start; }
 .dns-presets button { padding: 4px 9px; font-size: 12px; }
 .library-move { display: inline-flex; align-items: center; gap: 6px; }
 .library-move input { width: 132px; height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 12px; }

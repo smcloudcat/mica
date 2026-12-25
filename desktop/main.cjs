@@ -68,6 +68,7 @@ const {
   parseProfileImport,
   runtimeConfig,
   dnsServers,
+  plainDnsServers,
   mihomoDns,
   parseReleaseUpdate,
   publicAddress,
@@ -779,9 +780,22 @@ async function publicLookup(host) {
   host = host.replace(/^\[|\]$/g, "");
   if (!publicHostname(host))
     throw new Error("订阅或节点地址不能指向本机或私有网络");
-  const addresses = dnsResolver
-    ? await dnsResolver.lookup(host, { all: true })
-    : await require("node:dns").promises.lookup(host, { all: true });
+  let addresses;
+  const nodeNet = require("node:net");
+  if (nodeNet.isIP(host)) {
+    addresses = [{ address: host, family: nodeNet.isIP(host) }];
+  } else if (dnsResolver) {
+    const [v4, v6] = await Promise.all([
+      dnsResolver.resolve4(host).catch(() => []),
+      dnsResolver.resolve6(host).catch(() => []),
+    ]);
+    addresses = [
+      ...v4.map((address) => ({ address, family: 4 })),
+      ...v6.map((address) => ({ address, family: 6 })),
+    ];
+  } else {
+    addresses = await require("node:dns").promises.lookup(host, { all: true });
+  }
   if (
     !addresses.length ||
     addresses.some((item) => !publicAddress(item.address))
@@ -1809,12 +1823,13 @@ async function waitCore(timeout = 15000) {
   }
   throw new Error("本地代理启动超时，请查看 mihomo 内核配置。");
 }
-async function startCore(profile, selected) {
+async function startCore(profile, selected, dnsOverride) {
   const exe = coreExecutable();
   if (!fs.existsSync(exe))
     throw new Error(
       "当前构建未包含 mihomo 内核；请运行 npm run cores 后重建。",
     );
+  if (dnsCore) await stopDnsCore();
   if (coreProcess) await stopCore();
   try {
     const nodeName = selected || profile.selected || profile.nodes[0].name;
@@ -1833,7 +1848,7 @@ async function startCore(profile, selected) {
       randomPort(22000, 48000),
       crypto.randomBytes(24).toString("hex"),
       nodeName,
-      state.settings.dns,
+      dnsOverride !== undefined ? dnsOverride : state.settings.dns,
     );
     activeProxyProfile = profile;
     activeProxyNode = nodeName;
@@ -1948,8 +1963,30 @@ async function stopCore() {
 }
 // A DNS-only mihomo instance in direct mode: no proxy node, no VPN/TUN, only
 // custom upstream DNS resolution for the browser session and built-in fetches.
+async function verifyCoreDnsResolution(controllerPort, secret) {
+  for (const name of ["www.baidu.com", "www.qq.com"]) {
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${controllerPort}/dns/query?name=${encodeURIComponent(name)}&type=A`,
+        { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(8000) },
+      );
+      if (!res.ok) return false;
+      const body = await res.json().catch(() => null);
+      const answers = Array.isArray(body?.Answer) ? body.Answer : [];
+      if (answers.some((a) => a && (a.type === 1 || a.type === 28 || require("node:net").isIP(String(a.data || ""))))) return true;
+    } catch { return false; }
+  }
+  return false;
+}
+function makeCustomResolver(normalized) {
+  const plain = plainDnsServers(normalized);
+  if (!plain.length) return null;
+  const resolver = new (require("node:dns").promises.Resolver)({ timeout: 2500, tries: 1 });
+  resolver.setServers(plain);
+  return resolver;
+}
 async function startDnsCore(servers) {
-  if (dnsCore) return;
+  if (dnsCore) await stopDnsCore();
   const exe = coreExecutable();
   if (!fs.existsSync(exe)) throw new Error("当前构建未包含 mihomo 内核；请运行 npm run cores 后重建");
   const port = randomPort(22000, 48000);
@@ -1957,7 +1994,7 @@ async function startDnsCore(servers) {
   const secret = crypto.randomBytes(24).toString("hex");
   const dir = dataPath("dns-core");
   await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
-  dnsCoreCfg = path.join(dir, "runtime.yaml");
+  const cfgFile = path.join(dir, "runtime.yaml");
   const yaml = {
     "mixed-port": port,
     "allow-lan": false,
@@ -1976,35 +2013,72 @@ async function startDnsCore(servers) {
     "proxy-groups": [{ name: "Mica", type: "select", proxies: ["DIRECT-DNS"] }],
     rules: ["MATCH,DIRECT-DNS"],
   };
-  await fsp.writeFile(dnsCoreCfg, require("js-yaml").dump(yaml, { noRefs: true }), { mode: 0o600 });
+  await fsp.writeFile(cfgFile, require("js-yaml").dump(yaml, { noRefs: true }), { mode: 0o600 });
   const { spawn } = require("node:child_process");
-  const proc = spawn(exe, ["-d", dir, "-f", dnsCoreCfg, "-ext-ctl", `127.0.0.1:${controller}`], {
+  const proc = spawn(exe, ["-d", dir, "-f", cfgFile, "-ext-ctl", `127.0.0.1:${controller}`], {
     windowsHide: true, stdio: "ignore",
   });
-  proc.once("error", () => { if (dnsCore === proc) dnsCore = null; });
-  proc.once("exit", () => { if (dnsCore === proc) dnsCore = null; });
   dnsCore = proc;
   dnsCorePort = port;
   dnsCoreController = controller;
   dnsCoreSecret = secret;
+  dnsCoreCfg = cfgFile;
+  const cleanupFailed = async () => {
+    if (dnsCore === proc) dnsCore = null;
+    try { proc.kill(); } catch {}
+    await new Promise((resolve) => {
+      if (proc.exitCode != null) return resolve();
+      proc.once("exit", resolve);
+      setTimeout(resolve, 2000);
+    });
+    await fsp.rm(cfgFile, { force: true }).catch(() => {});
+    if (dnsCoreCfg === cfgFile) dnsCoreCfg = "";
+    if (!coreProcess) await setBrowserProxy({ mode: "system" }).catch(() => {});
+  };
+  let ready = false;
   for (let i = 0; i < 40; i++) {
+    if (proc.exitCode != null || proc.signalCode != null) break;
     try {
       const res = await fetch(`http://127.0.0.1:${controller}/version`, {
         headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(400),
       });
-      if (res.ok) break;
+      if (res.ok) { ready = true; break; }
     } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
-  if (dnsCore !== proc) throw new Error("自定义 DNS 内核启动失败");
+  if (!ready) {
+    await cleanupFailed();
+    throw new Error("自定义 DNS 内核启动失败，未切换网络");
+  }
+  // Verify the upstream actually resolves before routing browser traffic through it.
+  if (!await verifyCoreDnsResolution(controller, secret)) {
+    await cleanupFailed();
+    throw new Error("自定义 DNS 服务器无法解析域名（当前网络可能屏蔽了 53 端口或该地址不可达），已保持原网络不变。建议改用加密 DNS：https://dns.alidns.com/dns-query 或 https://doh.pub/dns-query");
+  }
   await setBrowserProxy({
     proxyRules: `http=127.0.0.1:${port};https=127.0.0.1:${port};socks5=127.0.0.1:${port}`,
     proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
+  });
+  proc.once("exit", () => {
+    if (dnsCore !== proc) return;
+    dnsCore = null;
+    dnsCoreCfg = "";
+    if (!coreProcess && shutdownPhase === "running") {
+      dnsResolver = null;
+      if (state.settings.dns) {
+        state.settings.dns = "";
+        saveBrowserState();
+      }
+      setBrowserProxy({ mode: "system" }).catch(() => {});
+      notify("自定义 DNS 内核已退出，已自动恢复系统 DNS");
+      emitSnapshot();
+    }
   });
 }
 async function stopDnsCore() {
   const proc = dnsCore;
   dnsCore = null;
+  dnsCorePort = 0; dnsCoreController = 0; dnsCoreSecret = "";
   if (proc) {
     try { proc.kill(); } catch {}
     await new Promise((resolve) => {
@@ -2017,20 +2091,51 @@ async function stopDnsCore() {
   dnsCoreCfg = "";
   if (!coreProcess) await setBrowserProxy({ mode: "system" }).catch(() => {});
 }
-async function applyDnsSetting() {
-  const servers = dnsServers(state.settings.dns);
-  dnsResolver = servers.length ? new (require("node:dns").Resolver)() : null;
-  if (dnsResolver) dnsResolver.setServers(servers);
-  if (servers.length) {
-    if (coreProcess && activeProxyProfile) {
-      await startCore(activeProxyProfile, activeProxyNode);
-    } else {
-      await stopDnsCore();
-      await startDnsCore(servers);
+// Applies targetDns and returns the normalized applied value. On failure never leaves
+// traffic pointing at an unverified DNS; throws an error carrying fallbackDns.
+async function applyDnsSetting(targetDns = state.settings.dns) {
+  const normalized = dnsServers(targetDns).join(",");
+  const previousDns = state.settings.dns;
+  if (coreProcess && activeProxyProfile) {
+    try {
+      await startCore(activeProxyProfile, activeProxyNode, normalized);
+      if (normalized && !await verifyCoreDnsResolution(coreController, coreSecret)) {
+        throw new Error("自定义 DNS 服务器无法解析域名（上游超时或当前网络不可达），已恢复原代理和 DNS");
+      }
+      dnsResolver = makeCustomResolver(normalized);
+      return normalized;
+    } catch (cause) {
+      let fallback = previousDns;
+      try {
+        await startCore(activeProxyProfile, activeProxyNode, previousDns);
+        dnsResolver = makeCustomResolver(previousDns);
+      } catch {
+        try {
+          await startCore(activeProxyProfile, activeProxyNode, "");
+          dnsResolver = null;
+          fallback = "";
+        } catch {}
+      }
+      const wrapped = new Error(cause?.message || "自定义 DNS 应用失败，已恢复原网络");
+      wrapped.fallbackDns = fallback;
+      throw wrapped;
     }
-  } else {
+  }
+  await stopDnsCore();
+  if (!normalized) {
+    dnsResolver = null;
+    return "";
+  }
+  try {
+    await startDnsCore(normalized);
+    dnsResolver = makeCustomResolver(normalized);
+    return normalized;
+  } catch (cause) {
     await stopDnsCore();
-    if (coreProcess && activeProxyProfile) await startCore(activeProxyProfile, activeProxyNode);
+    dnsResolver = null;
+    const wrapped = new Error(cause?.message || "自定义 DNS 启用失败，已回退系统 DNS");
+    wrapped.fallbackDns = "";
+    throw wrapped;
   }
 }
 async function sendController(method, route, body) {
@@ -2826,11 +2931,17 @@ async function dispatch(action, payload = {}) {
       const developerModeChanged = next.developerMode !== state.settings.developerMode;
       const dnsChanged = next.dns !== state.settings.dns;
       const previousDns = state.settings.dns;
-      state.settings = next;
       if (dnsChanged) {
-        try { await applyDnsSetting(); }
-        catch (error) { state.settings = { ...next, dns: previousDns }; throw error; }
+        try { next.dns = await applyDnsSetting(next.dns); }
+        catch (error) {
+          const fallbackDns = typeof error.fallbackDns === "string" ? error.fallbackDns : "";
+          state.settings = { ...next, dns: fallbackDns };
+          saveBrowserState();
+          emitSnapshot();
+          throw error;
+        }
       }
+      state.settings = next;
       downloadManager?.setRateLimit(next.downloadLimit);
       saveBrowserState();
       if (!next.developerMode) closePageDevTools();
@@ -2914,8 +3025,14 @@ async function dispatch(action, payload = {}) {
       await startCore(p, p.selected);
       return null;
     }
-    case "disconnectProxy":
-      return stopCore();
+    case "disconnectProxy": {
+      await stopCore();
+      if (state.settings.dns) {
+        try { await applyDnsSetting(state.settings.dns); }
+        catch (error) { state.settings.dns = ""; dnsResolver = null; saveBrowserState(); }
+      }
+      return null;
+    }
     case "selectNode": {
       const name = String(payload.node || "");
       if (
@@ -3277,6 +3394,27 @@ async function smokeTest() {
     "MICA_SMOKE_MIHOMO_OK dummy node; outbound connectivity not asserted",
   );
   await stopCore();
+  if (process.env.MICA_DNS_LIVE_TEST === "1") {
+    const doh = "https://dns.alidns.com/dns-query";
+    await dispatch("settings", { dns: doh });
+    if (state.settings.dns !== doh) throw new Error("Verified DoH setting was not persisted");
+    await navigateTab(tab, "https://example.com/");
+    if (tab.error || !tab.view.webContents.getTitle().includes("Example"))
+      throw new Error("Real HTTPS tab navigation failed under custom DoH: " + (tab.error || tab.url));
+    // Switching to an unreachable upstream must fail and fall back to system DNS, never leaving dead proxy.
+    let rejected = false;
+    try { await dispatch("settings", { dns: "https://223.5.5.5:1/dns-query" }); } catch { rejected = true; }
+    if (!rejected) throw new Error("Unreachable custom DNS was accepted");
+    if (state.settings.dns !== "") throw new Error("Failed custom DNS was not rolled back to system DNS: " + state.settings.dns);
+    const resolvedProxy = await partition.resolveProxy("http://www.qq.com/");
+    if (/127\.0\.0\.1/.test(resolvedProxy) && proxyConfig?.proxyRules) throw new Error("Session still pinned to dead DNS proxy: " + resolvedProxy);
+    await navigateTab(tab, "https://example.com/");
+    if (tab.error || !tab.view.webContents.getTitle().includes("Example"))
+      throw new Error("Browsing did not recover after DNS rollback: " + (tab.error || tab.url));
+    const pinned = await publicLookup("www.baidu.com");
+    if (!pinned || !pinned.address) throw new Error("publicLookup failed after custom DNS test");
+    console.log("MICA_DNS_LIVE_OK doh=verified badRejected=true fallback=system browsing=recovered");
+  }
   const update=await getUpdate();console.log(`MICA_SMOKE_GITHUB_UPDATE_OK available=${update.available}`);
   await navigateTab(tab, "mica://newtab");
   if (tab.visible) throw new Error("Home did not hide native view");
@@ -3302,8 +3440,12 @@ app.whenReady().then(async () => {
     startUserScriptPolling();
     state.proxy.coreAvailable = fs.existsSync(coreExecutable());
     if (state.settings.dns) {
-      try { await applyDnsSetting(); }
-      catch (error) { notify("自定义 DNS 未能启动，已回退系统 DNS"); }
+      try { state.settings.dns = await applyDnsSetting(state.settings.dns); }
+      catch (error) {
+        state.settings.dns = typeof error.fallbackDns === "string" ? error.fallbackDns : "";
+        saveBrowserState();
+        notify("自定义 DNS 在当前网络不可用，已自动恢复为系统 DNS");
+      }
     }
     emitSnapshot();
     if (powerSaveBlocker) {

@@ -224,35 +224,42 @@ function DnsSettings({
   const [draft, setDraft] = useState(saved);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState(false);
   useEffect(() => { setDraft(saved); }, [saved]);
   const dirty = draft.trim() !== saved;
   const presets = [
     { label: "系统默认", value: "" },
-    { label: "Cloudflare", value: "1.1.1.1" },
-    { label: "Google", value: "8.8.8.8" },
-    { label: "阿里", value: "223.5.5.5" },
+    { label: "阿里加密 DNS", value: "https://dns.alidns.com/dns-query" },
+    { label: "腾讯加密 DNS", value: "https://doh.pub/dns-query" },
+    { label: "阿里 IP", value: "223.5.5.5" },
+    { label: "Cloudflare 加密", value: "https://cloudflare-dns.com/dns-query" },
   ];
   async function save(value: string) {
     if (busy) return;
-    setBusy(true); setMessage("");
+    setBusy(true); setMessage(""); setFailed(false);
     try {
-      const result = await invoke("settings", { dns: value.trim() });
-      if (result !== undefined) setMessage(value.trim() ? "已启用自定义 DNS。" : "已恢复系统 DNS。");
+      await invoke("settings", { dns: value.trim() });
+      setMessage(value.trim()
+        ? "自定义 DNS 已启用（解析已实测通过）。"
+        : "已恢复系统 DNS。");
+    } catch (error) {
+      setFailed(true);
+      setMessage(error instanceof Error ? error.message : "自定义 DNS 无法启用，原网络未改变");
     } finally { setBusy(false); }
   }
   return (
     <div className="setting-row dns-setting-row">
       <div>
         <strong>自定义 DNS</strong>
-        <p>填写 1–3 个公网 IPv4／IPv6 地址（逗号分隔），经本机 mihomo 内核解析网页与应用内请求；留空使用系统 DNS。</p>
-        {message && <p role="status">{message}</p>}
+        <p>填写 1–3 个公网 IP 或加密 DNS 地址（https://...，逗号分隔），留空用系统 DNS。启用前会实测解析，不通则不切换并自动恢复原网络；部分网络限制 53 端口或直连不到 Cloudflare，推荐优先用加密 DNS。</p>
+        {message && <p role={failed ? "alert" : "status"} className={failed ? "dns-message-error" : "dns-message-ok"}>{message}</p>}
       </div>
       <div className="dns-controls">
-        <input type="text" aria-label="自定义 DNS" data-testid="dns-input" maxLength={200} autoComplete="off"
-          spellCheck={false} placeholder="留空为系统 DNS" value={draft} disabled={busy}
-          onChange={(event) => { setDraft(event.target.value); setMessage(""); }} />
+        <input type="text" aria-label="自定义 DNS" data-testid="dns-input" maxLength={500} autoComplete="off"
+          spellCheck={false} placeholder="如 https://dns.alidns.com/dns-query 或 223.5.5.5" value={draft} disabled={busy}
+          onChange={(event) => { setDraft(event.target.value); setMessage(""); setFailed(false); }} />
         <button type="button" className="subtle" data-testid="dns-save" disabled={busy || !dirty}
-          onClick={() => void save(draft)}>应用</button>
+          onClick={() => void save(draft)}>{busy ? "测试中…" : "应用"}</button>
         <div className="dns-presets">
           {presets.map((preset) => (
             <button key={preset.label} type="button" className="subtle" disabled={busy || preset.value === saved}
@@ -1893,7 +1900,7 @@ export default function App() {
                         ))}
                       </select>
                     </div>
-                    <DnsSettings state={state} invoke={invoke} />
+                    <DnsSettings state={state} invoke={bridge.invoke} />
                     <MobileSettings state={state} invoke={invoke} />
                     <div className="setting-row">
                       <div>
