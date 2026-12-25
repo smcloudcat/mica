@@ -591,6 +591,25 @@ export default function App() {
   const [panel, setPanel] = useState<Panel>(null);
   const [historyTab, setHistoryTab] = useState<'visits' | 'queries'>('visits');
   const [drawer, setDrawer] = useState(false);
+  const drawerTrigger = useRef<HTMLElement | null>(null);
+  const drawerClose = useRef<HTMLButtonElement>(null);
+  const openDrawer = () => {
+    drawerTrigger.current = document.activeElement as HTMLElement | null;
+    addressRef.current?.blur();
+    setDrawer(true);
+  };
+  useLayoutEffect(() => {
+    if (!drawer) {
+      drawerTrigger.current?.focus({ preventScroll: true });
+      drawerTrigger.current = null;
+      return;
+    }
+    drawerClose.current?.focus();
+    const desktop = window.matchMedia('(min-width: 821px)');
+    const close = () => { if (desktop.matches || state.platform === 'windows' && !window.matchMedia('(max-width: 820px)').matches) setDrawer(false); };
+    desktop.addEventListener('change', close);
+    return () => desktop.removeEventListener('change', close);
+  }, [drawer]);
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
   const currentTabId = useRef("");
   const [matchesOpen, setMatchesOpen] = useState(false);
@@ -872,6 +891,12 @@ export default function App() {
     setSearch("");
     void invoke("navigate", { input: value, tabId: active.id });
   };
+  const switchTo = async (item: import('./library').Suggestion) => {
+    if (item.tabId && await invoke('switchTab', {id:item.tabId, expectedUrl:item.url, tabId:state.activeId}) !== undefined) showTab();
+  };
+  const newTab = async () => {
+    if ((await invoke("newTab")) !== undefined) { setPanel(null); setDrawer(false); }
+  };
   const openPanel = (next: Panel, tab?: 'visits' | 'queries') => {
     addressRef.current?.blur();
     if (next === 'history') setHistoryTab(tab ?? 'visits');
@@ -949,7 +974,7 @@ export default function App() {
           : "晚上好，让思绪自由漫游。";
 
   return (
-    <div className={`app platform-${state.platform}${privateMode ? " private-mode" : ""}${sidebar.collapsed?' sidebar-off':''}${sidebar.resizing?' resizing':''}${barClass}`} style={sidebar.style}>
+    <div className={`app platform-${state.platform}${drawer ? " drawer-open" : ""}${privateMode ? " private-mode" : ""}${sidebar.collapsed?' sidebar-off':''}${sidebar.resizing?' resizing':''}${barClass}`} style={sidebar.style}>
       {drawer && (
         <button
           className="drawer-scrim"
@@ -957,14 +982,18 @@ export default function App() {
           onClick={() => setDrawer(false)}
         />
       )}
-      <aside className={`sidebar ${drawer ? "open" : ""}`}>
+      <aside id="mica-sidebar" className={`sidebar ${drawer ? "open" : ""}`}>
         <div className="brand">
           <MicaMark />
           <span>
             mica<span className="brand-dot">.</span>
           </span>
-          <span className="alpha">PREVIEW</span>
+          {isPreview && <span className="alpha">PREVIEW</span>}
+          {drawer && <button ref={drawerClose} className="icon-btn drawer-close" aria-label="关闭菜单" onClick={() => setDrawer(false)}><X size={20} /></button>}
         </div>
+        <button className="side-item drawer-home" data-testid="drawer-home" onClick={() => { if (home) showTab(); else { setDrawer(false); navigate('mica://newtab'); } }}>
+          <Home size={17} /><span>主页</span>
+        </button>
         <button
           className="space-selector"
           onClick={() => openPanel("privacy")}
@@ -1074,13 +1103,13 @@ export default function App() {
         </div>
       </aside>
       {state.platform !== 'android' && <SidebarWidth sidebar={sidebar} />}
-      <main className="main-shell">
+      <main className="main-shell" inert={drawer}>
         <header className="toolbar">
           {state.platform !== 'android' && <SidebarToggle sidebar={sidebar} />}
           <IconButton
             label="标签页与菜单"
             className="mobile-menu"
-            onClick={() => setDrawer(!drawer)}
+            onClick={openDrawer}
           >
             <Menu size={19} />
           </IconButton>
@@ -1100,23 +1129,22 @@ export default function App() {
               <ArrowRight size={17} />
             </IconButton>
             <IconButton
-              label="刷新"
-              onClick={() =>
-                home
-                  ? notify("新的一页，已经为你准备好了")
-                  : void invoke("reload")
-              }
+              label={!home && active?.loading ? '停止加载' : '刷新'}
+              className="reload-button"
+              disabled={!!panel}
+              onClick={() => {
+                if (home) notify('新的一页，已经为你准备好了');
+                else if (active) void invoke('reload', {
+                  tabId: active.id, expectedUrl: active.url, ...(active.loading ? { stop: true } : {}),
+                });
+              }}
             >
-              <RefreshCw size={15} className={active?.loading ? "spin" : ""} />
+              {!home && active?.loading ? <X size={18} /> : <RefreshCw size={17} />}
             </IconButton>
           </div>
           <AddressBar key={state.activeId} state={state} inputRef={addressRef} onOpen={setMatchesOpen}
             onManageQueries={() => privateMode ? undefined : openPanel('history', 'queries')}
-            navigate={navigate} switchTo={async item => {
-              if (await invoke('switchTab', {id:item.tabId, expectedUrl:item.url, tabId:state.activeId}) !== undefined) {
-                setPanel(null); setDrawer(false);
-              }
-            }}
+            navigate={navigate} switchTo={switchTo}
             leading={<>
               <span className="address-symbol">
                 {home ? <Search size={15} /> : active?.url.startsWith('https:') ? <LockKeyhole size={14} /> : <Globe2 size={15} />}
@@ -1147,12 +1175,12 @@ export default function App() {
           <div className="toolbar-actions">
             <IconButton
               label="连接与订阅"
-              className={state.proxy.enabled ? "green" : ""}
+              className={`secondary-tool${state.proxy.enabled ? ' green' : ''}`}
               onClick={() => openPanel("proxy")}
             >
               <ShieldCheck size={18} />
             </IconButton>
-            <IconButton label="下载中心" onClick={() => openPanel("downloads")}>
+            <IconButton className="secondary-tool" label="下载中心" onClick={() => openPanel("downloads")}>
               <ArrowDownToLine size={18} />
             </IconButton>
             {documentKey && <IconButton label="页面工具" className="page-tool-button" testId="open-page-tools" onClick={() => openPanel("tools")}>
@@ -1216,7 +1244,7 @@ export default function App() {
             </div>
           )}
           {home && !panel && !privateMode && active && (
-            <StartPage key={active.id} state={state} search={search} setSearch={setSearch} navigate={navigate}
+            <StartPage key={active.id} state={state} search={search} setSearch={setSearch} navigate={navigate} switchTo={switchTo}
               openPanel={openPanel} invoke={invoke} greeting={greeting} landscape={<Landscape />}
               icons={icons} onEditing={setStartEditing} />
           )}
@@ -2007,7 +2035,7 @@ export default function App() {
                       </div>
                     )}
                   </div>
-                  <BackupSettings state={state} invoke={invoke} readOnly={privateMode} />
+                  <BackupSettings state={state} invoke={bridge.invoke} readOnly={privateMode} />
                   <div className="settings-card about-card">
                     <div className="about-brand">
                       <MicaMark />
@@ -2017,7 +2045,7 @@ export default function App() {
                         </h2>
                         <p>
                           让浏览，轻一点。{" "}
-                          <span>v{state.version} · Early Preview</span>
+                          <span>v{state.version}{isPreview ? ' · Preview' : state.platform === 'android' && state.version.includes('-dev') ? ' · Dev' : ''}</span>
                         </p>
                       </div>
                     </div>
@@ -2087,9 +2115,8 @@ export default function App() {
                   <div className="info-note">
                     <CircleHelp size={16} />
                     <span>
-                      首版边界：无 Chrome
-                      扩展／密码管理器／账号同步。网页权限默认拒绝；Windows
-                      安装包未配置代码签名，首次运行可能触发 SmartScreen。
+                      支持本机密码本和用户脚本，不支持 Chrome 扩展或账号同步。
+                      {state.platform === 'windows' && 'Windows 安装包未配置代码签名，首次运行可能触发 SmartScreen。'}
                     </span>
                   </div>
                 </>
@@ -2097,43 +2124,22 @@ export default function App() {
             </div>
           )}
         </div>
-        <nav className="mobile-bottom" aria-label="底部导航">
-          <button
-            className={!panel ? "active" : ""}
-            onClick={async () => {
-              if (await invoke("newTab") === undefined) return;
-              setPanel(null);
-            }}
-          >
-            <Home size={20} />
-            <span>主页</span>
+        {state.platform !== 'windows' && <nav className="mobile-bottom" aria-label="底部导航">
+          <button disabled={!panel && !active?.canGoBack} onClick={() => panel ? showTab() : void invoke('back', { tabId: state.activeId })}>
+            <ArrowLeft size={20} /><span>后退</span>
           </button>
-          <button
-            className={panel === "bookmarks" ? "active" : ""}
-            onClick={() => openPanel("bookmarks")}
-          >
-            <Star size={20} />
-            <span>收藏</span>
+          <button disabled={!!panel || !active?.canGoForward} onClick={() => void invoke('forward', { tabId: state.activeId })}>
+            <ArrowRight size={20} /><span>前进</span>
           </button>
-          <button className={`tabs-trigger${panel === 'tabs' ? ' active' : ''}`} data-testid="mobile-tabs" onClick={() => openPanel('tabs')}>
-            <span>{state.tabs.length}</span>
-            <small>标签页</small>
+          <button className={`tabs-trigger${panel === 'tabs' ? ' active' : ''}`} data-testid="mobile-tabs"
+            aria-pressed={panel === 'tabs'} onClick={() => openPanel('tabs')}>
+            <span>{state.tabs.length}</span><small>标签页</small>
           </button>
-          <button
-            className={panel === "downloads" ? "active" : ""}
-            onClick={() => openPanel("downloads")}
-          >
-            <ArrowDownToLine size={20} />
-            <span>下载</span>
+          <button onClick={() => void newTab()}><Plus size={20} /><span>新建</span></button>
+          <button aria-expanded={drawer} aria-controls="mica-sidebar" onClick={openDrawer}>
+            <Ellipsis size={20} /><span>更多</span>
           </button>
-          <button
-            className={panel === "proxy" ? "active" : ""}
-            onClick={() => openPanel("proxy")}
-          >
-            <ShieldCheck size={20} />
-            <span>连接</span>
-          </button>
-        </nav>
+        </nav>}
       </main>
       {toast && (
         <div className="toast" role="status">

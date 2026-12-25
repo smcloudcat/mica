@@ -6,7 +6,8 @@ import type { Snapshot } from './types';
 const itemKey = (item: Suggestion) =>
   `${item.source}:${item.tabId ?? ''}:${item.url}:${item.query ?? ''}`;
 
-export default function HeroSearch({ state, search, setSearch, navigate, engine, onManageQueries }: {
+export default function HeroSearch({ state, search, setSearch, navigate, switchTo, engine, onManageQueries }: {
+  switchTo: (item: Suggestion) => void;
   state: Snapshot;
   search: string;
   setSearch: (value: string) => void;
@@ -34,7 +35,8 @@ export default function HeroSearch({ state, search, setSearch, navigate, engine,
     const value = (item?.query || item?.url || search).trim();
     setFocused(false); setDismissed(false); setSelected(null); setComposing(false);
     inputRef.current?.blur();
-    if (value) navigate(value);
+    if (item?.tabId) switchTo(item);
+    else if (value) navigate(value);
   }
 
   return <form className="hero-search" role="search" onSubmit={event => {

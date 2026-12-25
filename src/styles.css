@@ -2029,9 +2029,15 @@ select {
   .quick-link small {
     font-size: 8px;
   }
-  .window-controls {
-    display: none;
-  }
+  /* The frameless desktop shell still needs its title bar and window controls. */
+  .platform-windows .mobile-bottom { display: none; }
+  .platform-windows .toolbar { padding-inline: 12px; gap: 6px; }
+  .platform-windows .window-controls { flex: none; margin: 0 0 0 16px; }
+  .platform-windows .window-controls .icon-btn { width: 36px; height: 36px; }
+  .platform-windows .toolbar-actions .secondary-tool { display: none; }
+  .platform-windows .toast { bottom: 24px; }
+  .app .address-bar kbd { display: none; }
+  .app .address-bar, .app .address-bar input { min-width: 0; }
   .panel-page {
     padding: 30px 6%;
   }
@@ -2054,17 +2060,22 @@ select {
     align-items: center;
     justify-content: center;
     flex-direction: column;
-    gap: 6px;
-    min-width: 52px;
-    padding: 7px 10px;
-    color: #99a5b8;
+    gap: 4px;
+    flex: 1;
+    min-width: 48px;
+    min-height: 52px;
+    padding: 5px 3px;
+    color: #506078;
   }
-  .mobile-bottom > button > span {
-    font-size: 8px;
-    letter-spacing: 0.5px;
+  .mobile-bottom > button > span, .mobile-bottom .tabs-trigger small {
+    font-size: 12px;
+    line-height: 1.35;
   }
   .mobile-bottom > button.active {
-    color: #748eaf;
+    background: #e5edf8;
+    border-radius: 12px;
+    color: #264f7a;
+    font-weight: 600;
   }
   .mobile-bottom > button.tabs-trigger {
     padding: 3px 10px;

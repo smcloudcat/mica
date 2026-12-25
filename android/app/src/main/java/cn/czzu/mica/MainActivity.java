@@ -944,7 +944,7 @@ public final class MainActivity extends Activity {
     }
     private void navigate(Tab tab, String input) {
         String url = SafeHttp.normalize(input, String.valueOf(settings.get("searchEngine")), String.valueOf(settings.getOrDefault("searchTemplate","")));
-        recordSearchQuery(input, tab.isPrivate);
+        if (!url.equals(tab.url)) recordSearchQuery(input, tab.isPrivate);
         leavePage(tab); clearFind(tab); tab.url = url; tab.error = ""; tab.titleReady = false; tab.scriptBlocked = false;
         tab.topHost = HOME.equals(url) ? "" : AdBlock.domain(Uri.parse(url).getHost()); tab.blockedCount.set(0);
         if (HOME.equals(url)) { applyZoom(tab); if (tab.view != null) { tab.view.stopLoading(); tab.view.loadUrl("about:blank"); } tab.loading = false; tab.loaded = false; tab.title = tab.isPrivate ? "无痕标签页" : "新标签页"; viewportVisible = false; }
@@ -1117,7 +1117,7 @@ public final class MainActivity extends Activity {
                         reply(id,null,null); return; // Late cleanups cannot stop a newer query or a different page.
                     }
                     if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new IllegalStateException("标签页已切换，请重新操作");
-                    if (active().isPrivate && List.of("bookmark","removeBookmark","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","removeSearchQuery","clearSearchQueries","saveCredential","removeCredential","exportBackup","pickBackupFile","previewBackup","applyBackup","cancelBackup","download","setAdBlock").contains(action))
+                    if (active().isPrivate && List.of("bookmark","removeBookmark","removeBookmarks","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","removeSearchQuery","removeSearchQueries","clearSearchQueries","saveCredential","removeCredential","exportBackup","pickBackupFile","previewBackup","applyBackup","cancelBackup","download","setAdBlock").contains(action))
                         throw new IllegalStateException("请切换到普通标签页后再管理收藏、历史、下载或过滤规则");
                     if (action.equals("settings") && viewportState.protectedWindow && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
                         throw new IllegalStateException("请等待无痕页完全关闭后再启用 WebView 调试");
@@ -1171,8 +1171,9 @@ public final class MainActivity extends Activity {
     private int pickerCode;
     private String pickerRequest, pickerTab;
     private long pickerRevision, pickerStarted;
-    private boolean pickerExport, pickerBackup, pickerBackupEncrypted;
-    private String pickerBackupPassphrase, pickerBackupStartSettings;
+    private boolean pickerExport, pickerBackupEncrypted;
+    private String pickerBackupPassphrase = "", pickerBackupStartSettings = "";
+    private final BackupStore.Selection backupSelection = new BackupStore.Selection();
     private void chooseWallpaper(JsonObject payload, String request) {
         Tab tab = active();
         if (tab == null || !PageTools.wallpaperHome(tab,string(payload,"tabId",""),tab.documentRevision))
@@ -1214,7 +1215,7 @@ public final class MainActivity extends Activity {
         intent.setType("application/json");
         intent.putExtra(Intent.EXTRA_TITLE,BackupStore.filename(encrypted));
         pickerCode = BACKUP_DOCUMENT; pickerRequest = request; pickerTab = activeId; pickerRevision = bookmarkRevision;
-        pickerStarted = android.os.SystemClock.elapsedRealtime(); pickerExport = true; pickerBackup = true;
+        pickerStarted = android.os.SystemClock.elapsedRealtime(); pickerExport = true;
         pickerBackupEncrypted = encrypted; pickerBackupPassphrase = pass;
         pickerBackupStartSettings = payload.has("startSettings") && payload.get("startSettings").isJsonObject()
             ? payload.getAsJsonObject("startSettings").toString() : "";
@@ -1226,7 +1227,7 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/json");
         pickerCode = BACKUP_DOCUMENT; pickerRequest = request; pickerTab = activeId; pickerRevision = bookmarkRevision;
-        pickerStarted = android.os.SystemClock.elapsedRealtime(); pickerExport = false; pickerBackup = true; pickerBackupEncrypted = false;
+        pickerStarted = android.os.SystemClock.elapsedRealtime(); pickerExport = false; pickerBackupEncrypted = false;
         pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
         try { startActivityForResult(intent, BACKUP_DOCUMENT); }
         catch (RuntimeException ex) { pickerRequest = null; throw new IllegalStateException("无法打开系统文件选择器"); }
@@ -1258,7 +1259,8 @@ public final class MainActivity extends Activity {
         String token = string(payload,"token",""), pass = string(payload,"passphrase","");
         operations.execute(() -> {
             try {
-                String raw = BackupStore.take(token,false);
+                String raw;
+                synchronized (backupSelection) { raw = backupSelection.take(token,false,System.currentTimeMillis()); }
                 JsonObject preview = BackupStore.parseBackup(raw,pass.isEmpty() ? null : pass);
                 JsonObject out = new JsonObject();
                 out.addProperty("token",token); out.addProperty("encrypted",preview.get("encrypted").getAsBoolean());
@@ -1273,7 +1275,8 @@ public final class MainActivity extends Activity {
         operations.execute(() -> {
             JsonObject data;
             try {
-                String raw = BackupStore.take(token,true);
+                String raw;
+                synchronized (backupSelection) { raw = backupSelection.take(token,true,System.currentTimeMillis()); }
                 data = BackupStore.parseBackup(raw,pass.isEmpty() ? null : pass).getAsJsonObject("data");
             } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); return; }
             main.post(() -> {
@@ -1291,59 +1294,96 @@ public final class MainActivity extends Activity {
         });
     }
     private void applyBackupOnMain(String request, JsonObject merged, JsonArray categories) {
+        List<String> picked = new ArrayList<>();
+        if (categories == null) picked.addAll(BackupStore.CATEGORIES);
+        else for (JsonElement el : categories) if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) picked.add(el.getAsString());
+        JsonObject added = merged.getAsJsonObject("added"), skipped = merged.getAsJsonObject("skipped");
+        JsonObject duplicates = merged.getAsJsonObject("duplicates"), capacity = merged.getAsJsonObject("capacity");
+        JsonObject errors = new JsonObject();
+        JsonObject plannedAdded = added.deepCopy();
         try {
-            if (merged.has("bookmarks")) {
-                bookmarks.clear();
-                for (JsonElement el : merged.getAsJsonArray("bookmarks")) {
-                    JsonObject row = el.getAsJsonObject();
-                    bookmarks.add(BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),
-                        row.get("time").getAsLong(),row.has("folder") ? row.get("folder").getAsString() : ""));
+            for (String kind : List.of("bookmarks","history","searchQueries")) if (picked.contains(kind) && merged.has(kind))
+                for (JsonElement el : merged.getAsJsonArray(kind)) if (!el.isJsonObject()) throw new IllegalArgumentException("备份记录格式无效");
+            for (String kind : List.of("bookmarks","history","searchQueries")) {
+                if (plannedAdded.get(kind).getAsInt() == 0) continue;
+                if ("bookmarks".equals(kind)) {
+                    List<Map<String,Object>> next = new ArrayList<>();
+                    for (JsonElement el : merged.getAsJsonArray(kind)) {
+                        JsonObject row = el.getAsJsonObject();
+                        next.add(BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),
+                            row.get("time").getAsLong(),row.has("folder") ? row.get("folder").getAsString() : ""));
+                    }
+                    bookmarks.clear(); bookmarks.addAll(next); bookmarkRevision++;
+                } else if ("history".equals(kind)) {
+                    List<Map<String,Object>> next = new ArrayList<>();
+                    for (JsonElement el : merged.getAsJsonArray(kind)) {
+                        JsonObject row = el.getAsJsonObject();
+                        Map<String,Object> item = BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),row.get("time").getAsLong(),"");
+                        item.put("visits",row.has("visits") ? row.get("visits").getAsLong() : 1L);
+                        next.add(item);
+                    }
+                    next.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
+                    history.clear(); history.addAll(next); historyRevision++;
+                } else {
+                    List<Map<String,Object>> next = new ArrayList<>();
+                    for (JsonElement el : merged.getAsJsonArray(kind)) {
+                        JsonObject row = el.getAsJsonObject();
+                        next.add(Map.of("text",row.get("text").getAsString(),"time",row.get("time").getAsLong()));
+                    }
+                    next.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
+                    searchQueries.clear(); searchQueries.addAll(next); searchQueryRevision++;
                 }
-                bookmarkRevision++;
             }
-            if (merged.has("history")) {
-                history.clear();
-                for (JsonElement el : merged.getAsJsonArray("history")) {
-                    JsonObject row = el.getAsJsonObject();
-                    Map<String,Object> item = BrowserLibrary.record(row.get("url").getAsString(),row.get("title").getAsString(),row.get("time").getAsLong(),"");
-                    item.put("visits",row.has("visits") ? row.get("visits").getAsLong() : 1L);
-                    history.add(item);
-                }
-                history.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
-                historyRevision++;
+            saveLocal();
+        } catch (Throwable failure) {
+            for (String kind : List.of("bookmarks","history","searchQueries")) if (picked.contains(kind)) {
+                skipped.addProperty(kind,Math.max(0,skipped.get(kind).getAsInt() + added.get(kind).getAsInt()));
+                added.addProperty(kind,0);
+                errors.addProperty(kind,"本地资料保存失败");
             }
-            if (merged.has("searchQueries")) {
-                searchQueries.clear();
-                for (JsonElement el : merged.getAsJsonArray("searchQueries")) {
-                    JsonObject row = el.getAsJsonObject();
-                    searchQueries.add(Map.of("text",row.get("text").getAsString(),"time",row.get("time").getAsLong()));
-                }
-                searchQueries.sort((a,b) -> Long.compare(((Number)b.get("time")).longValue(),((Number)a.get("time")).longValue()));
-                searchQueryRevision++;
-            }
-            List<String> picked = new ArrayList<>();
-            if (categories == null) picked.addAll(BackupStore.CATEGORIES);
-            else for (JsonElement el : categories) if (el.isJsonPrimitive()) picked.add(el.getAsString());
-            JsonObject added = merged.getAsJsonObject("added");
-            if (picked.contains("credentials") && !credentialsLocked && merged.has("credentials")) {
+        }
+        if (picked.contains("credentials") && added.get("credentials").getAsInt() > 0) {
+            try {
+                if (credentialsLocked) throw new IllegalStateException("密码本已锁定，未导入密码记录");
                 List<Map<String,Object>> next = CredentialVault.parse(merged.getAsJsonArray("credentials"));
                 persistCredentials(next);
                 credentials.clear(); credentials.addAll(next); credentialRevision++;
-            } else added.addProperty("credentials",0);
-            if (picked.contains("scripts") && merged.has("scripts")) userScripts.importBackup(merged.getAsJsonArray("scripts"));
-            String settingsError = "";
-            if (merged.get("settingsRestored").getAsBoolean()) {
-                try { updateSettings(SafeHttp.JSON.fromJson(SafeHttp.JSON.toJson(merged.getAsJsonObject("settings")),JsonObject.class)); }
-                catch (Exception failure) { settingsError = SafeHttp.error(failure); }
+            } catch (Throwable failure) {
+                skipped.addProperty("credentials",skipped.get("credentials").getAsInt() + added.get("credentials").getAsInt());
+                added.addProperty("credentials",0);
+                errors.addProperty("credentials",SafeHttp.error(failure));
             }
-            saveLocal(); changed();
-            JsonObject out = new JsonObject();
-            out.add("added",added); out.add("skipped",merged.getAsJsonObject("skipped"));
-            out.addProperty("settingsRestored",merged.get("settingsRestored").getAsBoolean() && settingsError.isEmpty());
-            out.addProperty("settingsError",settingsError);
-            if (merged.has("startSettings")) out.add("startSettings",merged.getAsJsonObject("startSettings"));
-            reply(request,out,null);
-        } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
+        }
+        if (picked.contains("scripts") && merged.has("scripts")) {
+            try {
+                int imported = userScripts.importBackup(merged.getAsJsonArray("scripts"));
+                int planned = added.get("scripts").getAsInt();
+                if (imported != planned) {
+                    skipped.addProperty("scripts",skipped.get("scripts").getAsInt() + Math.max(0,planned-imported));
+                    errors.addProperty("scripts","部分脚本未通过依赖或存储校验，已按实际导入数返回");
+                }
+                added.addProperty("scripts",imported);
+                if (imported > 0) scriptsChanged();
+            } catch (Throwable failure) {
+                skipped.addProperty("scripts",skipped.get("scripts").getAsInt() + added.get("scripts").getAsInt());
+                added.addProperty("scripts",0);
+                errors.addProperty("scripts",SafeHttp.error(failure));
+            }
+        }
+        String settingsError = "";
+        boolean settingsRestored = merged.get("settingsRestored").getAsBoolean();
+        if (settingsRestored) {
+            try { updateSettings(SafeHttp.JSON.fromJson(SafeHttp.JSON.toJson(merged.getAsJsonObject("settings")),JsonObject.class)); }
+            catch (Exception failure) { settingsError = SafeHttp.error(failure); }
+        }
+        changed();
+        JsonObject out = new JsonObject();
+        out.add("added",added); out.add("skipped",skipped); out.add("duplicates",duplicates); out.add("capacity",capacity);
+        out.add("errors",errors);
+        out.addProperty("settingsRestored",settingsRestored && settingsError.isEmpty());
+        out.addProperty("settingsError",settingsError);
+        if (merged.has("startSettings")) out.add("startSettings",merged.getAsJsonObject("startSettings"));
+        reply(request,out,null);
     }
     private void chooseBookmarkFile(boolean exporting, String requestId) {
         if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
@@ -1363,10 +1403,30 @@ public final class MainActivity extends Activity {
             return;
         }
         if (code != pickerCode || pickerRequest == null || destroyed) return;
+        if (code == BACKUP_DOCUMENT) {
+            Uri selected = data == null ? null : data.getData();
+            synchronized (backupSelection) {
+                backupSelection.defer(() -> {
+                    try { completeDocumentPicker(code, result, selected); }
+                    catch (RuntimeException failure) {
+                        String pending = pickerRequest; pickerRequest = null;
+                        pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
+                        if (pending != null) reply(pending,null,SafeHttp.error(failure));
+                    }
+                });
+                backupSelection.resume(foreground && !destroyed);
+            }
+            return;
+        }
+        completeDocumentPicker(code,result,data == null ? null : data.getData());
+    }
+    private void completeDocumentPicker(int code, int result, Uri target) {
         String request = pickerRequest; pickerRequest = null;
-        if (result != RESULT_OK || data == null) { reply(request,null,null); return; }
-        Uri target = data.getData();
-        if (target == null || !"content".equals(target.getScheme()) || (getPackageName()+".files").equals(target.getAuthority())) {
+        pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
+        if (result == RESULT_CANCELED) { reply(request,null,null); return; }
+        if (result != RESULT_OK || target == null || !"content".equals(target.getScheme())
+                || target.getAuthority() == null || target.getAuthority().isBlank() || target.getUserInfo() != null
+                || (getPackageName()+".files").equals(target.getAuthority())) {
             reply(request,null,"请使用系统文件选择器选择文档"); return;
         }
         if (code == WALLPAPER_DOCUMENT) {
@@ -1380,10 +1440,10 @@ public final class MainActivity extends Activity {
         if (code == BACKUP_DOCUMENT) {
             final boolean exporting = pickerExport, encrypted = pickerBackupEncrypted;
             final String pass = pickerBackupPassphrase, startJson = pickerBackupStartSettings;
-            pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
             if (!foreground || active() == null || active().isPrivate || !pickerTab.equals(activeId)
                     || pickerRevision != bookmarkRevision || android.os.SystemClock.elapsedRealtime() - pickerStarted >= 300000L) {
-                BackupStore.clear(); reply(request,null,"列表已变化或操作已过期，请重新选择"); return;
+                synchronized (backupSelection) { backupSelection.clear(); }
+                reply(request,null,"列表已变化或操作已过期，请重新选择"); return;
             }
             JsonObject doc = exporting ? backupDocument(startJson) : null;
             operations.execute(() -> {
@@ -1413,10 +1473,11 @@ public final class MainActivity extends Activity {
                             byte[] bytes = SafeHttp.limited(in,BackupStore.MAX_BACKUP_BYTES);
                             text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
                         }
-                        String token = BackupStore.stash(text);
+                        String token;
+                        synchronized (backupSelection) { token = backupSelection.stash(text,System.currentTimeMillis()); }
                         JsonObject head;
                         try { head = SafeHttp.JSON.fromJson(text,JsonObject.class); }
-                        catch (RuntimeException bad) { BackupStore.clear(); throw new IllegalArgumentException("备份文件不是有效的 JSON"); }
+                        catch (RuntimeException bad) { synchronized (backupSelection) { backupSelection.clear(); } throw new IllegalArgumentException("备份文件不是有效的 JSON"); }
                         JsonObject out = new JsonObject(); out.addProperty("token",token);
                         if (head != null && BackupCrypto.FORMAT.equals(head.has("format") && head.get("format").isJsonPrimitive() ? head.get("format").getAsString() : "")) {
                             out.addProperty("encrypted",true); out.addProperty("needsPassphrase",true);
@@ -1427,7 +1488,7 @@ public final class MainActivity extends Activity {
                         }
                         reply(request,out,null);
                     }
-                } catch (Throwable failure) { if (!exporting) BackupStore.clear(); reply(request,null,SafeHttp.error(failure)); }
+                } catch (Throwable failure) { if (!exporting) synchronized (backupSelection) { backupSelection.clear(); } reply(request,null,SafeHttp.error(failure)); }
             });
             return;
         }
@@ -1547,7 +1608,15 @@ public final class MainActivity extends Activity {
                 if (immersive) setImmersive(active(),false); else historyStep(active(),PageMotion.BACK);
                 return null;
             case "forward": historyStep(active(),PageMotion.FORWARD); return null;
-            case "reload": if (!HOME.equals(active().url)) { if (active().view == null) navigate(active(),active().url); else reload(active()); } return null;
+            case "reload":
+                if (hasBoolean(payload,"stop") && payload.get("stop").getAsBoolean()) {
+                    Tab tab = active();
+                    if (tab != null && tab.loading && tab.id.equals(string(payload,"tabId",""))
+                            && (!payload.has("expectedUrl") || tab.url.equals(string(payload,"expectedUrl","")))
+                            && tab.view != null) { tab.view.stopLoading(); tab.loading = false; changed(); positionPages(); }
+                    return null;
+                }
+                if (!HOME.equals(active().url)) { if (active().view == null) navigate(active(),active().url); else reload(active()); } return null;
             case "bookmark": {
                 String url = string(payload,"url",active().url); if (!SafeHttp.webUrl(url)) throw new IllegalArgumentException("当前页面无法收藏");
                 boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url")));
@@ -1562,6 +1631,12 @@ public final class MainActivity extends Activity {
                 String url = string(payload,"url",active().url);
                 if (!bookmarks.removeIf(entry -> url.equals(entry.get("url")))) return false;
                 bookmarkRevision++; saveLocal(); changed(); return true;
+            }
+            case "removeBookmarks": {
+                BrowserLibrary.checkRevision(payload,bookmarkRevision);
+                List<Map<String,Object>> next = BrowserLibrary.removeByUrls(bookmarks,payload.get("urls"));
+                bookmarks.clear(); bookmarks.addAll(next);
+                bookmarkRevision++; saveLocal(); changed(); return next.size();
             }
             case "editBookmark":
             case "importBookmarks": {
@@ -1584,10 +1659,12 @@ public final class MainActivity extends Activity {
                 historyRevision++; saveLocal(); changed(); return null;
             }
             case "removeSearchQuery":
+            case "removeSearchQueries":
             case "clearSearchQueries": {
                 BrowserLibrary.checkRevision(payload,searchQueryRevision);
-                List<Map<String,Object>> next = action.equals("clearSearchQueries")
-                    ? List.of() : BrowserLibrary.removeQuery(searchQueries,payload.get("index"));
+                List<Map<String,Object>> next = action.equals("clearSearchQueries") ? List.of()
+                    : action.equals("removeSearchQueries") ? BrowserLibrary.removeQueries(searchQueries,payload.get("indices"))
+                    : BrowserLibrary.removeQuery(searchQueries,payload.get("index"));
                 searchQueries.clear(); searchQueries.addAll(next);
                 searchQueryRevision++; saveLocal(); changed(); return null;
             }
@@ -1621,7 +1698,7 @@ public final class MainActivity extends Activity {
                 }
                 throw new IllegalArgumentException("密码记录不可用");
             }
-            case "cancelBackup": BackupStore.clear(); return null;
+            case "cancelBackup": synchronized (backupSelection) { backupSelection.clear(); } return null;
             case "settings": updateSettings(payload); return null;
             case "previewUserScript": return UserScripts.parse(string(payload,"source","")).metadata();
             case "setUserScriptEnabled": {
@@ -2195,6 +2272,7 @@ public final class MainActivity extends Activity {
         for (Tab tab : tabs) if (tab.view != null) tab.view.onResume();
         if (viewportState.protectedWindow && !hasPrivateTabs()) { invalidateViewport(); changed(); }
         positionPages();
+        synchronized (backupSelection) { backupSelection.resume(true); }
     }
     @Override protected void onPause() {
         boolean pip=videoRoom!=null && videoRoom.inPip();
@@ -2221,6 +2299,8 @@ public final class MainActivity extends Activity {
         } else super.onBackPressed();
     }
     @Override protected void onDestroy() {
+        synchronized (backupSelection) { backupSelection.clear(); }
+        pickerRequest = null; pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (externalDialog != null) externalDialog.dismiss();
         if (pageSave != null) pageSave.cancel();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> proxy.shutdown()); operations.shutdown();

@@ -18,6 +18,7 @@ type Props = {
   state: Snapshot;
   search: string;
   setSearch: (value: string) => void;
+  switchTo: (item: import('./library').Suggestion) => void;
   navigate: (value: string) => void;
   openPanel: (name: 'bookmarks' | 'proxy' | 'downloads' | 'history', tab?: 'visits' | 'queries') => void;
   invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
@@ -65,7 +66,7 @@ function Scene({ wallpaper, landscape }: { wallpaper: Wallpaper; landscape?: Rea
   </div>;
 }
 
-export function StartPage({ state, search, setSearch, navigate, openPanel, invoke, greeting, landscape, icons, onEditing }: Props) {
+export function StartPage({ state, search, setSearch, navigate, switchTo, openPanel, invoke, greeting, landscape, icons, onEditing }: Props) {
   const [saved, setSaved] = useState(() => readStartSettings());
   const [draft, setDraft] = useState<StartSettings | null>(null);
   const { layout, wallpaper, links } = draft ?? saved;
@@ -93,7 +94,7 @@ export function StartPage({ state, search, setSearch, navigate, openPanel, invok
         <Scene wallpaper={wallpaper} landscape={landscape} />
         <div className="start-content">
           {layout === 'standard' && <h1>{greeting.slice(0, split)}<span>{greeting.slice(split)}</span></h1>}
-          <HeroSearch state={state} search={search} setSearch={setSearch} navigate={navigate} engine={engine}
+          <HeroSearch state={state} search={search} setSearch={setSearch} navigate={navigate} switchTo={switchTo} engine={engine}
             onManageQueries={() => openPanel('history', 'queries')} />
         </div>
       </section>

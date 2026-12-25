@@ -51,7 +51,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
   const chooseQueries = (indices: number[]) => setQuerySelection({revision:queryRevision, indices:new Set(indices)});
   const folders = useMemo(() => [...new Set(state.bookmarks.map(b => b.folder ?? '').filter(Boolean))].sort(), [state.bookmarks]);
   const activeFolder = folder && !folders.includes(folder) ? null : folder;
-  const now = useMemo(() => new Date(), []);
+  const now = useMemo(() => new Date(), [range, query, folder, order, rows, state.searchQueries]);
   const matches = useMemo(() => filterRecords(rows, query, activeFolder, order, range, now), [rows,query,activeFolder,order,range,now]);
   const queryMatches = useMemo(() => filterSearchQueries(state.searchQueries, query, order, range, now), [state.searchQueries,query,order,range,now]);
   const promptBox = useRef<HTMLDivElement>(null);
@@ -150,7 +150,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
         onClick={() => { setTab('queries'); resetFilter(); }}><Search size={15}/>搜索记录 <small>{state.searchQueries.length}</small></button>
     </div>}
     <div className="library-intro">
-      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '用上方标签切换「访问记录」与「搜索记录」；访问记录按网址保留最近一次访问与累计次数，搜索记录单独保存，仅存于本机。' : '编辑时可新建文件夹。可一键从本机 Chrome／Edge 导入，或导入 Mica 收藏 JSON、书签 HTML；只读原浏览器文件，备份未加密，最多 2 MiB。'}</p>
+      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history ? '用上方标签切换「访问记录」与「搜索记录」；访问记录按网址保留最近一次访问与累计次数，搜索记录单独保存，仅存于本机。' : `编辑时可新建文件夹。${state.platform === 'windows' ? '可直接从本机 Chrome／Edge 只读导入。' : ''}支持 Mica 收藏 JSON 和书签 HTML，收藏备份未加密，最多 2 MiB。`}</p>
       {!readOnly && !history && <div className="library-actions">
         {state.platform === 'windows' && <button data-testid="library-chrome" className="subtle" disabled={locked} onClick={() => void importChrome()}><Star size={15}/>从 Chrome／Edge 导入</button>}
         <button data-testid="library-pick" className="subtle" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入 JSON / 书签</button>
@@ -237,7 +237,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
     {!activeMatches.length && <div className="empty"><span>{queriesTab ? <Search size={30}/> : history ? <Clock3 size={30}/> : <Star size={30}/>}</span>
       <h3>{!(queriesTab ? state.searchQueries.length : rows.length) ? (queriesTab ? '还没有搜索记录' : history ? '还没有浏览足迹' : '还没有收藏') : '没有匹配的结果'}</h3>
       <p>{!(queriesTab ? state.searchQueries.length : rows.length) ? (queriesTab ? '在地址栏或首页搜索后，可在这里快速找回并管理搜索词。' : history ? '普通标签页的访问记录会显示在这里。' : '在普通网页点击地址栏的星标即可收藏。') : '换个关键词，或重置筛选。'}</p>
-      {(!!query || folder !== null || range !== 'all') && <button disabled={locked} className="subtle" onClick={() => { setQuery(''); setFolder(null); resetFilter(); }}>重置筛选</button>}
+      {(!!query || folder !== null || range !== 'all') && <button disabled={locked} className="subtle" onClick={() => { setQuery(''); setFolder(null); setRange('all'); setOrder('recent'); resetFilter(); }}>重置筛选</button>}
     </div>}
     {queriesTab ? <div className="collection-list" data-testid="search-query-list">
       {shownQueries.map(({item,index},i) => {

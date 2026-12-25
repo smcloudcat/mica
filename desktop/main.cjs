@@ -347,13 +347,14 @@ function loadUserScripts() {
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
+function scriptRecord({ id, enabled, source, requireData }) {
+  return { id, enabled, source, ...(requireData?.length ? { requires: requireData } : {}) };
+}
 function saveUserScripts(next) {
   if (userScriptStorageBlocked)
     throw new Error("用户脚本存储损坏或超限，已保留原文件；请先备份并修复 userscripts.json");
   const validated = validateUserScriptRecords(next);
-  const records = validated.map(({ id, enabled, source, requireData }) => ({
-    id, enabled, source, ...(requireData?.length ? { requires: requireData } : {}),
-  }));
+  const records = validated.map(scriptRecord);
   const text = JSON.stringify(records);
   if (Buffer.byteLength(text, "utf8") > MAX_USER_SCRIPT_STORAGE_BYTES)
     throw new Error("用户脚本存储超过 16 MiB 限制");
@@ -1586,7 +1587,7 @@ async function navigateTab(tab, input) {
   try {
     await tab.view.webContents.loadURL(url);
   } catch (error) {
-    if (!state.tabs.includes(tab) || tab.url !== url) return;
+    if (!state.tabs.includes(tab) || tab.url !== url || error?.errno === -3 || error?.code === "ERR_ABORTED") return;
     tab.loading = false;
     tab.error = tab.isPrivate ? "无痕网页加载失败，请检查连接后重试" : String(error.message || "加载失败").slice(0, 180);
     publishSnapshotSoon();
@@ -2317,7 +2318,7 @@ async function dispatch(action, payload = {}) {
   }
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
     throw new Error("标签页已切换，请重新操作");
-  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "clearSearchQueries", "saveCredential", "removeCredential", "exportBackup", "pickBackupFile", "previewBackup", "applyBackup", "cancelBackup", "download", "setAdBlock"].includes(action))
+  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "removeSearchQueries", "clearSearchQueries", "saveCredential", "removeCredential", "exportBackup", "pickBackupFile", "previewBackup", "applyBackup", "cancelBackup", "download", "setAdBlock"].includes(action))
     throw new Error("无痕页不能修改收藏、历史、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
@@ -2511,6 +2512,13 @@ async function dispatch(action, payload = {}) {
     case "back":
     case "forward":
     case "reload":
+      if (action === "reload" && payload.stop === true) {
+        const tab = activeTab();
+        if (tab?.loading && tab.id === payload.tabId && tab.url !== "mica://newtab" &&
+            (!Object.hasOwn(payload, "expectedUrl") || payload.expectedUrl === tab.url))
+          tab.view?.webContents.stop();
+        return null;
+      }
       return navigation(action);
     case "bookmark":
       return addBookmark(payload);
@@ -2582,11 +2590,12 @@ async function dispatch(action, payload = {}) {
       replaceHistory(action === "clearHistory" ? [] : library.removeRows(state.history, payload.indices), action === "clearHistory");
       return null;
     case "removeSearchQuery":
+    case "removeSearchQueries":
     case "clearSearchQueries":
       library.checkRevision(payload.revision, state.searchQueryRevision);
       replaceSearchQueries(action === "clearSearchQueries"
         ? []
-        : browserHistory.removeQuery(state.searchQueries, payload.index));
+        : library.removeRows(state.searchQueries, action === "removeSearchQuery" ? [payload.index] : payload.indices, '搜索记录'));
       return null;
     case "saveCredential": {
       library.checkRevision(payload.revision, state.credentialRevision);
@@ -2621,7 +2630,7 @@ async function dispatch(action, payload = {}) {
         version: app.getVersion(), exported: Date.now(),
         bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
         credentials: state.credentialsLocked ? [] : state.credentials,
-        scripts: userScripts.map(({ id, enabled, source, requireData }) => ({ id, enabled, source, requires: requireData })),
+        scripts: userScripts.map(scriptRecord),
         settings: state.settings, startSettings: payload.startSettings,
       };
       const data = backupFormat.buildBackup(doc, { encrypted });
@@ -2652,34 +2661,80 @@ async function dispatch(action, payload = {}) {
     case "applyBackup": {
       const raw = backupIO.take(payload.token, true);
       const preview = backupFormat.parseBackup(raw, payload.passphrase);
+      const categories = Array.isArray(payload.categories) ? payload.categories : [];
+      const errors = {};
+      // Check each new script offline before reserving space. Parsed local scripts
+      // carry URL lists in requires, and the verified dependency bodies in requireData.
+      let oversized = 0;
+      if (categories.includes("scripts") && preview.counts.scripts) {
+        const existing = new Set(userScripts.map(row => row.id));
+        let bytes = Buffer.byteLength(JSON.stringify(userScripts.map(scriptRecord)));
+        let count = userScripts.length;
+        preview.data.scripts = preview.data.scripts.filter(row => {
+          if (existing.has(row.id) || count >= MAX_USER_SCRIPTS) return true; // counted by mergeBackup
+          try {
+            const [script] = validateUserScriptRecords([row]);
+            const size = Buffer.byteLength(JSON.stringify(scriptRecord(script))) + (count ? 1 : 0);
+            if (bytes + size > MAX_USER_SCRIPT_STORAGE_BYTES) { oversized++; return false; }
+            bytes += size;
+            count++;
+            return true;
+          } catch { errors.scripts = "部分脚本或依赖未通过校验"; return false; }
+        });
+      }
       const merged = backupFormat.mergeBackup({
         bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
         credentials: state.credentials, scripts: userScripts,
-      }, preview.data, payload.categories);
-      if (merged.next.bookmarks) {
-        saveBrowserState(merged.next.bookmarks);
-        state.bookmarks = merged.next.bookmarks;
+      }, preview.data, categories);
+      const { next, added, skipped, duplicates, capacity } = merged;
+      if (oversized) capacity.scripts += oversized;
+      // Each store commits atomically. A failure must not erase the receipt for
+      // earlier writes, expose file paths or prevent independent stores from saving.
+      const commit = (key, save) => {
+        if (!Object.hasOwn(added, key)) return;
+        if (added[key]) {
+          try { save(next[key]); }
+          catch {
+            skipped[key] += added[key];
+            added[key] = 0;
+            errors[key] = key === "credentials" && state.credentialsLocked ? "密码本已锁定" : "未能写入本机存储";
+          }
+        }
+      };
+      commit("bookmarks", rows => {
+        saveBrowserState(rows);
+        state.bookmarks = rows;
         state.bookmarkRevision++;
-      }
-      if (merged.next.history) replaceHistory(merged.next.history);
-      if (merged.next.searchQueries) {
-        atomicJson(dataPath("search-queries.json"), merged.next.searchQueries);
-        state.searchQueries = merged.next.searchQueries;
+      });
+      commit("history", rows => {
+        atomicJson(dataPath("history.json"), rows);
+        state.history = rows;
+        state.historyRevision++;
+      });
+      commit("searchQueries", rows => {
+        atomicJson(dataPath("search-queries.json"), rows);
+        state.searchQueries = rows;
         state.searchQueryRevision++;
-      }
-      if (merged.next.credentials && !state.credentialsLocked) {
-        const rows = persistCredentials(merged.next.credentials);
-        state.credentials = rows;
+      });
+      commit("credentials", rows => {
+        state.credentials = persistCredentials(rows);
         state.credentialRevision++;
-      } else merged.added.credentials = 0;
-      if (merged.next.scripts) saveUserScripts(merged.next.scripts);
+      });
+      commit("scripts", rows => {
+        if (saveUserScripts(rows) === false) throw new Error("save failed");
+      });
       let settingsError = "";
       if (merged.settingsRestored) {
-        try { await dispatch("settings", merged.settings); }
-        catch (error) { settingsError = error instanceof Error ? error.message : "部分设置未能恢复"; }
+        try {
+          const applicable = Object.fromEntries(Object.entries(merged.settings)
+            .filter(([k]) => Object.hasOwn(state.settings, k)));
+          if (Object.entries(applicable).some(([k, v]) => JSON.stringify(state.settings[k]) !== JSON.stringify(v)))
+            await dispatch("settings", applicable);
+          if (!Object.keys(applicable).length && Object.keys(merged.settings).length) settingsError = "没有桌面端可用的设置项";
+        } catch { settingsError = "设置校验或保存失败"; }
       }
       emitSnapshot();
-      return { added: merged.added, skipped: merged.skipped, settingsRestored: merged.settingsRestored && !settingsError,
+      return { added, skipped, duplicates, capacity, errors, settingsRestored: merged.settingsRestored && !settingsError,
         settingsError, startSettings: merged.startSettings };
     }
     case "cancelBackup":

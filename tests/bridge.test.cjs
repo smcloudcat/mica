@@ -73,6 +73,17 @@ test('Android picker cancellation, empty article and denied clear remain disting
   assert.deepEqual(maps.map(map => map.size), [0]);
 });
 
+test('both Android backup document operations allow the five minute picker window', async () => {
+  const { bridge, host, timers, maps } = loadBridgeWithFailingAndroidPostMessage();
+  const requests = [];
+  host.MicaAndroid.postMessage = raw => requests.push(JSON.parse(raw));
+  const pending = ['pickBackupFile','exportBackup'].map(action => bridge.invoke(action));
+  assert.deepEqual(timers.map(t => t.delay), [300000,300000]);
+  for (const request of requests) host.micaReceive({requestId:request.requestId,result:null});
+  assert.deepEqual(await Promise.all(pending), [null,null]);
+  assert.equal(maps[0].size,0);
+});
+
 test('Android postMessage synchronous failure clears its timer and rejects invoke', async () => {
   const { bridge, timers, cleared, maps } = loadBridgeWithFailingAndroidPostMessage();
 
@@ -109,7 +120,7 @@ test('save page keeps the long picker timeout and batch, video and sleep payload
   assert.deepEqual(maps.map(map => map.size), [0]);
 });
 
-test('desktop preload exposes 0.7.1 actions and rejects anything outside the allow list', async () => {
+test('desktop preload exposes management, backup and page actions and rejects anything outside the allow list', async () => {
   const preload = fs.readFileSync(path.join(__dirname, '../desktop/preload.cjs'), 'utf8');
   let exposed;
   const invoked = [];
@@ -128,11 +139,14 @@ test('desktop preload exposes 0.7.1 actions and rejects anything outside the all
   });
   vm.runInContext(preload, context, { filename: 'desktop/preload.cjs' });
   assert.equal(exposed.name, 'mica');
-  for (const action of ['videoControl', 'savePage', 'sleepTab', 'downloadBatch', 'pickWallpaper', 'readArticle', 'translatePage', 'setSiteMedia', 'clearSiteData']) {
+  const actions = ['videoControl', 'savePage', 'sleepTab', 'downloadBatch', 'pickWallpaper', 'readArticle', 'translatePage', 'setSiteMedia', 'clearSiteData',
+    'removeSearchQuery', 'removeSearchQueries', 'clearSearchQueries', 'removeBookmarks',
+    'fillCredential', 'captureCredential', 'saveCredential', 'removeCredential', 'copyCredential',
+    'exportBackup', 'pickBackupFile', 'previewBackup', 'applyBackup', 'cancelBackup'];
+  for (const action of actions) {
     assert.equal(await exposed.api.invoke(action, { sample: action }), 'ok');
   }
-  assert.equal(invoked.length, 9);
-  assert.deepEqual(invoked[3], ['mica:invoke', 'downloadBatch', { sample: 'downloadBatch' }]);
+  assert.deepEqual(invoked, actions.map(action => ['mica:invoke', action, { sample: action }]));
   await assert.rejects(exposed.api.invoke('executeJavaScript'), /Unknown action/);
-  assert.equal(invoked.length, 9);
+  assert.equal(invoked.length, actions.length);
 });

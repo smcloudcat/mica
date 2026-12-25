@@ -181,7 +181,28 @@ test('search queries persist for ordinary navigation, are revision-bound and nev
   const privateTab = api.tabs().find(row => row.id === secret);
   await api.navigateTab(privateTab,'private 搜索词');
   assert.equal(api.snapshot().searchQueries.length,0);
+  await assert.rejects(api.dispatch('removeSearchQueries',{tabId:secret,revision:api.snapshot().searchQueryRevision,indices:[0]}),/无痕/);
   await assert.rejects(api.dispatch('clearSearchQueries',{tabId:secret,revision:api.snapshot().searchQueryRevision}),/无痕/);
+});
+
+test('search selection removes original indices in a single revision and rejects the entire invalid batch', async t => {
+  const {api,dir} = desktopHarness(t);
+  await api.newTab();
+  const tab = api.tabs().find(row => row.id === api.activeId());
+  for (const term of ['测试 甲','测试 乙','测试 丙']) await api.navigateTab(tab,term);
+  const revision = api.snapshot().searchQueryRevision;
+  const remove = indices => api.dispatch('removeSearchQueries', {tabId:tab.id,revision,indices});
+  for (const bad of [[], [0,0], [1,3], [0,'1'], [1.5], [-1], null]) await assert.rejects(remove(bad), /搜索记录/);
+  assert.equal(api.snapshot().searchQueryRevision,revision);
+  const before = api.snapshot().history;
+  await remove([2,0]);
+  assert.equal(api.snapshot().searchQueryRevision,revision+1);
+  assert.deepEqual(api.snapshot().history,before);
+  await assert.rejects(remove([0]),/已更新/);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir,'search-queries.json'),'utf8'));
+  assert.deepEqual(saved.map(q=>q.text),['测试 乙']);
+  await api.dispatch('removeSearchQueries',{tabId:tab.id,revision:revision+1,indices:[0]});
+  assert.equal(api.snapshot().searchQueries.length,0);
 });
 
 test('custom application schemes require native confirmation and never open script or file URLs', async t => {

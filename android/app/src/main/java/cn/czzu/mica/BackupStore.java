@@ -5,7 +5,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -23,34 +22,55 @@ final class BackupStore {
     private static final List<String> SETTINGS_KEYS = List.of("theme","connections","searchEngine","searchTemplate","downloadLimit",
         "restoreSession","developerMode","dns","autoSleep","autoSleepMinutes","sleepAllow","edgeSwipe","autoHide");
     private static final long MAX_TIME = 8640000000000000L;
-    private static String pendingRaw, pendingToken;
-    private static long pendingExpires;
     private BackupStore() {}
+
+    // Main-thread only, scoped to one Activity. Never send raw contents to the WebView.
+    static final class Selection {
+        private String raw, token;
+        private long expires;
+        private Runnable result;
+        void clear() { raw = token = null; expires = 0; }
+        void discardResult() { result = null; }
+        void defer(Runnable callback) { if (result == null) result = callback; }
+        void resume(boolean foreground) {
+            if (!foreground || result == null) return;
+            Runnable once = result;
+            result = null;
+            once.run();
+        }
+        String stash(String text, long now) {
+            raw = text; token = UUID.randomUUID().toString(); expires = now + PENDING_MS;
+            return token;
+        }
+        void expire(String expected) { if (expected.equals(token)) clear(); }
+        String take(String expected, boolean consume, long now) {
+            if (now >= expires) clear();
+            if (token == null || !token.equals(expected)) throw new IllegalStateException("备份选择已过期，请重新选择文件");
+            String text = raw;
+            if (consume) clear();
+            return text;
+        }
+    }
 
     static String checkPassphrase(String value) {
         if (value == null || value.length() < MIN_PASSPHRASE || value.length() > MAX_PASSPHRASE)
             throw new IllegalArgumentException("备份口令须为 8–128 个字符");
         return value;
     }
-    static void clear() { pendingRaw = null; pendingToken = null; pendingExpires = 0; }
-    static String stash(String raw) {
-        clear(); pendingRaw = raw; pendingToken = UUID.randomUUID().toString(); pendingExpires = System.currentTimeMillis() + PENDING_MS;
-        return pendingToken;
-    }
-    static String take(String token, boolean consume) {
-        if (pendingRaw == null || token == null || !token.equals(pendingToken) || System.currentTimeMillis() > pendingExpires)
-            throw new IllegalStateException("备份选择已过期，请重新选择文件");
-        String raw = pendingRaw;
-        if (consume) clear();
-        return raw;
+    static void checkSize(int length, boolean encrypted) {
+        if (length > (encrypted ? MAX_BACKUP_BYTES : MAX_PLAIN_BYTES))
+            throw new IllegalArgumentException(encrypted ? "加密备份文件超过 8 MiB" : "备份内容超过 6 MiB");
     }
     private static String clean(String value, int max) {
-        return value == null ? "" : value.replaceAll("[\\p{Cc}\u202a-\u202e\u2066-\u2069]"," ").trim().substring(0,Math.min(max,value.length()));
+        if (value == null) return "";
+        String cleaned = value.replaceAll("[\\p{Cc}\u202a-\u202e\u2066-\u2069]"," ").trim();
+        return cleaned.substring(0,Math.min(max,cleaned.length()));
     }
     private static String canonicalUrl(String value) {
         try {
-            okhttp3.HttpUrl parsed = SafeHttp.url(value, false);
-            return parsed.newBuilder().fragment(null).build().toString();
+            String url = SafeHttp.url(value, false).toString();
+            if (url.length() > 8192) throw new IllegalArgumentException("网址过长");
+            return url;
         } catch (Exception e) { throw new IllegalArgumentException("网址无效"); }
     }
     private static boolean validTime(long t) { return t > 0 && t <= MAX_TIME; }
@@ -59,19 +79,25 @@ final class BackupStore {
         if (value == null) return out;
         for (String key : SETTINGS_KEYS) {
             JsonElement el = value.get(key);
-            if (el == null || !el.isJsonPrimitive()) continue;
+            if (el == null || (!el.isJsonPrimitive() && !("sleepAllow".equals(key) && el.isJsonArray()))) continue;
             try {
+                if (List.of("connections","downloadLimit","autoSleepMinutes").contains(key)) {
+                    if (!el.getAsJsonPrimitive().isNumber()) continue;
+                    el.getAsBigDecimal().intValueExact();
+                } else if (List.of("restoreSession","developerMode","autoSleep","edgeSwipe","autoHide").contains(key)) {
+                    if (el.getAsJsonPrimitive().isBoolean()) out.put(key,el.getAsBoolean());
+                    continue;
+                } else if (!"sleepAllow".equals(key) && !el.getAsJsonPrimitive().isString()) continue;
                 if ("theme".equals(key) && List.of("light","dark","system").contains(el.getAsString())) out.put(key,el.getAsString());
                 else if ("connections".equals(key) && List.of(2,4,8,16).contains(el.getAsInt())) out.put(key,el.getAsInt());
                 else if ("searchEngine".equals(key) && List.of("bing","duckduckgo","custom").contains(el.getAsString())) out.put(key,el.getAsString());
                 else if ("searchTemplate".equals(key) && el.getAsString().length() <= 2048) out.put(key,el.getAsString());
                 else if ("downloadLimit".equals(key) && el.getAsLong() >= 0 && el.getAsLong() <= 16384) out.put(key,el.getAsLong());
-                else if (List.of("restoreSession","developerMode","autoSleep","edgeSwipe","autoHide").contains(key)) out.put(key,el.getAsBoolean());
                 else if ("dns".equals(key) && el.getAsString().length() <= 200) out.put(key,el.getAsString());
                 else if ("autoSleepMinutes".equals(key) && List.of(5,15,30,60).contains(el.getAsInt())) out.put(key,el.getAsInt());
                 else if ("sleepAllow".equals(key) && el.isJsonArray() && el.getAsJsonArray().size() <= 256) {
                     List<String> list = new ArrayList<>(); boolean ok = true;
-                    for (JsonElement host : el.getAsJsonArray()) if (!host.isJsonPrimitive() || host.getAsString().length() > 253) { ok = false; break; }
+                    for (JsonElement host : el.getAsJsonArray()) if (!host.isJsonPrimitive() || !host.getAsJsonPrimitive().isString() || host.getAsString().length() > 253) { ok = false; break; }
                         else list.add(host.getAsString());
                     if (ok) out.put(key,list);
                 }
@@ -110,13 +136,22 @@ final class BackupStore {
     private static String str(JsonObject obj, String key) {
         return obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isString() ? obj.get(key).getAsString() : "";
     }
+    private static long rowTime(JsonObject row) {
+        JsonElement el = row.get("time");
+        if (el != null && el.isJsonPrimitive() && el.getAsJsonPrimitive().isNumber()) {
+            try { long t = el.getAsBigDecimal().longValueExact(); if (validTime(t)) return t; } catch (RuntimeException ignored) {}
+        }
+        return 0;
+    }
     static JsonArray normalizeRows(JsonElement rows, String kind, int limit) {
         JsonArray out = new JsonArray();
         if (rows == null || !rows.isJsonArray()) return out;
         java.util.Set<String> seen = new java.util.HashSet<>();
-        for (JsonElement element : rows.getAsJsonArray()) {
-            if (out.size() >= limit || !element.isJsonObject()) continue;
-            JsonObject row = element.getAsJsonObject();
+        List<JsonObject> ordered = new ArrayList<>();
+        for (JsonElement element : rows.getAsJsonArray()) if (element.isJsonObject()) ordered.add(element.getAsJsonObject());
+        if ("history".equals(kind) || "searchQueries".equals(kind)) ordered.sort((a,b) -> Long.compare(rowTime(b),rowTime(a)));
+        for (JsonObject row : ordered) {
+            if (out.size() >= limit) break;
             try {
                 if ("bookmarks".equals(kind) || "history".equals(kind)) {
                     String url = canonicalUrl(str(row,"url"));
@@ -140,11 +175,13 @@ final class BackupStore {
                     String id = str(row,"id"), source = str(row,"source");
                     if (!UserScripts.validId(id) || source.isEmpty() || source.getBytes(StandardCharsets.UTF_8).length > UserScripts.SOURCE_LIMIT || !seen.add(id.toLowerCase(Locale.ROOT))) continue;
                     JsonObject item = new JsonObject();
-                    item.addProperty("id",id); item.addProperty("enabled",row.has("enabled") && row.get("enabled").isJsonPrimitive() && row.get("enabled").getAsBoolean());
+                    item.addProperty("id",id); item.addProperty("enabled",row.has("enabled") && row.get("enabled").isJsonPrimitive()
+                        && row.getAsJsonPrimitive("enabled").isBoolean() && row.get("enabled").getAsBoolean());
                     item.addProperty("source",source);
-                    if (row.has("requires") && row.get("requires").isJsonArray() && row.getAsJsonArray("requires").size() <= 6) {
+                    JsonElement dependencies = row.has("requireData") ? row.get("requireData") : row.get("requires");
+                    if (dependencies != null && dependencies.isJsonArray() && dependencies.getAsJsonArray().size() <= 6) {
                         JsonArray requires = new JsonArray();
-                        for (JsonElement r : row.getAsJsonArray("requires")) {
+                        for (JsonElement r : dependencies.getAsJsonArray()) {
                             if (!r.isJsonObject()) continue;
                             String url = str(r.getAsJsonObject(),"url"), hash = str(r.getAsJsonObject(),"sha256"), src = str(r.getAsJsonObject(),"source");
                             if (url.startsWith("https://") && hash.matches("(?i)[0-9a-f]{64}")) {
@@ -167,11 +204,10 @@ final class BackupStore {
         out.addProperty("version",str(doc,"version").substring(0,Math.min(32,str(doc,"version").length())));
         long exported = doc.has("exported") && doc.get("exported").isJsonPrimitive() && doc.get("exported").getAsJsonPrimitive().isNumber() ? doc.get("exported").getAsLong() : System.currentTimeMillis();
         out.addProperty("exported",validTime(exported) ? exported : System.currentTimeMillis());
-        out.add("bookmarks",normalizeRows(doc.get("bookmarks"),"bookmarks",2000));
-        out.add("history",normalizeRows(doc.get("history"),"history",5000));
-        out.add("searchQueries",normalizeRows(doc.get("searchQueries"),"searchQueries",500));
-        JsonArray creds = encrypted && doc.has("credentials") && doc.get("credentials").isJsonArray()
-            ? new JsonArray() : new JsonArray();
+        out.add("bookmarks",normalizeRows(doc.get("bookmarks"),"bookmarks",BrowserLibrary.MAX_BOOKMARKS));
+        out.add("history",normalizeRows(doc.get("history"),"history",BrowserLibrary.MAX_HISTORY));
+        out.add("searchQueries",normalizeRows(doc.get("searchQueries"),"searchQueries",BrowserLibrary.MAX_SEARCH_QUERIES));
+        JsonArray creds = new JsonArray();
         if (encrypted && doc.has("credentials") && doc.get("credentials").isJsonArray()) {
             List<Map<String,Object>> rows = CredentialVault.parse(doc.getAsJsonArray("credentials"));
             for (Map<String,Object> row : rows) creds.add(SafeHttp.JSON.toJsonTree(row));
@@ -186,11 +222,17 @@ final class BackupStore {
         return out;
     }
     static JsonObject validateDocument(String text, boolean allowCredentials) {
-        if (text.getBytes(StandardCharsets.UTF_8).length > MAX_PLAIN_BYTES) throw new IllegalArgumentException("备份内容过大");
+        checkSize(text.getBytes(StandardCharsets.UTF_8).length,false);
         JsonObject doc;
         try { doc = SafeHttp.JSON.fromJson(text,JsonObject.class); }
         catch (RuntimeException e) { throw new IllegalArgumentException("备份内容不是有效的 JSON"); }
         if (doc == null || !FORMAT.equals(str(doc,"format"))) throw new IllegalArgumentException("不是 Mica 备份文件");
+        for (String key : CATEGORIES) {
+            JsonElement field = doc.get(key);
+            if (field == null || field.isJsonNull()) continue;
+            boolean object = "settings".equals(key) || "startSettings".equals(key);
+            if (object ? !field.isJsonObject() : !field.isJsonArray()) throw new IllegalArgumentException("备份分类格式无效");
+        }
         if (!allowCredentials && doc.has("credentials") && doc.get("credentials").isJsonArray() && doc.getAsJsonArray("credentials").size() > 0)
             throw new IllegalArgumentException("明文备份包含密码记录，已拒绝导入");
         JsonObject data = buildBackup(doc,true);
@@ -234,20 +276,39 @@ final class BackupStore {
         if (categories == null) pick.addAll(CATEGORIES);
         else for (JsonElement el : categories) if (el.isJsonPrimitive() && CATEGORIES.contains(el.getAsString())) pick.add(el.getAsString());
         JsonObject next = new JsonObject(), added = new JsonObject(), skipped = new JsonObject();
+        JsonObject duplicates = new JsonObject(), capacity = new JsonObject();
         for (String kind : List.of("bookmarks","history","searchQueries","credentials","scripts")) {
+            if (!pick.contains(kind)) continue;
             JsonArray existing = current.has(kind) && current.get(kind).isJsonArray() ? current.getAsJsonArray(kind).deepCopy() : new JsonArray();
-            int limit = "bookmarks".equals(kind) ? 2000 : "history".equals(kind) ? 5000 : "searchQueries".equals(kind) ? 500 : "credentials".equals(kind) ? 500 : 50;
+            int limit = switch (kind) {
+                case "bookmarks" -> BrowserLibrary.MAX_BOOKMARKS;
+                case "history" -> BrowserLibrary.MAX_HISTORY;
+                case "searchQueries" -> BrowserLibrary.MAX_SEARCH_QUERIES;
+                case "credentials" -> CredentialVault.MAX_CREDENTIALS;
+                default -> UserScripts.SCRIPT_LIMIT;
+            };
             java.util.Set<String> seen = new java.util.HashSet<>();
             for (JsonElement el : existing) if (el.isJsonObject()) seen.add(idFor(el.getAsJsonObject(),kind));
-            int add = 0, skip = 0;
-            if (pick.contains(kind) && data.has(kind) && data.get(kind).isJsonArray()) for (JsonElement el : data.getAsJsonArray(kind)) {
-                if (!el.isJsonObject() || existing.size() >= limit) { skip++; continue; }
-                String id = idFor(el.getAsJsonObject(),kind);
-                if (id.isEmpty() || !seen.add(id)) { skip++; continue; }
-                existing.add(el.deepCopy()); add++;
+            int add = 0, duplicate = 0, full = 0, invalid = 0;
+            List<JsonObject> incoming = new ArrayList<>();
+            if (data.has(kind) && data.get(kind).isJsonArray()) for (JsonElement el : data.getAsJsonArray(kind)) {
+                if (el.isJsonObject()) incoming.add(el.getAsJsonObject()); else invalid++;
             }
-            next.add(kind,existing); added.addProperty(kind,add); skipped.addProperty(kind,skip);
+            boolean chronological = "history".equals(kind) || "searchQueries".equals(kind);
+            if (chronological) incoming.sort((a,b) -> Long.compare(b.get("time").getAsLong(),a.get("time").getAsLong()));
+            for (JsonObject row : incoming) {
+                String id = idFor(row,kind);
+                if (id.isEmpty()) { invalid++; continue; }
+                if (seen.contains(id)) { duplicate++; continue; }
+                if (existing.size() >= limit) { full++; continue; }
+                seen.add(id); existing.add(row.deepCopy()); add++;
+            }
+            if (chronological && add > 0) existing.asList().sort((a,b) -> Long.compare(
+                b.getAsJsonObject().get("time").getAsLong(),a.getAsJsonObject().get("time").getAsLong()));
+            next.add(kind,existing); added.addProperty(kind,add); skipped.addProperty(kind,duplicate + full + invalid);
+            duplicates.addProperty(kind,duplicate); capacity.addProperty(kind,full);
         }
+        next.add("duplicates",duplicates); next.add("capacity",capacity);
         boolean settingsRestored = pick.contains("settings") && data.has("settings") && data.getAsJsonObject("settings").size() > 0;
         boolean startRestored = pick.contains("startSettings") && data.has("startSettings");
         next.add("settings",settingsRestored ? data.getAsJsonObject("settings") : new JsonObject());
@@ -256,6 +317,35 @@ final class BackupStore {
         next.addProperty("startSettingsRestored",startRestored);
         if (startRestored) next.add("startSettings",data.getAsJsonObject("startSettings"));
         return next;
+    }
+    interface RowWriter { int write(String kind, JsonArray rows, int expected) throws Exception; }
+
+    // The merge is only a plan. Publish counts after each independent write, never the rows.
+    static JsonObject applyRows(JsonObject merged, boolean locked, RowWriter writer) {
+        JsonObject out = new JsonObject(), errors = new JsonObject();
+        for (String key : List.of("added","skipped","duplicates","capacity")) out.add(key,merged.getAsJsonObject(key).deepCopy());
+        JsonObject added = out.getAsJsonObject("added"), skipped = out.getAsJsonObject("skipped");
+        for (String kind : added.keySet()) {
+            int planned = added.get(kind).getAsInt();
+            if (planned == 0) continue;
+            int written = 0;
+            if (locked && "credentials".equals(kind)) errors.addProperty(kind,"密码本已锁定，未导入密码");
+            else try {
+                written = writer.write(kind,merged.getAsJsonArray(kind),planned);
+                if (written < planned) errors.addProperty(kind,"部分用户脚本未通过校验，未导入");
+            } catch (Exception failure) {
+                errors.addProperty(kind,switch (kind) {
+                    case "credentials" -> "密码本保存失败，未导入密码";
+                    case "scripts" -> "用户脚本保存失败，未导入脚本";
+                    default -> "保存失败，未导入该类别";
+                });
+            }
+            added.addProperty(kind,written);
+            skipped.addProperty(kind,skipped.get(kind).getAsInt() + planned - written);
+        }
+        if (errors.size() > 0) out.add("errors",errors);
+        if (merged.has("startSettings")) out.add("startSettings",merged.getAsJsonObject("startSettings"));
+        return out;
     }
     static String filename(boolean encrypted) {
         java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyyMMdd",Locale.ROOT);

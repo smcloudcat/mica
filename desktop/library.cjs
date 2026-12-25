@@ -69,11 +69,11 @@ function moveByUrls(items, urls, folder) {
     return name ? { ...rest, folder: name } : rest;
   });
 }
-function removeRows(items, indices) {
+function removeRows(items, indices, label = '历史记录') {
   if (!Array.isArray(indices) || !indices.length || indices.length > items.length ||
-      indices.some(i => !Number.isInteger(i) || i < 0 || i >= items.length)) throw new Error('请重新选择历史记录');
+      indices.some(i => !Number.isInteger(i) || i < 0 || i >= items.length)) throw new Error(`请重新选择${label}`);
   const remove = new Set(indices);
-  if (remove.size !== indices.length) throw new Error('重复的历史记录');
+  if (remove.size !== indices.length) throw new Error(`重复的${label}`);
   return items.filter((_,index) => !remove.has(index));
 }
 function backup(items) {

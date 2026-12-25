@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 const { httpUrl } = require('./core.cjs');
-const { cleanQuery, normalizeQueries } = require('./history.cjs');
+const { cleanQuery, MAX_HISTORY, MAX_SEARCH_QUERIES } = require('./history.cjs');
 const { normalizeVault } = require('./credentials.cjs');
 
 const BACKUP_FORMAT = 'mica-backup-v2';
@@ -22,9 +22,10 @@ const clean = (value, max) => typeof value === 'string'
 const validTime = (t) => Number.isSafeInteger(t) && t > 0 && t <= 8640000000000000;
 const validScriptId = (id) => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 function canonicalUrl(value) {
-  const u = new URL(httpUrl(String(value)));
-  u.hash = '';
-  return u.href;
+  // Hash routes and chapter anchors are distinct destinations, not tracking noise.
+  const raw = String(value);
+  if (raw.length > 8192) throw new Error('网址过长');
+  return httpUrl(raw);
 }
 
 function checkPassphrase(value) {
@@ -37,10 +38,16 @@ function normalizeCategory(rows, kind, limit) {
   if (!Array.isArray(rows)) return [];
   const out = [];
   const seen = new Set();
-  for (const row of rows.slice(0, limit)) {
-    if (out.length >= limit || !row || typeof row !== 'object') continue;
+  // Choose the newest entry before de-duplication and truncation, even for unordered files.
+  const timeOf = row => validTime(row?.time) ? row.time : 0;
+  const ordered = kind === 'history' || kind === 'searchQueries'
+    ? rows.slice().sort((a, b) => timeOf(b) - timeOf(a)) : rows;
+  for (const row of ordered) {
+    if (out.length >= limit) break;
+    if (!row || typeof row !== 'object') continue;
     try {
       if (kind === 'bookmarks' || kind === 'history') {
+        if (String(row.url).length > 8192) continue;
         const url = canonicalUrl(row.url);
         if (seen.has(url)) continue;
         seen.add(url);
@@ -64,12 +71,15 @@ function normalizeCategory(rows, kind, limit) {
         // Handled in bulk below via normalizeVault.
       } else if (kind === 'scripts') {
         if (!validScriptId(row.id) || typeof row.source !== 'string' || !row.source || Buffer.byteLength(row.source, 'utf8') > 256 * 1024) continue;
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        const item = { id: row.id, enabled: row.enabled === true, source: row.source };
-        if (Array.isArray(row.requires) && row.requires.length <= 6) {
-          const requires = row.requires.filter(r => r && typeof r.url === 'string' && /^https:\/\//i.test(r.url)
-            && typeof r.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(r.sha256) && typeof r.source === 'string');
+        const id = row.id.toLowerCase();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const item = { id, enabled: row.enabled === true, source: row.source };
+        const stored = row.requireData ?? row.requires;
+        if (Array.isArray(stored) && stored.length <= 6) {
+          const requires = stored.filter(r => r && typeof r.url === 'string' && /^https:\/\//i.test(r.url)
+            && typeof r.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(r.sha256) && typeof r.source === 'string')
+            .map(({ url, source, sha256 }) => ({ url, source, sha256 }));
           if (requires.length) item.requires = requires;
         }
         out.push(item);
@@ -104,7 +114,7 @@ function normalizeStartSettings(value) {
   const wall = value.wallpaper;
   const wallpaper = wall && (['mountain', 'tide', 'dusk'].includes(wall.kind)
     || (wall.kind === 'custom' && typeof wall.image === 'string' && wall.image.startsWith('data:image/jpeg;base64,') && wall.image.length <= 700000))
-    ? wall : { kind: 'mountain' };
+    ? (wall.kind === 'custom' ? { kind: 'custom', image: wall.image } : { kind: wall.kind }) : { kind: 'mountain' };
   const links = Array.isArray(value.links) ? value.links.slice(0, 12).map(row => {
     try { return { name: clean(row?.name, 40), url: httpUrl(String(row?.url)) }; } catch { return null; }
   }).filter(Boolean) : [];
@@ -119,8 +129,8 @@ function buildBackup(doc, { encrypted = false } = {}) {
     version: typeof doc.version === 'string' ? doc.version.slice(0, 32) : '',
     exported: validTime(doc.exported) ? doc.exported : Date.now(),
     bookmarks: normalizeCategory(doc.bookmarks, 'bookmarks', 2000),
-    history: normalizeCategory(doc.history, 'history', 5000),
-    searchQueries: normalizeCategory(doc.searchQueries, 'searchQueries', 500),
+    history: normalizeCategory(doc.history, 'history', MAX_HISTORY),
+    searchQueries: normalizeCategory(doc.searchQueries, 'searchQueries', MAX_SEARCH_QUERIES),
     credentials: encrypted ? normalizeVault(doc.credentials).map(({ id, label, url, username, password, note, updated }) =>
       ({ id, label, url, username, password, note, updated })) : [],
     scripts: normalizeCategory(doc.scripts, 'scripts', 50),
@@ -142,11 +152,13 @@ function encryptBackup(plain, passphrase) {
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   // AES-GCM appends the 16-byte authentication tag to the ciphertext, matching Android Cipher.doFinal.
   const body = Buffer.concat([cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
-  return JSON.stringify({
+  const container = JSON.stringify({
     format: ENCRYPTED_FORMAT, kdf: 'PBKDF2-HMAC-SHA256', iterations: ITERATIONS,
     salt: salt.toString('base64'), iv: iv.toString('base64'),
     data: body.toString('base64'),
   });
+  if (Buffer.byteLength(container, 'utf8') > MAX_BACKUP_BYTES) throw new Error('加密备份文件超过 8 MiB');
+  return container;
 }
 
 function decryptBackup(raw, passphrase) {
@@ -200,28 +212,33 @@ function parseBackup(raw, passphrase) {
 
 function mergeBackup(current, data, categories = CATEGORIES) {
   const pick = new Set(Array.isArray(categories) ? categories.filter(k => CATEGORIES.includes(k)) : CATEGORIES);
-  const added = {}, skipped = {};
+  const added = {}, skipped = {}, duplicates = {}, capacity = {};
   const next = {};
-  const mergeRows = (key, existing, incoming, limit, idOf, combine) => {
+  const mergeRows = (key, existing, incoming, limit, idOf) => {
     const base = Array.isArray(existing) ? existing.slice() : [];
     const seen = new Set(base.map(idOf));
-    let add = 0, skip = 0;
-    for (const row of Array.isArray(incoming) ? incoming : []) {
-      if (base.length >= limit) { skip++; continue; }
+    let add = 0, duplicate = 0, full = 0;
+    const chronological = key === 'history' || key === 'searchQueries';
+    const rows = Array.isArray(incoming) ? incoming.slice() : [];
+    if (chronological) rows.sort((a,b) => b.time - a.time);
+    for (const row of rows) {
       const id = idOf(row);
-      if (seen.has(id)) { skip++; continue; }
+      if (seen.has(id)) { duplicate++; continue; }
+      if (base.length >= limit) { full++; continue; }
       seen.add(id);
-      base.push(combine ? combine(row) : row);
+      base.push(row);
       add++;
     }
+    if (chronological && add) base.sort((a,b) => b.time - a.time);
     next[key] = base;
-    added[key] = add; skipped[key] = skip;
+    added[key] = add; skipped[key] = duplicate + full;
+    duplicates[key] = duplicate; capacity[key] = full;
   };
   if (pick.has('bookmarks')) mergeRows('bookmarks', current.bookmarks, data.bookmarks, 2000,
     r => canonicalUrl(r.url));
-  if (pick.has('history')) mergeRows('history', current.history, data.history, 5000,
-    r => canonicalUrl(r.url), row => ({ ...row }));
-  if (pick.has('searchQueries')) mergeRows('searchQueries', current.searchQueries, data.searchQueries, 500,
+  if (pick.has('history')) mergeRows('history', current.history, data.history, MAX_HISTORY,
+    r => canonicalUrl(r.url));
+  if (pick.has('searchQueries')) mergeRows('searchQueries', current.searchQueries, data.searchQueries, MAX_SEARCH_QUERIES,
     r => folds(r.text));
   if (pick.has('credentials')) mergeRows('credentials', current.credentials, data.credentials, 500,
     r => String(r.id));
@@ -229,7 +246,7 @@ function mergeBackup(current, data, categories = CATEGORIES) {
     r => String(r.id).toLowerCase());
   const settingsRestored = pick.has('settings') && Object.keys(data.settings || {}).length > 0;
   const startSettingsRestored = pick.has('startSettings') && !!data.startSettings;
-  return { next, added, skipped, settingsRestored, startSettingsRestored,
+  return { next, added, skipped, duplicates, capacity, settingsRestored, startSettingsRestored,
     settings: settingsRestored ? normalizeSettings(data.settings) : {},
     startSettings: startSettingsRestored ? data.startSettings : null };
 }

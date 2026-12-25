@@ -4,6 +4,10 @@ import type { Snapshot } from './types';
 import { isWallpaperImage, readStartSettings, saveStartSettings, validateLinks, type StartSettings } from './start-settings';
 
 type Counts = Record<string, number>;
+type Receipt = {
+  added: Counts; skipped: Counts; duplicates: Counts; capacity: Counts; errors?: Record<string, string>;
+  settingsRestored: boolean; settingsError?: string; startSettings?: unknown;
+};
 type Pending = { token: string; encrypted: boolean; needsPassphrase: boolean; exported?: number; counts?: Counts };
 type Preview = { token: string; encrypted: boolean; exported: number; counts: Counts };
 
@@ -43,12 +47,25 @@ export default function BackupSettings({ state, invoke, readOnly }: {
   const [selection, setSelection] = useState<Record<string, boolean>>(defaultSelection);
 
   const locked = busy || readOnly || state.platform === 'preview';
-  const clearImport = () => { setPending(null); setPreview(null); setSelection(defaultSelection()); void invoke('cancelBackup'); };
+  const available = ALL_CATEGORIES.filter(k => (preview?.counts[k] ?? 0) > 0);
+  const categories = available.filter(k => selection[k]);
+  const resetImport = () => { setPending(null); setPreview(null); setSelection(defaultSelection()); };
+  async function clearImport() {
+    if (locked) return;
+    resetImport(); setError(''); setMessage(''); setBusy(true);
+    try { await invoke('cancelBackup'); } catch { /* No data was written. */ }
+    finally { setBusy(false); }
+  }
 
   async function run(action: string, payload: Record<string, unknown> = {}) {
+    if (locked) return;
     setBusy(true); setMessage(''); setError('');
     try { return await invoke(action, payload); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : '操作未完成'); return undefined; }
+    catch (reason) {
+      const detail = reason instanceof Error ? reason.message : '操作未完成';
+      if (!/^(已取消|用户取消|取消操作|cancell?ed)$/i.test(detail)) setError(detail);
+      return undefined;
+    }
     finally { setBusy(false); }
   }
 
@@ -65,7 +82,7 @@ export default function BackupSettings({ state, invoke, readOnly }: {
   }
 
   async function pickFile() {
-    clearImport();
+    if (pending) await clearImport();
     const result = await run('pickBackupFile') as Pending | null | undefined;
     if (!result) return;
     setPending(result);
@@ -79,18 +96,30 @@ export default function BackupSettings({ state, invoke, readOnly }: {
   }
 
   async function apply() {
-    if (!preview) return;
-    const categories = ALL_CATEGORIES.filter(k => selection[k] && (preview.counts[k] ?? 0) > 0);
+    if (locked || !preview || !categories.length) return;
     const result = await run('applyBackup', {
-      token: preview.token, passphrase: preview.encrypted ? passphrase : '',
-      categories,
-    }) as { added: Record<string, number>; skipped: Record<string, number>; settingsError?: string; startSettings?: unknown } | undefined;
+      token: preview.token, passphrase: preview.encrypted ? passphrase : '', categories,
+    }) as Receipt | undefined;
+    resetImport(); setPassphrase(''); setShowPass(false);
     if (!result) return;
-    let startRestored = false;
-    if (selection.startSettings && result.startSettings) startRestored = restoreStartSettings(result.startSettings);
-    const added = Object.entries(result.added).filter(([, n]) => n > 0).map(([k, n]) => `${LABELS[k] || k} +${n}`).join('、');
-    setMessage(`导入完成：${added || '没有新增记录，重复项已跳过。'}${startRestored ? '；首页快捷网站已恢复。' : ''}${result.settingsError ? `；部分设置未恢复：${result.settingsError}` : ''}`);
-    setPassphrase(''); clearImport();
+    const details: string[] = [], failures: string[] = [];
+    for (const key of categories) {
+      if (key === 'settings') {
+        if (result.settingsRestored && !result.settingsError) details.push('界面设置已恢复');
+        else failures.push(`界面设置未完全恢复：${result.settingsError || '请检查设置'}`);
+      } else if (key === 'startSettings') {
+        if (restoreStartSettings(result.startSettings)) details.push('首页快捷网站与壁纸已恢复');
+        else failures.push('首页设置保存失败，请检查本机存储空间');
+      } else {
+        const added = result.added[key] ?? 0, skipped = result.skipped[key] ?? 0;
+        const duplicates = result.duplicates?.[key] ?? 0, capacity = result.capacity?.[key] ?? 0;
+        details.push(`${LABELS[key]}：新增 ${added}，跳过 ${skipped}（重复 ${duplicates}，容量不足 ${capacity}）`);
+        if (result.errors?.[key] || skipped > duplicates + capacity)
+          failures.push(`${LABELS[key]}：${result.errors?.[key] || '有记录未能写入'}`);
+      }
+    }
+    if (details.length) setMessage(`${failures.length ? '导入结果' : '导入完成'}：${details.join('；')}。`);
+    if (failures.length) setError(`${failures.join('；')}。`);
   }
 
   return <div className="settings-card backup-settings" data-testid="backup-settings">
@@ -107,7 +136,7 @@ export default function BackupSettings({ state, invoke, readOnly }: {
       <span className="backup-passphrase-row">
         <input type={showPass ? 'text' : 'password'} data-testid="backup-passphrase-input" autoComplete="new-password"
           placeholder="至少 8 位" maxLength={128} disabled={locked} value={passphrase}
-          onChange={e => { setPassphrase(e.target.value); setError(''); }} />
+          onChange={e => { setPassphrase(e.target.value); if (preview?.encrypted) setPreview(null); }} />
         <button type="button" className="icon-btn" aria-label={showPass ? '隐藏口令' : '显示口令'} disabled={locked} onClick={() => setShowPass(!showPass)}>
           {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
         </button>
@@ -123,7 +152,7 @@ export default function BackupSettings({ state, invoke, readOnly }: {
         onClick={() => void pickFile()}><Upload size={15} />选择备份文件导入</button>
     </div>
 
-    {pending && <div className="backup-import" data-testid="backup-import">
+    {pending && !preview && <div className="backup-import" data-testid="backup-import">
       <strong>备份文件已选择</strong>
       <p>{pending.needsPassphrase
         ? '这是一份口令加密的完整备份。请输入备份口令后预览内容。'
@@ -137,18 +166,19 @@ export default function BackupSettings({ state, invoke, readOnly }: {
     {preview && <div className="backup-import" data-testid="backup-preview-result">
       <strong>{preview.encrypted ? '加密完整备份' : '普通备份'} · {new Date(preview.exported).toLocaleString('zh-CN')}</strong>
       <div className="backup-categories">
-        {ALL_CATEGORIES.filter(k => (preview.counts[k] ?? 0) > 0).map(k => <label key={k}>
+        {available.map(k => <label key={k}>
           <input type="checkbox" disabled={locked} checked={!!selection[k]} onChange={e => setSelection({ ...selection, [k]: e.target.checked })} />
           {LABELS[k]} <small>{k === 'settings' ? `${preview.counts[k]} 项` : k === 'startSettings' ? '恢复首页' : `${preview.counts[k]} 条`}</small>
         </label>)}
       </div>
-      <p className="backup-note">相同网址、搜索词、密码记录或脚本 ID 会跳过；界面设置与首页仅在勾选时恢复。</p>
+      <p className="backup-note">{!available.length ? '这份备份里没有可导入的数据。' : !categories.length ? '请至少选择一类数据。' : '预览数量是备份中的有效记录数，不是实际新增数。重复或超出容量的记录会跳过；勾选设置或首页将替换对应配置。'}</p>
       <div className="backup-actions">
-        <button type="button" className="primary" data-testid="backup-apply" disabled={locked} onClick={() => void apply()}><Check size={15} />合并导入</button>
+        <button type="button" className="primary" data-testid="backup-apply" disabled={locked || !categories.length} onClick={() => void apply()}><Check size={15} />合并导入</button>
         <button type="button" className="subtle" disabled={locked} onClick={clearImport}>取消</button>
       </div>
     </div>}
 
+    {busy && <p role="status" className="backup-status">正在处理，请稍候…</p>}
     {message && <p role="status" className="backup-status" data-testid="backup-message">{message}</p>}
     {error && <p role="alert" className="backup-error" data-testid="backup-error">{error}</p>}
   </div>;

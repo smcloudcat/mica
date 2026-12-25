@@ -17,7 +17,7 @@ final class BackupCrypto {
     static final String FORMAT = "mica-encrypted-backup-v1";
     static final String KDF = "PBKDF2-HMAC-SHA256";
     static final int ITERATIONS = 120000;
-    private static final int MAX_PLAIN = 6 * 1024 * 1024;
+    private static final int MAX_PLAIN = BackupStore.MAX_PLAIN_BYTES;
     private BackupCrypto() {}
 
     private static SecretKey key(String passphrase, byte[] salt) throws Exception {
@@ -39,7 +39,9 @@ final class BackupCrypto {
         out.put("salt",Base64.getEncoder().encodeToString(salt));
         out.put("iv",Base64.getEncoder().encodeToString(iv));
         out.put("data",Base64.getEncoder().encodeToString(body));
-        return SafeHttp.JSON.toJson(out);
+        String container = SafeHttp.JSON.toJson(out);
+        BackupStore.checkSize(container.getBytes(StandardCharsets.UTF_8).length,true);
+        return container;
     }
     static String decrypt(String container, String passphrase) throws Exception {
         com.google.gson.JsonObject obj = SafeHttp.JSON.fromJson(container, com.google.gson.JsonObject.class);

@@ -49,7 +49,8 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
-    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested;
+    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested;
+    private String migrationStage;
     private String upgradeStage, expectedUpgradeVersion = "0.7.1", expectedUpgradeVersionCode = "10";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
     private String sessionStage, sessionStep = "bootstrap";
@@ -69,8 +70,10 @@ public final class MicaInstrumentation extends Instrumentation {
             expectedUpgradeVersionCode = arguments.getString("expectedVersionCode","9");
         }
         sessionStage = arguments != null ? arguments.getString("sessionStage") : null;
+        migrationStage = arguments != null ? arguments.getString("migrationStage") : null;
+        migrationRequested = migrationStage != null;
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); }
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
@@ -87,6 +90,11 @@ public final class MicaInstrumentation extends Instrumentation {
             runOnMainSync(() -> { ViewGroup content = activity.findViewById(android.R.id.content); ViewGroup root = (ViewGroup) content.getChildAt(0); for (int i=0;i<root.getChildCount();i++) if (root.getChildAt(i) instanceof WebView) { WebView candidate = (WebView)root.getChildAt(i); if (candidate.getUrl()!=null&&candidate.getUrl().startsWith("https://appassets.androidplatform.net/")) chrome=candidate; } });
             if (!privacyRequested && android.os.Build.VERSION.SDK_INT>=33) getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
             await("trusted UI ready", "typeof window.mica==='object'&&document.querySelector('.app')!==null", 25000);
+            if (migrationRequested) {
+                require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"migration test is exclusive");
+                runMigration();
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             JsonElement initial = invoke("snapshot","{}"); require(initial.isJsonObject(),"snapshot returns complete object");
             JsonObject state = initial.getAsJsonObject(); require(state.getAsJsonArray("tabs").size() >= 1 && state.get("platform").getAsString().equals("android"),"valid Android initial state");
             if (privacyRequested) {
@@ -714,10 +722,11 @@ public final class MicaInstrumentation extends Instrumentation {
             require(queries != null && queries.size() == 1 && "mica 浏览器".equals(queries.get(0).getAsJsonObject().get("text").getAsString()),
                 "search query recorded without engine shortcut");
             long searchRevision = searchState.get("searchQueryRevision").getAsLong();
-            JsonObject removeQuery = new JsonObject(); removeQuery.addProperty("index",0); removeQuery.addProperty("revision",searchRevision - 1);
-            reject("removeSearchQuery",removeQuery.toString());
-            removeQuery.addProperty("revision",searchRevision); invoke("removeSearchQuery",removeQuery.toString());
-            require(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("searchQueries").size() == 0,"search query removed");
+            JsonObject removeQuery = new JsonObject(); removeQuery.add("indices",SafeHttp.JSON.toJsonTree(List.of(0))); removeQuery.addProperty("revision",searchRevision - 1);
+            reject("removeSearchQueries",removeQuery.toString());
+            removeQuery.addProperty("revision",searchRevision); invoke("removeSearchQueries",removeQuery.toString());
+            JsonObject afterSearchRemoval = invoke("snapshot","{}").getAsJsonObject();
+            require(afterSearchRemoval.getAsJsonArray("searchQueries").size() == 0 && afterSearchRemoval.get("searchQueryRevision").getAsLong() == searchRevision + 1,"search query removed once");
             invoke("navigate","{\"input\":\"mica://newtab\"}");
             note("FEATURE_SEARCH_HISTORY_OK");
 
@@ -1220,6 +1229,296 @@ public final class MicaInstrumentation extends Instrumentation {
             throw new AssertionError("live controller traffic did not increase");
         }
         @Override public void close() { secret = null; client = null; }
+    }
+
+    /** Opt-in, offline, emulator-only migration and SAF lifecycle acceptance. Never touches non-empty profiles. */
+    private void runMigration() throws Exception {
+        // Isolated .dev package only. prepare refuses any non-empty library and verify cleans only its own fixtures.
+        require(BuildConfig.APPLICATION_ID.endsWith(".dev"),
+            "migration acceptance runs only on an isolated .dev package");
+        require(List.of("prepare","verify").contains(migrationStage),"migrationStage must be prepare or verify");
+        File record = new File(activity.getFilesDir(),"mica-migration-check.json");
+        String prefix = "https://migration.mica.example/";
+        long base = 1798113600000L;
+
+        if ("prepare".equals(migrationStage)) {
+            JsonObject before = migSummary();
+            require(before.get("b").getAsInt()==0 && before.get("h").getAsInt()==0 && before.getAsJsonArray("q").size()==0, "migration requires an empty .dev library");
+            require(!record.exists(),"prior migration record absent");
+
+            // 1) Real applyBackup bridge with 61 chapter bookmarks, 5,000 shuffled history rows and unordered queries.
+            JsonArray marks = new JsonArray(), history = new JsonArray(), queries = new JsonArray();
+            for (int i=0;i<61;i++) {
+                JsonObject row = new JsonObject(); row.addProperty("title","Chapter "+i); row.addProperty("url",prefix+"guide#ch-"+i); row.addProperty("time",base+i); row.addProperty("folder","章节");
+                marks.add(row);
+            }
+            for (int i=0;i<5000;i++) {
+                JsonObject row = new JsonObject(); row.addProperty("title","Visit "+i); row.addProperty("url",prefix+"h#h-"+i); row.addProperty("time",base+(i*37L)%5000L); row.addProperty("visits",2);
+                history.add(row);
+            }
+            for (String[] q : new String[][]{{"old-term","10"},{"new-term","300"},{"mid-term","200"}}) {
+                JsonObject row = new JsonObject(); row.addProperty("text",q[0]); row.addProperty("time",base+Long.parseLong(q[1])); queries.add(row);
+            }
+            JsonObject settings = new JsonObject(); settings.addProperty("theme","dark"); settings.add("sleepAllow",SafeHttp.JSON.toJsonTree(List.of("migration.mica.example")));
+            JsonObject doc = new JsonObject(); doc.addProperty("format","mica-backup-v2"); doc.addProperty("version","0.7.2"); doc.addProperty("exported",base);
+            doc.add("bookmarks",marks); doc.add("history",history); doc.add("searchQueries",queries); doc.add("settings",settings);
+            String token = migStash(SafeHttp.JSON.toJson(BackupStore.buildBackup(doc,false)));
+            JsonObject applyPayload = new JsonObject(); applyPayload.addProperty("token",token);
+            applyPayload.add("categories",SafeHttp.JSON.toJsonTree(List.of("bookmarks","history","searchQueries","settings")));
+            JsonObject receipt = invoke("applyBackup",applyPayload.toString()).getAsJsonObject();
+            require(receipt.getAsJsonObject("added").get("bookmarks").getAsInt()==61,"61 chapter bookmarks added");
+            require(receipt.getAsJsonObject("added").get("history").getAsInt()==5000,"5,000 history added");
+            require(receipt.getAsJsonObject("added").get("searchQueries").getAsInt()==3,"3 queries added");
+            require(receipt.getAsJsonObject("errors").size()==0,"no category errors on full import");
+
+            JsonObject s = migSummary();
+            require(s.get("b").getAsInt()==61 && s.get("hasCh0").getAsBoolean() && s.get("hasCh60").getAsBoolean(),"chapter anchors preserved in memory");
+            require(s.get("h").getAsInt()==5000 && s.get("sortedH").getAsBoolean() && s.get("hasH4999").getAsBoolean(),"5,000 history sorted by time");
+            require(s.getAsJsonArray("q").toString().equals("[\"new-term\",\"mid-term\",\"old-term\"]"),"queries sorted newest first");
+            require(s.get("allow").isJsonArray() && s.get("allow").toString().contains("migration.mica.example"),"sleepAllow survived on device");
+            note("MIGRATION_ANCHORS_AND_5000_OK");
+
+            // 2) Selective settings-only restore leaves record revisions and arrays untouched.
+            JsonObject onlySettings = new JsonObject(); onlySettings.addProperty("format","mica-backup-v2"); onlySettings.add("settings",SafeHttp.JSON.toJsonTree(Map.of("theme","light")));
+            String t2 = migStash(SafeHttp.JSON.toJson(onlySettings));
+            JsonObject p2 = new JsonObject(); p2.addProperty("token",t2); p2.add("categories",SafeHttp.JSON.toJsonTree(List.of("settings")));
+            JsonObject r2 = invoke("applyBackup",p2.toString()).getAsJsonObject();
+            require(r2.get("settingsRestored").getAsBoolean() && r2.get("settingsError").getAsString().isEmpty(),"settings-only restore succeeded");
+            JsonObject s2 = migSummary();
+            require(s2.get("bRev").getAsLong()==s.get("bRev").getAsLong() && s2.get("hRev").getAsLong()==s.get("hRev").getAsLong()
+                && s2.get("qRev").getAsLong()==s.get("qRev").getAsLong() && "light".equals(s2.get("theme").getAsString()),"selective settings did not rewrite lists");
+            note("MIGRATION_SELECTIVE_REVISIONS_OK");
+
+            // 3) Duplicate vs capacity accounting.
+            JsonObject dupDoc = new JsonObject(); dupDoc.addProperty("format","mica-backup-v2");
+            JsonArray twoMarks = new JsonArray(); twoMarks.add(marks.get(0).deepCopy()); twoMarks.add(marks.get(1).deepCopy());
+            dupDoc.add("bookmarks",twoMarks);
+            String t3 = migStash(SafeHttp.JSON.toJson(dupDoc));
+            JsonObject p3 = new JsonObject(); p3.addProperty("token",t3); p3.add("categories",SafeHttp.JSON.toJsonTree(List.of("bookmarks")));
+            JsonObject r3 = invoke("applyBackup",p3.toString()).getAsJsonObject();
+            require(r3.getAsJsonObject("added").get("bookmarks").getAsInt()==0 && r3.getAsJsonObject("duplicates").get("bookmarks").getAsInt()==2
+                && r3.getAsJsonObject("capacity").get("bookmarks").getAsInt()==0 && r3.getAsJsonObject("skipped").get("bookmarks").getAsInt()==2,"duplicate receipt classified");
+
+            // 4) Batch bookmark and search removal through the real bridge.
+            JsonObject rev = new JsonObject(); rev.addProperty("revision",s2.get("bRev").getAsLong());
+            rev.add("urls",SafeHttp.JSON.toJsonTree(List.of(prefix+"guide#ch-0",prefix+"guide#ch-60")));
+            rev.addProperty("tabId",s.get("activeId").getAsString());
+            invoke("removeBookmarks",rev.toString());
+            JsonObject stale = rev.deepCopy(); stale.addProperty("revision",s2.get("bRev").getAsLong());
+            reject("removeBookmarks",stale.toString());
+            JsonObject afterB = migSummary();
+            require(afterB.get("b").getAsInt()==59 && !afterB.get("hasCh0").getAsBoolean() && !afterB.get("hasCh60").getAsBoolean() && afterB.get("hasCh1").getAsBoolean(),"batch delete removed exact pair");
+
+            JsonObject qr = new JsonObject(); qr.add("indices",SafeHttp.JSON.toJsonTree(List.of(0,2))); qr.addProperty("revision",afterB.get("qRev").getAsLong()); qr.addProperty("tabId",afterB.get("activeId").getAsString());
+            invoke("removeSearchQueries",qr.toString());
+            require(migSummary().getAsJsonArray("q").toString().equals("[\"mid-term\"]"),"plural search removal left mid-term");
+            note("MIGRATION_BATCH_DELETE_OK");
+
+            // 5) Real SAF system picker: cancellation, 100-second dwell, export, re-import and idempotent merge.
+            migStartAsync("pickBackupFile","{}");
+            awaitDocumentsUi(20000);
+            require(getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK),"back dismisses system picker");
+            JsonObject cancelReply = migAwaitAsync(20000);
+            require(cancelReply.get("ok").getAsBoolean() && (cancelReply.get("value") == null || cancelReply.get("value").isJsonNull()),"picker cancel resolves null without error");
+            note("MIGRATION_PICKER_CANCEL_OK");
+
+            JsonObject exportPayload = new JsonObject(); exportPayload.addProperty("encrypted",false);
+            exportPayload.add("startSettings",SafeHttp.JSON.toJsonTree(Map.of("layout","standard","wallpaper",Map.of("kind","mountain"),"links",List.of())));
+            migStartAsync("exportBackup",exportPayload.toString());
+            awaitDocumentsUi(20000);
+            long dwellStart = android.os.SystemClock.elapsedRealtime();
+            while (android.os.SystemClock.elapsedRealtime() - dwellStart < 100000L) {
+                require("true".equals(evaluate(chrome,"window.__migAsync===null")),"picker bridge still pending during 100s dwell");
+                Thread.sleep(500L);
+            }
+            require(clickDocumentsSave(),"DocumentsUI Save control clicked after 100s");
+            JsonObject exportReply = migAwaitAsync(30000);
+            require(exportReply.get("ok").getAsBoolean() && exportReply.get("value").isJsonObject(),"export resolved after returning to foreground");
+            JsonObject exported = exportReply.getAsJsonObject("value");
+            require(exported.get("bytes").getAsInt() > 10000,"exported file non-empty");
+            String exportedName = exported.get("file").getAsString();
+            note("MIGRATION_PICKER_100S_EXPORT_OK bytes=" + exported.get("bytes").getAsInt());
+
+            migStartAsync("pickBackupFile","{}");
+            awaitDocumentsUi(20000);
+            require(clickDocumentsFile(exportedName,25000),"exported file found in DocumentsUI by name");
+            JsonObject pickReply = migAwaitAsync(30000);
+            require(pickReply.get("ok").getAsBoolean() && pickReply.get("value").isJsonObject(),"pick returned after foreground resume");
+            JsonObject picked = pickReply.getAsJsonObject("value");
+            require(picked.getAsJsonObject("counts").get("bookmarks").getAsInt()==59 && picked.getAsJsonObject("counts").get("history").getAsInt()==5000,"re-imported file has 59 bookmarks and 5,000 history");
+            JsonObject reapply = new JsonObject(); reapply.addProperty("token",picked.get("token").getAsString()); reapply.add("categories",SafeHttp.JSON.toJsonTree(List.of("bookmarks")));
+            JsonObject reReceipt = invoke("applyBackup",reapply.toString()).getAsJsonObject();
+            require(reReceipt.getAsJsonObject("added").get("bookmarks").getAsInt()==0 && reReceipt.getAsJsonObject("duplicates").get("bookmarks").getAsInt()==59,"re-import merged with zero duplicates written");
+            note("MIGRATION_SAF_ROUNDTRIP_OK reapplyAdded=0");
+
+            // Picker expiry: simulate a >5 minute selection by aging pickerStarted, then pick a real document.
+            migStartAsync("pickBackupFile","{}");
+            awaitDocumentsUi(20000);
+            Field startedField = MainActivity.class.getDeclaredField("pickerStarted"); startedField.setAccessible(true);
+            final long fiveMinutesAgo = android.os.SystemClock.elapsedRealtime() - 300001L;
+            runOnMainSync(() -> { try { startedField.setLong(activity, fiveMinutesAgo); } catch (Exception e) { throw new IllegalStateException(e); } });
+            require(clickDocumentsFile(exportedName,25000),"expired picker test clicks the exported file");
+            JsonObject expiredReply = migAwaitAsync(30000);
+            require(!expiredReply.get("ok").getAsBoolean() && expiredReply.get("error").getAsString().contains("过期"),"over-five-minute picker result rejected as expired");
+            require(migSummary().get("b").getAsInt()==59,"expired selection wrote no records");
+            note("MIGRATION_PICKER_EXPIRED_OK rejected=true unchanged=true");
+
+            // 6) Durable SharedPreferences check before killing the process.
+            android.content.SharedPreferences prefs = activity.getSharedPreferences("mica-local-v1",android.content.Context.MODE_PRIVATE);
+            prefs.edit().commit();
+            require(SafeHttp.JSON.fromJson(prefs.getString("history","[]"),JsonArray.class).size()==5000,"5000 history persisted to SharedPreferences");
+            JsonObject saved = new JsonObject(); saved.addProperty("ready",true); saved.addProperty("runPrefix",prefix);
+            try (FileOutputStream out = new FileOutputStream(record)) { out.write(SafeHttp.JSON.toJson(saved).getBytes(StandardCharsets.UTF_8)); }
+            note("MIGRATION_PREPARE_OK pickerCancel=true dwellMs=100000 safRoundtrip=true history5000=true");
+            return;
+        }
+
+        require(record.isFile(),"prepare stage record exists");
+        JsonObject s = migSummary();
+        require(s.get("b").getAsInt()==59 && s.get("h").getAsInt()==5000 && s.get("sortedH").getAsBoolean()
+            && !s.get("hasCh0").getAsBoolean() && s.get("hasCh1").getAsBoolean() && s.get("hasCh60").getAsBoolean() == false,"cold restart preserved 59 bookmarks and 5,000 history");
+        require(s.getAsJsonArray("q").toString().equals("[\"mid-term\"]"),"cold restart preserved remaining query");
+        require(s.get("allow").toString().contains("migration.mica.example"),"sleepAllow survived cold restart");
+        android.content.SharedPreferences prefs = activity.getSharedPreferences("mica-local-v1",android.content.Context.MODE_PRIVATE);
+        require(SafeHttp.JSON.fromJson(prefs.getString("history","[]"),JsonArray.class).size()==5000,"SharedPreferences still holds 5,000 history");
+        note("MIGRATION_VERIFY_OK coldRestart=true bookmarks=59 history=5000 anchors=true sleepAllow=true");
+
+        // Clean only our own synthetic fixtures through the real bridge.
+        JsonArray own = new JsonArray();
+        for (int i=0;i<61;i++) if (i != 0 && i != 60) own.add(prefix+"guide#ch-"+i);
+        JsonObject rm = new JsonObject(); rm.add("urls",own); rm.addProperty("revision",s.get("bRev").getAsLong()); rm.addProperty("tabId",s.get("activeId").getAsString());
+        invoke("removeBookmarks",rm.toString());
+        JsonObject ch = new JsonObject(); ch.addProperty("revision",migSummary().get("hRev").getAsLong());
+        invoke("clearHistory",ch.toString());
+        JsonObject qrm = new JsonObject(); qrm.add("indices",SafeHttp.JSON.toJsonTree(List.of(0))); qrm.addProperty("revision",migSummary().get("qRev").getAsLong());
+        invoke("removeSearchQueries",qrm.toString());
+        invoke("settings","{\"theme\":\"system\"}");
+        require(record.delete(),"migration record removed");
+        JsonObject clean = migSummary();
+        require(clean.get("b").getAsInt()==0 && clean.get("h").getAsInt()==0 && clean.getAsJsonArray("q").size()==0,"profile clean after migration verify");
+
+        // Real stop-loading bridge action on a hanging page (offline WebResourceResponse stream).
+        java.util.concurrent.atomic.AtomicInteger slowHits = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger slowClosed = new java.util.concurrent.atomic.AtomicInteger();
+        runOnMainSync(() -> {
+            try {
+                String tabId = clean.get("activeId").getAsString();
+                Object selected = null;
+                for (Object tab : (List<?>)privateField(activity,"tabs")) if (tabId.equals(privateField(tab,"id"))) selected = tab;
+                java.lang.reflect.Method attach = MainActivity.class.getDeclaredMethod("attach",selected.getClass());
+                attach.setAccessible(true); attach.invoke(activity,selected);
+                WebView view = (WebView)privateField(selected,"view");
+                android.webkit.WebViewClient original = view.getWebViewClient();
+                view.setWebViewClient(new android.webkit.WebViewClient() {
+                    @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView web,android.webkit.WebResourceRequest request) {
+                        if (!"slow.mica.example".equals(request.getUrl().getHost())) return original.shouldInterceptRequest(web,request);
+                        slowHits.incrementAndGet();
+                        byte[] head = "<!doctype html><meta charset=utf-8><title>Slow</title><p>partial".getBytes(StandardCharsets.UTF_8);
+                        java.io.InputStream body = new java.io.InputStream() {
+                            int pos = 0; boolean done = false;
+                            @Override public int read() {
+                                if (done) return -1;
+                                if (pos < head.length) return head[pos++] & 255;
+                                try { Thread.sleep(50L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                                return done ? -1 : ' ';
+                            }
+                            @Override public void close() { if (!done) { done = true; slowClosed.incrementAndGet(); } }
+                        };
+                        return new android.webkit.WebResourceResponse("text/html","UTF-8",200,"OK",Map.of("Cache-Control","no-store"),body);
+                    }
+                    @Override public boolean shouldOverrideUrlLoading(WebView web,android.webkit.WebResourceRequest request) { return original.shouldOverrideUrlLoading(web,request); }
+                    @Override public void onPageStarted(WebView web,String url,android.graphics.Bitmap icon) { original.onPageStarted(web,url,icon); }
+                    @Override public void onPageFinished(WebView web,String url) { original.onPageFinished(web,url); }
+                    @Override public void doUpdateVisitedHistory(WebView web,String url,boolean reload) { original.doUpdateVisitedHistory(web,url,reload); }
+                    @Override public void onReceivedError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceError error) { original.onReceivedError(web,request,error); }
+                    @Override public void onReceivedHttpError(WebView web,android.webkit.WebResourceRequest request,android.webkit.WebResourceResponse response) { original.onReceivedHttpError(web,request,response); }
+                    @Override public void onReceivedSslError(WebView web,android.webkit.SslErrorHandler handler,android.net.http.SslError error) { original.onReceivedSslError(web,handler,error); }
+                    @Override public boolean onRenderProcessGone(WebView web,android.webkit.RenderProcessGoneDetail detail) { return original.onRenderProcessGone(web,detail); }
+                });
+            } catch (Exception error) { throw new IllegalStateException(error); }
+        });
+        final String slowTabId = clean.get("activeId").getAsString();
+        invoke("navigate","{\"input\":\"https://slow.mica.example/\",\"tabId\":\""+slowTabId+"\"}");
+        await("slow page loading state", "String(window.__lastNativeSnapshot?.tabs.find(t=>t.id==='"+slowTabId+"')?.loading)==='true'",10000);
+        JsonObject stopPayload = new JsonObject(); stopPayload.addProperty("tabId",slowTabId); stopPayload.addProperty("expectedUrl","https://slow.mica.example/"); stopPayload.addProperty("stop",true);
+        invoke("reload",stopPayload.toString());
+        long stopEnd = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (System.nanoTime() < stopEnd) {
+            if ("true".equals(evaluate(chrome,"String(window.__lastNativeSnapshot?.tabs.find(t=>t.id==='"+slowTabId+"')?.loading)==='false'"))) break;
+            Thread.sleep(100L);
+        }
+        require(slowHits.get()==1,"stop:true did not reload the page");
+        require(slowClosed.get()>=1,"stop:true closed the hanging stream");
+        require("false".equals(evaluate(chrome,"String(window.__lastNativeSnapshot?.tabs.find(t=>t.id==='"+slowTabId+"')?.loading)==='true'")),"loading state cleared after stop");
+        note("MIGRATION_STOP_LOADING_OK reloads=0 streamClosed=true");
+        invoke("navigate","{\"input\":\"mica://newtab\",\"tabId\":\""+slowTabId+"\"}");
+        invoke("clearHistory","{\"revision\":"+migSummary().get("hRev").getAsLong()+"}");
+        note("MIGRATION_CLEANED");
+    }
+
+    private JsonObject migSummary() throws Exception {
+        String script = "(()=>{window.__migSum=null;mica.invoke('snapshot',{}).then(s=>{window.__migSum={"
+            + "activeId:s.activeId,b:s.bookmarks.length,h:s.history.length,q:s.searchQueries.map(x=>x.text),"
+            + "bRev:s.bookmarkRevision,hRev:s.historyRevision,qRev:s.searchQueryRevision,theme:s.settings.theme,allow:s.settings.sleepAllow||[],"
+            + "hasCh0:s.bookmarks.some(x=>x.url.endsWith('#ch-0')),hasCh1:s.bookmarks.some(x=>x.url.endsWith('#ch-1')),"
+            + "hasCh60:s.bookmarks.some(x=>x.url.endsWith('#ch-60')),hasH4999:s.history.some(x=>x.url.endsWith('#h-4999')),"
+            + "sortedH:s.history.every((x,i,a)=>i===0||a[i-1].time>=x.time)};});return true})()";
+        evaluate(chrome,script);
+        await("compact snapshot summary","window.__migSum!==null",15000);
+        return SafeHttp.JSON.fromJson(evaluate(chrome,"window.__migSum"),JsonObject.class);
+    }
+    private String migStash(String raw) throws Exception {
+        Object selection = privateField(activity,"backupSelection");
+        java.lang.reflect.Method stash = selection.getClass().getDeclaredMethod("stash",String.class,long.class);
+        stash.setAccessible(true);
+        return (String) stash.invoke(selection,raw,System.currentTimeMillis());
+    }
+    private void migStartAsync(String action, String payload) throws Exception {
+        evaluate(chrome,"(()=>{window.__migAsync=null;mica.invoke("+SafeHttp.JSON.toJson(action)+","+payload+").then(v=>{window.__migAsync={ok:true,value:v===undefined?null:v}},e=>{window.__migAsync={ok:false,error:String(e&&e.message||e)}});return true})()");
+    }
+    private JsonObject migAwaitAsync(long timeoutMs) throws Exception {
+        await("async picker bridge reply","window.__migAsync!==null",timeoutMs);
+        return SafeHttp.JSON.fromJson(evaluate(chrome,"window.__migAsync"),JsonObject.class);
+    }
+    private boolean docsUiVisible() {
+        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        CharSequence pkg = root != null ? root.getPackageName() : null;
+        return pkg != null && pkg.toString().contains("documentsui");
+    }
+    private void awaitDocumentsUi(long timeoutMs) throws Exception {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < end) { if (docsUiVisible()) return; Thread.sleep(200L); }
+        throw new AssertionError("DocumentsUI did not appear");
+    }
+    private static boolean clickNode(AccessibilityNodeInfo node) {
+        for (AccessibilityNodeInfo cur = node; cur != null; cur = cur.getParent()) {
+            if (cur.isEnabled() && cur.isClickable() && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        }
+        return false;
+    }
+    private boolean clickDocumentsSave() throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (System.nanoTime() < end) {
+            AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+            if (root != null) {
+                List<AccessibilityNodeInfo> byId = root.findAccessibilityNodeInfosByViewId("android:id/button1");
+                for (AccessibilityNodeInfo node : byId) if (node.isEnabled() && clickNode(node)) return true;
+                for (String label : List.of("Save","保存")) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label))
+                    if (node.getText() != null && label.equals(node.getText().toString()) && clickNode(node)) return true;
+            }
+            Thread.sleep(250L);
+        }
+        return false;
+    }
+    private boolean clickDocumentsFile(String name, long timeoutMs) throws Exception {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < end) {
+            AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+            if (root != null) for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(name))
+                if (node.getText() != null && name.equals(node.getText().toString()) && clickNode(node)) return true;
+            Thread.sleep(300L);
+        }
+        return false;
     }
 
     private void note(String value) { log.append(value).append('\n'); Bundle progress = new Bundle(); progress.putString("stream",value+"\n"); sendStatus(0,progress); }

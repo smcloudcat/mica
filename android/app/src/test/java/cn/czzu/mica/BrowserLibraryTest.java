@@ -72,6 +72,23 @@ public class BrowserLibraryTest {
             assertThrows(IllegalArgumentException.class, () -> BrowserLibrary.removeRows(existing,JsonParser.parseString(input)));
         assertEquals(1,existing.size());
     }
+    @Test public void bookmarkSelectionValidatesEveryUrlBeforeDeletingAcrossPages() {
+        List<Map<String,Object>> rows = new java.util.ArrayList<>();
+        for (int i=0;i<61;i++) rows.add(BrowserLibrary.record("https://site.example/#"+i,"Chapter",i+1,""));
+        JsonArray selection = new JsonArray(); selection.add("https://site.example/#60"); selection.add("https://site.example/#0");
+        assertEquals(rows.subList(1,60),BrowserLibrary.removeByUrls(rows,selection));
+        for (String invalid : List.of("[]","null","[true]","[\"https://site.example/#0\",\"missing\"]","[\"https://site.example/#0\",\"https://site.example/#0\"]"))
+            assertThrows(IllegalArgumentException.class, () -> BrowserLibrary.removeByUrls(rows,JsonParser.parseString(invalid)));
+        assertEquals(61,rows.size());
+    }
+    @Test public void searchSelectionRejectsStaleOrInvalidIndicesWithoutPartialDeletion() {
+        List<Map<String,Object>> rows = List.of(Map.of("text","a"),Map.of("text","b"),Map.of("text","c"));
+        assertEquals(List.of(rows.get(1)),BrowserLibrary.removeQueries(rows,JsonParser.parseString("[2,0]")));
+        assertEquals(BrowserLibrary.removeQuery(rows,JsonParser.parseString("1")),BrowserLibrary.removeQueries(rows,JsonParser.parseString("[1]")));
+        for (String invalid : List.of("[]","null","[true]","[0,3]","[1,1]","[0,4294967296]"))
+            assertThrows(IllegalArgumentException.class, () -> BrowserLibrary.removeQueries(rows,JsonParser.parseString(invalid)));
+        assertEquals(3,rows.size());
+    }
     @Test public void removeByOriginalIndexKeepsUnselectedHistoryInOrder() {
         Map<String,Object> a = BrowserLibrary.record("https://a.example/","A",111L,"");
         Map<String,Object> b = BrowserLibrary.record("https://b.example/","B",112L,"");

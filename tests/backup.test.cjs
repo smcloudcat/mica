@@ -21,7 +21,7 @@ test('encrypted backup round-trips across all categories and hides plaintext on 
   const data = buildBackup(document(), { encrypted: true });
   assert.equal(data.format, BACKUP_FORMAT);
   assert.equal(data.bookmarks.length, 1);
-  assert.equal(data.bookmarks[0].url, 'https://mica.example/docs');
+  assert.equal(data.bookmarks[0].url, 'https://mica.example/docs#top');
   assert.equal(data.credentials.length, 1);
   const container = encryptBackup(data, 'backup-passphrase');
   const parsed = JSON.parse(container);
@@ -61,7 +61,7 @@ test('plaintext backup never carries credentials and rejects crafted plaintext s
 test('backup merge deduplicates by category without overwriting existing data', () => {
   const data = buildBackup(document(), { encrypted: true });
   const existing = {
-    bookmarks: [{ title: 'Existing', url: 'https://mica.example/docs', time: now - 100 }],
+    bookmarks: [{ title: 'Existing', url: 'https://mica.example/docs#top', time: now - 100 }],
     history: [{ title: 'Old', url: 'https://mica.example/docs', time: now - 100, visits: 1 }],
     searchQueries: [{ text: 'mica 备份', time: now - 100 }],
     credentials: [{ id: 'credential-0001', label: 'Existing', url: 'https://mica.example/login', username: 'me', password: 'old', note: '', updated: now - 100 }],
@@ -83,4 +83,36 @@ test('backup merge deduplicates by category without overwriting existing data', 
   const onlyBookmarks = mergeBackup(existing, data, ['bookmarks']);
   assert.equal(onlyBookmarks.next.scripts, undefined);
   assert.equal(onlyBookmarks.settingsRestored, false);
+});
+
+test('chapter fragments survive wire format, newest history and queries get available slots without evicting local rows', () => {
+  const visit = i => ({url:`https://books.example/#${i}`, time:i, title:`Chapter ${i}`});
+  const history = Array.from({length:5001}, (_, i) => visit(i+1));
+  const data = parseBackup(JSON.stringify(buildBackup({ history, bookmarks:history.slice(0,2),
+    searchQueries:[{text:'old',time:1},{text:'new',time:50},{text:'OLD',time:30}] }))).data;
+  assert.deepEqual(data.bookmarks.map(b=>b.url),[visit(1).url,visit(2).url]);
+  assert.equal(data.history.length,5000);
+  assert.equal(data.history.at(-1).time,2);
+  const local = { history:history.slice(0,4999), searchQueries:[{text:'local',time:40}] };
+  const result = mergeBackup(local,data,['history','searchQueries']);
+  assert.deepEqual(result.added,{history:1,searchQueries:2});
+  assert.deepEqual(result.duplicates,{history:4998,searchQueries:0});
+  assert.deepEqual(result.capacity,{history:1,searchQueries:0});
+  assert.deepEqual(result.skipped,{history:4999,searchQueries:0});
+  assert.equal(result.next.history[0].url,visit(5001).url);
+  assert.equal(result.next.history.at(-1),local.history[0]);
+  assert.deepEqual(result.next.searchQueries.map(q=>q.time),[50,40,30]);
+  assert.equal(result.next.bookmarks,undefined);
+  assert.equal(local.history.length,4999);
+  assert.deepEqual(mergeBackup(local,data,[]).next,{});
+});
+
+test('encrypted wrapper and overlong URLs respect cross-platform limits', () => {
+  const { MAX_PLAIN_BYTES, MAX_BACKUP_BYTES } = require('../shared/backup.cjs');
+  // A 6 MiB payload needs ~8 MiB after Base64 plus GCM; final wrapper size is checked explicitly.
+  assert.ok(Math.ceil((MAX_PLAIN_BYTES + 16) * 4 / 3) + 180 > MAX_BACKUP_BYTES);
+  assert.throws(() => parseBackup('x'.repeat(MAX_BACKUP_BYTES + 1)), /8 MiB/);
+  const long = 'https://example.org/' + 'x'.repeat(8192);
+  const data = buildBackup({ bookmarks:[{url:long,time:now}] });
+  assert.equal(data.bookmarks.length,0);
 });

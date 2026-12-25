@@ -18,7 +18,8 @@ import java.util.Set;
 final class BrowserLibrary {
     static final int FILE_LIMIT = 2 * 1024 * 1024;
     static final int MAX_BOOKMARKS = 2000;
-    static final int MAX_HISTORY = 2000;
+    // The same limit is used by visits, cold-start reads and portable backups.
+    static final int MAX_HISTORY = 5000;
     static final int MAX_SEARCH_QUERIES = 500;
     static final int MAX_VISITS = 100000;
     private static final long MAX_TIME = 8640000000000000L;
@@ -85,14 +86,35 @@ final class BrowserLibrary {
         }
         return next;
     }
+    static List<Map<String,Object>> removeByUrls(List<Map<String,Object>> current, JsonElement urls) {
+        if (urls == null || !urls.isJsonArray() || urls.getAsJsonArray().size() == 0
+                || urls.getAsJsonArray().size() > Math.min(current.size(), MAX_BOOKMARKS))
+            throw new IllegalArgumentException("请重新选择收藏");
+        Set<String> wanted = new HashSet<>();
+        for (JsonElement value : urls.getAsJsonArray()) {
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()
+                    || value.getAsString().isBlank() || value.getAsString().length() > 8192 || !wanted.add(value.getAsString()))
+                throw new IllegalArgumentException("请重新选择收藏");
+        }
+        List<Map<String,Object>> next = new ArrayList<>();
+        for (Map<String,Object> item : current) if (!wanted.remove(item.get("url"))) next.add(item);
+        if (!wanted.isEmpty()) throw new IllegalArgumentException("部分收藏已不存在，请重新选择");
+        return next;
+    }
     static List<Map<String,Object>> removeRows(List<Map<String,Object>> current, JsonElement indices) {
-        if (indices == null || !indices.isJsonArray()) throw new IllegalArgumentException("请重新选择历史记录");
+        return removeRows(current, indices, "历史记录");
+    }
+    static List<Map<String,Object>> removeQueries(List<Map<String,Object>> current, JsonElement indices) {
+        return removeRows(current, indices, "搜索记录");
+    }
+    private static List<Map<String,Object>> removeRows(List<Map<String,Object>> current, JsonElement indices, String label) {
+        if (indices == null || !indices.isJsonArray()) throw new IllegalArgumentException("请重新选择" + label);
         JsonArray selection = indices.getAsJsonArray();
-        if (selection.size() == 0 || selection.size() > current.size()) throw new IllegalArgumentException("请重新选择历史记录");
+        if (selection.size() == 0 || selection.size() > current.size()) throw new IllegalArgumentException("请重新选择" + label);
         Set<Integer> remove = new HashSet<>();
         for (JsonElement index : selection) {
             long n = integer(index);
-            if (n < 0 || n >= current.size() || !remove.add((int)n)) throw new IllegalArgumentException("历史记录编号无效");
+            if (n < 0 || n >= current.size() || !remove.add((int)n)) throw new IllegalArgumentException(label + "编号无效");
         }
         List<Map<String,Object>> next = new ArrayList<>();
         for (int i = 0; i < current.size(); i++) if (!remove.contains(i)) next.add(current.get(i));
@@ -158,11 +180,9 @@ final class BrowserLibrary {
         return rows.size() > MAX_SEARCH_QUERIES ? new ArrayList<>(rows.subList(0,MAX_SEARCH_QUERIES)) : rows;
     }
     static List<Map<String,Object>> removeQuery(List<Map<String,Object>> current, JsonElement index) {
-        int pos = (int) integer(index);
-        if (pos < 0 || pos >= current.size()) throw new IllegalArgumentException("请重新选择搜索记录");
-        List<Map<String,Object>> next = new ArrayList<>(current);
-        next.remove(pos);
-        return next;
+        JsonArray indices = new JsonArray();
+        indices.add(index);
+        return removeQueries(current, indices);
     }
     static long restoredVisits(JsonObject row) {
         try {

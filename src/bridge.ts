@@ -18,7 +18,7 @@ if (window.MicaAndroid) {
       return new Promise((resolve, reject) => {
         const requestId = `r${++seq}`;
         // Give the system file picker more time than an ordinary bridge call.
-        const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('操作超时，请重试')); }, ['pickBookmarkFile','exportBookmarks','pickWallpaper','savePage'].includes(action) ? 300000 : 90000);
+        const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('操作超时，请重试')); }, ['pickBookmarkFile','exportBookmarks','pickWallpaper','savePage','pickBackupFile','exportBackup'].includes(action) ? 300000 : 90000);
         pending.set(requestId, { resolve, reject, timer });
         try {
           window.MicaAndroid!.postMessage(JSON.stringify({ requestId, action, payload }));
@@ -119,12 +119,17 @@ const preview: NativeBridge = {
         list.splice(target, 0, tab);
       }
     }
-    else if (action === 'removeSearchQuery' || action === 'clearSearchQueries') {
+    else if (action === 'removeSearchQuery' || action === 'removeSearchQueries' || action === 'clearSearchQueries') {
       if (payload.revision !== previewState.searchQueryRevision) throw new Error('搜索记录已更新，请重试');
-      const index = Number(payload.index);
-      previewState.searchQueries = action === 'clearSearchQueries'
-        ? []
-        : previewState.searchQueries.filter((_, i) => i !== index);
+      if (action === 'clearSearchQueries') previewState.searchQueries = [];
+      else {
+        const indices = action === 'removeSearchQuery' ? [payload.index] : payload.indices;
+        if (!Array.isArray(indices) || !indices.length || new Set(indices).size !== indices.length ||
+            indices.some(i => !Number.isInteger(i) || i < 0 || i >= previewState.searchQueries.length))
+          throw new Error('请重新选择搜索记录');
+        const remove = new Set(indices);
+        previewState.searchQueries = previewState.searchQueries.filter((_, i) => !remove.has(i));
+      }
       previewState.searchQueryRevision++;
     }
     else if (action === 'fillCredential' || action === 'captureCredential')

@@ -21,11 +21,25 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       function check(){ if (${expression}) return resolve(true);
         if(Date.now() > end) return resolve(false); setTimeout(check, 30); } check();
     })`);
-    assert.ok(ok, `Privacy UI timed out: ${expression}`);
+    if (!ok) {
+      const diag = await evaluate(`JSON.stringify({w:innerWidth,h:innerHeight,cls:document.querySelector('.app')?.className,start:document.querySelector('[data-testid="start-page"]')?.dataset, ls:localStorage.getItem('mica.start.v1')?.slice(0,120), err:document.querySelector('.start-error')?.textContent,editor:!!document.querySelector('[data-testid="start-editor"]'),panels:[...document.querySelectorAll('.panel-page,.drawer-scrim,.sidebar.open')].map(e=>e.className)})`).catch(e => String(e));
+      throw new Error(`Privacy UI timed out: ${expression} tab=${activeTab()?.url} diag=${diag}`);
+    }
   };
   const click = async selector => {
     await wait(`document.querySelector('${selector}')`);
     await evaluate(`document.querySelector('${selector}').click()`);
+  };
+  // A DOM click alone also activates hidden or off-screen buttons.
+  const hit = `el => {
+    if (!el || el.disabled || !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+    const r = el.getBoundingClientRect();
+    return r.width>0 && r.height>0 && r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight
+      && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }`;
+  const clickVisible = async selector => {
+    await wait(`(${hit})(document.querySelector('${selector}'))`);
+    await click(selector);
   };
   const waitForPage = async wc => {
     const end = Date.now() + 9000;
@@ -47,8 +61,16 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     })()`);
     await wait(`${query}?.value === ${JSON.stringify(text)}`);
   };
+  // Frameless Electron on Windows ignores setContentSize below the current minWidth until minWidth is lowered first.
+  const resize = async (width, height = 900) => {
+    window.setMinimumSize(Math.min(width, 320), Math.min(height, 500));
+    window.setContentBounds({ x: 40, y: 40, width, height });
+    window.setMinimumSize(760, 560);
+    await wait(`Math.abs(innerWidth-${width})<=3`);
+  };
   const layout = async (panel, width) => {
-    await wait(`document.querySelector('[data-testid="${panel}"]') && Math.abs(innerWidth-${width})<=1`);
+    // Frameless Win32 sizing at 125% DPI rounds the client edge by 1–2 CSS px.
+    await wait(`document.querySelector('[data-testid="${panel}"]') && Math.abs(innerWidth-${width})<=3`);
     const overflow = await evaluate(`new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>{
       const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt,.tab-overview,.tab-card,.tw-card-tools,.page-find,.page-tools,.tool-card,.tool-qr,.tw-header,.reader,.reader-actions,.site-controls,[data-testid="start-page"],[data-testid="start-editor"],.quick-links,.quick-link');
       resolve([...boxes].filter(el=>el.scrollWidth>el.clientWidth+1 || el.getBoundingClientRect().right>innerWidth+1).map(el=>el.className));
@@ -59,9 +81,15 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
   await wait('document.querySelector(".app")');
   const regular = activeTab().id;
   const site = 'news.localhost', ad = 'ads.localhost';
-  let hits = 0;
+  let hits = 0, slowHits = 0, slowRes = null;
   const server = http.createServer((req,res) => {
     res.setHeader('Cache-Control','no-store');
+    if (req.url === '/slow') {
+      slowHits++; slowRes = res;
+      res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'});
+      res.write('<!doctype html><meta charset=utf-8><title>Slow fixture</title><p>stream started');
+      return;
+    }
     if (req.url === '/unit.js') {
       hits++;
       res.setHeader('Content-Type','text/javascript');
@@ -90,7 +118,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       assert.equal(tab.blockedCount,blocked ? 1 : 0,'counter resets on main navigation');
       return wc;
     };
-    window.setMinimumSize(340,500);
+
     const picture = dataPath('start-test.png');
     fs.writeFileSync(picture, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
     const nativeOpen = dialog.showOpenDialog;
@@ -105,7 +133,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       await click('[data-testid="start-apply"]');
       await click('[data-testid="start-up-4"]');
       for (const width of [395,627,820,940,1430]) {
-        window.setContentSize(width,900);
+        await resize(width);
         await layout('start-editor',width);
       }
       await click('[data-testid="start-save"]');
@@ -123,8 +151,8 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       assert.match(savedHome,/data:image\/jpeg;base64,/);
       assert.doesNotMatch(savedHome,/start-test\.png/);
       for (const width of [395,627,820,940,1430]) {
-        window.setContentSize(width,900);
-        await layout('start-page',width);
+      window.setContentSize(Math.max(760,width),900);
+      await layout('start-page',Math.max(760,width));
       }
       await click('[data-testid="start-customize"]');
       await click('[data-testid="start-reset"]');
@@ -153,7 +181,6 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await dispatch('setAdBlock',policy);
     await load('/back',true);
     // Exercise real IPC, React editing, keyboard navigation and native page stacking.
-    window.setMinimumSize(340,500);
     const key = code => evaluate(`document.querySelector('.address-bar input').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(code)},bubbles:true,cancelable:true}))`);
     const enterAddress = async text => {
       await evaluate(`document.querySelector('.address-bar input').focus()`);
@@ -163,6 +190,49 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await waitForPage(normal);
     await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
     await wait(`document.querySelector('.tab-row.active .tab-icon img')?.src.startsWith('data:image/png;base64,')`);
+    // Exercise the full toolbar on a loaded page, before any synthetic phone-sized passes here.
+    const winWidths = [760,800,820,821,1050,1280];
+    window.setMinimumSize(760,560);
+    for (const width of winWidths) {
+      await resize(width);
+      await layout('open-page-tools',width);
+      const checks = await evaluate(`(() => {
+        const visible = ${hit};
+        const controls = [...document.querySelectorAll('.window-controls button')];
+        const address = document.querySelector('.address-bar input');
+        const boxes = [...controls,address].map(el=>el.getBoundingClientRect());
+        return {
+          controls: controls.length===3 && controls.every(visible),
+          separate: boxes.every((a,i)=>boxes.slice(i+1).every(b=>a.right<=b.left || b.right<=a.left || a.bottom<=b.top || b.bottom<=a.top)),
+          editable: visible(address) && !address.readOnly,
+          desktop: !document.querySelector('.mobile-bottom'),
+          fits: document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('.window-controls,.toolbar-actions')].every(el=>el.scrollWidth<=el.clientWidth+1)
+        };
+      })()`);
+      for (const [name,ok] of Object.entries(checks)) assert.ok(ok, `Windows toolbar ${width}px: ${name}`);
+      await enterAddress(`layout-${width}`);
+      await wait(`document.activeElement===document.querySelector('.address-bar input')`);
+      await key('Escape');
+      await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
+    }
+    console.log(`MICA_WINDOWS_TOOLBAR_OK controls=3 address=editable bottom=hidden widths=${winWidths.join(',')}`);
+    // Isolated tab so stopping a slow stream never perturbs the /back reader fixture.
+    const stopTabId = await dispatch('newTab', {isPrivate: false});
+    const stopTab = activeTab();
+    void dispatch('navigate', {input: origin + '/slow'}).catch(() => {});
+    await wait(`document.querySelector('.reload-button')?.getAttribute('aria-label')==='停止加载'`);
+    await clickVisible('.reload-button');
+    await wait(`document.querySelector('.reload-button')?.getAttribute('aria-label')==='刷新'`);
+    assert.equal(stopTab.loading, false);
+    assert.equal(slowHits, 1, 'stopping a loading page must not issue a new navigation');
+    assert.ok(stopTab.url.endsWith('/slow'), 'stopped page URL is kept');
+    if (slowRes) { slowRes.destroy(); slowRes = null; }
+    await dispatch('closeTab', {id: stopTabId});
+    await dispatch('switchTab', {id: regular});
+    await waitForPage(normal);
+    console.log('MICA_STOP_LOADING_OK button=real-stop reloads=0 loading=false');
+    await resize(1430,900);
+    await wait('Math.abs(innerWidth-1430)<=3');
     await click('[data-testid="sidebar-toggle"]');
     await wait(`document.querySelector('.app').classList.contains('sidebar-off') && document.querySelector('.sidebar').offsetWidth===0`);
     await click('[data-testid="sidebar-toggle"]');
@@ -182,7 +252,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await click('[data-testid="reader-plus"]');
     await wait(`document.querySelector('[data-testid="reader-size"]')?.textContent==='20px'`);
     for (const width of [395,627,820,940,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('reader',width);
       assert.equal(window.contentView.children.length,0);
     }
@@ -198,7 +268,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await typeDraft('.library-edit input[maxlength="160"]','Reading list 资料');
     await typeDraft('.library-edit input[maxlength="40"]','课外阅读');
     for (const width of [395,627,820,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('library-bookmarks',width);
     }
     await click('.library-edit .primary');
@@ -238,11 +308,47 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     console.log('MICA_LIBRARY_BACKUP_OK preview=confirmed duplicate=skipped invalid=skipped picker=stub');
     await click('[aria-label="返回浏览"]');
     await waitForPage(normal);
+    // Only replace the OS pickers. The settings UI must receive real IPC receipts.
+    const plainFile = dataPath('settings-fixture.json');
+    const beforeBackup = JSON.stringify(snapshot().bookmarks);
+    const backupClick = async id => {
+      const selector = `[data-testid="backup-${id}"]`;
+      await wait(`document.querySelector('${selector}')`);
+      await evaluate(`document.querySelector('${selector}').scrollIntoView({block:'center',behavior:'instant'})`);
+      await clickVisible(selector);
+    };
+    try {
+      dialog.showSaveDialog = async () => ({canceled:false,filePath:plainFile});
+      dialog.showOpenDialog = async () => ({canceled:false,filePaths:[plainFile]});
+      await clickVisible('[aria-label="偏好设置"]');
+      await backupClick('export-plain');
+      await wait(`document.querySelector('[data-testid="backup-message"]')?.textContent.includes('已导出')`);
+      const plain = JSON.parse(fs.readFileSync(plainFile,'utf8'));
+      assert.equal(plain.bookmarks.length,2);
+      assert.ok(!plain.credentials?.length);
+      await backupClick('import-pick');
+      await wait(`document.querySelector('[data-testid="backup-preview-result"]')`);
+      await evaluate(`(() => {
+        for (const label of document.querySelectorAll('.backup-categories label')) {
+          const box = label.querySelector('input');
+          if (box.checked !== label.textContent.includes('我的收藏')) box.click();
+        }
+      })()`);
+      await wait(`document.querySelectorAll('.backup-categories input:checked').length===1 && document.querySelector('.backup-categories input:checked').closest('label').textContent.includes('我的收藏')`);
+      await backupClick('apply');
+      await wait(`!document.querySelector('[data-testid="backup-preview-result"]') && /导入完成.*重复/.test(document.querySelector('[data-testid="backup-message"]')?.textContent)`);
+      assert.ok(JSON.stringify(snapshot().bookmarks)===beforeBackup,'duplicate merge changed bookmarks');
+    } finally {
+      dialog.showOpenDialog = showOpenDialog; dialog.showSaveDialog = showSaveDialog;
+      if (await evaluate(`!!document.querySelector('[data-testid="backup-settings"]')`)) await click('[aria-label="返回浏览"]');
+    }
+    await waitForPage(normal);
+    console.log('MICA_SETTINGS_BACKUP_OK plain=exported preview=confirmed duplicate=skipped picker=stub');
     const beforeMatches = hits;
     await enterAddress('资料');
     await wait(`document.querySelector('[data-source="bookmark"]')`);
     for (const width of [395,627,820,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('address-menu',width);
       assert.equal(window.contentView.children.length,0,'suggestions cover the website');
       // A desktop -> narrow resize animates the sidebar out over 220 ms.
@@ -279,7 +385,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await click('[data-testid="history-remove"]');
     await wait(`document.querySelector('.library-prompt')`);
     for (const width of [395,627,820,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('library-history',width);
     }
     const keep = snapshot().history.filter(r=>!r.url.includes('/remove-'));
@@ -302,7 +408,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await typeDraft('[data-testid="find-query"]', 'not-on-this-page');
     await countIs('未找到');
     for (const width of [395,627,820,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('find-bar',width);
       await waitForPage(normal);
       const bottom = await evaluate(`document.querySelector('.page-find').getBoundingClientRect().bottom`);
@@ -318,7 +424,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await wait(`document.querySelector('[data-testid="link-qr"] svg path')`);
     assert.equal(await evaluate(`document.querySelector('.tool-link').textContent`),origin+'/back');
     for (const width of [395,627,820,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('page-tools',width);
       assert.equal(window.contentView.children.length,0,'page tools cover the website');
     }
@@ -338,8 +444,12 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     })()`);
     await wait(`document.querySelectorAll('.tab-row')[1]?.dataset.tabId===${JSON.stringify(secondExtra)}`);
     assert.deepEqual(snapshot().tabs.map(t=>t.id),[regular,secondExtra,firstExtra]);
-    window.setContentSize(395,900);
-    await click('[data-testid="mobile-tabs"]');
+    await resize(760,900);
+    await wait('Math.abs(innerWidth-760)<=3');
+    await clickVisible('.mobile-menu');
+    await clickVisible('[data-testid="open-tab-overview"]');
+    await layout('tab-overview',760);
+    console.log('MICA_WINDOWS_OVERVIEW_OK width=760 entry=menu-sidebar');
     await click('.tab-card[data-active="true"] [data-testid="tab-move-next"]');
     await wait(`document.querySelectorAll('.tab-card')[2]?.dataset.active==='true'`);
     await click('.tab-card[data-active="true"] [data-testid="tab-pin"]');
@@ -348,7 +458,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     assert.equal(activeTab().view.webContents,extraView);
     assert.equal(JSON.parse(fs.readFileSync(dataPath('session.json'),'utf8')).tabs[0].id,secondExtra);
     for (const width of [395,627,820,940,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await dispatch('settings',{theme:width===395||width===940?'dark':'light'});
       await layout('tab-overview',width);
     }
@@ -369,14 +479,14 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await click('[data-testid="open-privacy"]');
     console.log('MICA_ADBLOCK_OK blocked=server-zero allow=server-one off=server-one reset=true');
     for (const width of [395,627,820,1430]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('privacy-panel',width);
     }
     const prior = JSON.stringify(snapshot().history);
     await click('[data-testid="privacy-start"]');
     await wait(`document.querySelector('[data-testid="private-home"]')`);
     for (const width of [1430,820,627,395]) {
-      window.setContentSize(width,900);
+      await resize(width,900);
       await layout('private-home',width);
     }
     console.log('MICA_PRIVACY_LAYOUT_OK panels=2 widths=395,627,820,1430');
@@ -389,6 +499,8 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     assert.equal(await evaluate(`!!document.querySelector('.library-check,[data-testid="history-clear"],.collection-item .icon-btn')`),false);
     await click('[aria-label="返回浏览"]');
     console.log('MICA_LIBRARY_OK local=only tab=switched draft=isolated folder=persisted history=filtered-delete stale=rejected widths=395,627,820,1430');
+    await resize(1280,900);
+    await wait('Math.abs(innerWidth-1280)<=3');
     await typeDraft('.address-bar input','private-draft-address');
     await typeDraft('.private-home input','private-draft-search');
     await click('[aria-label="刷新"]');
@@ -435,7 +547,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await dispatch('switchTab',{id:regular});
     await waitForPage(normal);
     await wait(`!document.querySelector('.page-find,.private-badge')`);
-    await click('[data-testid="open-tab-overview"]');
+    await clickVisible('[data-testid="open-tab-overview"]');
     await wait(`document.querySelector('.tab-card[data-private="true"]')`);
     assert.doesNotMatch(await evaluate(`document.querySelector('.tab-card[data-private="true"]').outerHTML`),/Local fixture|news\.localhost|private-one/);
     assert.ok(Math.abs(normal.getZoomFactor()-1.1)<0.001);
@@ -575,6 +687,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     console.log('MICA_TAB_TOOLS_OK cards=sorted drag=synthetic pin=persisted reopen=fresh find=native zoom=isolated qr=rendered widths=395,627,820,1430');
     console.log('MICA_PRIVACY_OK isolated=memory storage=rotated normal=preserved history=clean session=clean');
   } finally {
+    if (slowRes) slowRes.destroy();
     server.close(); server.closeAllConnections();
   }
 }

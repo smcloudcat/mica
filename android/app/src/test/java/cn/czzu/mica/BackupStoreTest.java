@@ -31,7 +31,7 @@ public class BackupStoreTest {
         JsonObject settings = new JsonObject(); settings.addProperty("theme","dark"); settings.addProperty("webDebugging",true);
         doc.add("settings",settings);
         JsonObject plain = BackupStore.buildBackup(doc,false);
-        assertEquals("https://mica.example/docs",plain.getAsJsonArray("bookmarks").get(0).getAsJsonObject().get("url").getAsString());
+        assertEquals("https://mica.example/docs#top",plain.getAsJsonArray("bookmarks").get(0).getAsJsonObject().get("url").getAsString());
         assertEquals(1,plain.getAsJsonObject("settings").size());
         JsonObject parsed = BackupStore.parseBackup(SafeHttp.JSON.toJson(plain),null);
         assertFalse(parsed.get("encrypted").getAsBoolean());
@@ -46,10 +46,65 @@ public class BackupStoreTest {
         current.add("bookmarks",existing); current.add("history",new JsonArray()); current.add("searchQueries",new JsonArray());
         current.add("credentials",new JsonArray()); current.add("scripts",new JsonArray());
         JsonObject merged = BackupStore.mergeBackup(current,plain,null);
-        assertEquals(1,merged.getAsJsonArray("bookmarks").size());
-        assertEquals(0,merged.getAsJsonObject("added").get("bookmarks").getAsInt());
-        assertEquals(1,merged.getAsJsonObject("skipped").get("bookmarks").getAsInt());
+        assertEquals(2,merged.getAsJsonArray("bookmarks").size());
+        assertEquals(1,merged.getAsJsonObject("added").get("bookmarks").getAsInt());
+        assertEquals(0,merged.getAsJsonObject("skipped").get("bookmarks").getAsInt());
+        JsonObject repeated = BackupStore.mergeBackup(merged,plain,null);
+        assertEquals(0,repeated.getAsJsonObject("added").get("bookmarks").getAsInt());
+        assertEquals(1,repeated.getAsJsonObject("skipped").get("bookmarks").getAsInt());
         assertTrue(merged.get("settingsRestored").getAsBoolean());
+    }
+
+    @Test public void selectionDefersUntilForegroundAndConsumesOnlyOnce() {
+        BackupStore.Selection selection = new BackupStore.Selection();
+        final int[] calls = {0};
+        selection.defer(() -> calls[0]++);
+        selection.defer(() -> calls[0] += 100);
+        selection.resume(false);
+        assertEquals(0,calls[0]);
+        selection.resume(true);
+        selection.resume(true);
+        assertEquals(1,calls[0]);
+        String token = selection.stash("first",1000L);
+        assertEquals("first",selection.take(token,false,1001L));
+        assertEquals("first",selection.take(token,true,1002L));
+        try { selection.take(token,false,1003L); fail("consumed token reused"); } catch (IllegalStateException expected) {}
+        String expiring = selection.stash("second",2000L);
+        try { selection.take(expiring,false,2000L + BackupStore.PENDING_MS); fail("expired token accepted"); } catch (IllegalStateException expected) {}
+    }
+
+    @Test public void fiveThousandHistoryAndSelectiveSettingsStayConsistent() {
+        JsonObject settings = new JsonObject(); settings.addProperty("theme","dark");
+        JsonArray allow = new JsonArray(); allow.add("example.org"); allow.add("docs.example.org"); settings.add("sleepAllow",allow);
+        JsonObject doc = new JsonObject(); doc.addProperty("format","mica-backup-v2"); doc.add("settings",settings);
+        JsonArray history = new JsonArray();
+        long base = 1798113600000L;
+        for (int i=0;i<5000;i++) { JsonObject row = new JsonObject(); row.addProperty("url","https://example.org/page#"+i); row.addProperty("time",base-i); history.add(row); }
+        doc.add("history",history);
+        JsonObject parsed = BackupStore.parseBackup(SafeHttp.JSON.toJson(BackupStore.buildBackup(doc,false)),null);
+        JsonObject data = parsed.getAsJsonObject("data");
+        assertEquals(5000,data.getAsJsonArray("history").size());
+        assertEquals("https://example.org/page#4999",data.getAsJsonArray("history").get(4999).getAsJsonObject().get("url").getAsString());
+        assertEquals(5000,BrowserLibrary.MAX_HISTORY);
+        assertTrue(BackupStore.normalizeSettings(settings).get("sleepAllow") instanceof java.util.List<?>);
+
+        JsonObject current = new JsonObject();
+        current.add("bookmarks",new JsonArray()); current.add("history",new JsonArray()); current.add("searchQueries",new JsonArray());
+        JsonArray settingsOnly = new JsonArray(); settingsOnly.add("settings");
+        JsonObject merged = BackupStore.mergeBackup(current,data,settingsOnly);
+        assertFalse(merged.has("history") && merged.get("history").isJsonArray());
+        assertFalse(merged.getAsJsonObject("added").has("history"));
+        assertTrue(merged.get("settingsRestored").getAsBoolean());
+        assertEquals("dark",merged.getAsJsonObject("settings").get("theme").getAsString());
+        assertTrue(merged.getAsJsonObject("settings").get("sleepAllow").isJsonArray());
+    }
+
+    @Test public void encryptedContainerLimitChecksTheFinalWrapper() throws Exception {
+        int plainLimit = BackupStore.MAX_PLAIN_BYTES;
+        assertThrows(IllegalArgumentException.class, () -> BackupStore.checkSize(plainLimit + 1,false));
+        assertThrows(IllegalArgumentException.class, () -> BackupStore.checkSize(BackupStore.MAX_BACKUP_BYTES + 1,true));
+        try { BackupStore.checkSize(plainLimit,false); } catch (IllegalArgumentException e) { fail("boundary rejected"); }
+        assertTrue((int)Math.ceil((plainLimit + 16) * 4.0 / 3.0) + 180 > BackupStore.MAX_BACKUP_BYTES);
     }
 
     @Test public void encryptsContainerReadableByNode() throws Exception {
