@@ -30,6 +30,17 @@ function write(file, text) {
   }
   return { file: path.basename(file), bytes };
 }
+// 0.8.1：写文件改为异步 fs.promises，大备份不再同步占用主进程事件循环。
+async function writeAsync(file, text) {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > MAX_BACKUP_BYTES) throw new Error('备份文件超过 8 MiB');
+  try { await fs.promises.writeFile(file, text, { flag: 'wx', mode: 0o600 }); }
+  catch (error) {
+    if (error.code === 'EEXIST') throw new Error('文件已存在，请换一个文件名');
+    throw new Error('无法写入备份文件，请检查位置和可用空间');
+  }
+  return { file: path.basename(file), bytes };
+}
 async function pick(dialog, owner) {
   const choice = await dialog.showOpenDialog(owner, {
     title: '选择 Mica 备份文件', properties: ['openFile'],
@@ -65,4 +76,4 @@ function take(token, consume = false) {
   return raw;
 }
 function clear() { pending = null; }
-module.exports = { filename, save, write, pick, stash, take, clear };
+module.exports = { filename, save, write, writeAsync, pick, stash, take, clear };

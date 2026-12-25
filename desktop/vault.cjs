@@ -32,15 +32,20 @@ class VaultStore {
       return { items: [], locked: true };
     }
   }
-  save(items) {
+  // 仅加密并校验，不落盘：供跨文件备份事务统一暂存与提交。
+  encode(items) {
     if (!this.available()) throw new Error('本机系统加密不可用，未保存密码');
     const rows = normalizeVault(items);
     const cipher = this.safeStorage.encryptString(JSON.stringify(rows));
     const encoded = cipher.toString('base64');
     if (Buffer.byteLength(encoded) > MAX_FILE) throw new Error('密码本数据过大，未保存');
+    return { rows, data: Buffer.from(encoded, 'utf8') };
+  }
+  save(items) {
+    const { rows, data } = this.encode(items);
     const tmp = `${this.file}.${process.pid}.tmp`;
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(tmp, encoded, { mode: 0o600 });
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
     fs.renameSync(tmp, this.file);
     return rows;
   }

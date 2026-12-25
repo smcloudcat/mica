@@ -316,6 +316,94 @@ test('backup export/import encrypts secrets, previews and merges without overwri
   await api.closeTab(secret);
 });
 
+
+test('backup apply is all-or-nothing across files and a retry after clearing the fault imports once', async t => {
+  const { api, dir, dialog } = desktopHarness(t);
+  const local = value => JSON.parse(JSON.stringify(value));
+  const home = await api.newTab();
+  const tab = { tabId: home };
+  const now = 1798113600000;
+  await api.dispatch('bookmark', { ...tab, url: 'https://local.example/', title: 'Local' });
+  const initialSnap = api.snapshot();
+  const backup = {
+    format: 'mica-backup-v2', version: '0.8.0', exported: now,
+    bookmarks: [{ title: 'Backup A', url: 'https://backup-a.example/', time: now, folder: '导入' }],
+    history: [{ title: 'Backup A', url: 'https://backup-a.example/', time: now, visits: 2 }],
+    searchQueries: [{ text: '备份关键词', time: now }],
+    credentials: [],
+    scripts: [{ id: '11111111-1111-4111-8111-111111111111', enabled: false,
+      source: '// ==UserScript==\n// @name Backup Script\n// @match https://backup-a.example/*\n// @grant none\n// ==/UserScript==\nconsole.log(1);' }],
+    settings: {}, startSettings: null,
+  };
+  const backupPath = path.join(dir, 'incoming-backup.json');
+  fs.writeFileSync(backupPath, JSON.stringify(backup));
+  dialog.openPath = backupPath;
+  const categories = ['bookmarks', 'history', 'searchQueries', 'scripts'];
+  const pick = async () => (await api.dispatch('pickBackupFile', tab)).token;
+  const pick2 = async () => {
+    dialog.openPath = backupPath;
+    return (await api.dispatch('pickBackupFile', tab)).token;
+  };
+
+  // Inject a real disk fault: userscripts.json is occupied by a directory, so the
+  // staged transaction cannot capture it after staging the other category files.
+  const scriptPath = path.join(dir, 'userscripts.json');
+  fs.mkdirSync(scriptPath);
+  fs.writeFileSync(path.join(scriptPath, 'blocker'), 'x');
+  const before = {
+    browser: fs.readFileSync(path.join(dir, 'browser.json'), 'utf8'),
+    history: fs.existsSync(path.join(dir, 'history.json')) ? fs.readFileSync(path.join(dir, 'history.json'), 'utf8') : null,
+    queries: fs.existsSync(path.join(dir, 'search-queries.json')) ? fs.readFileSync(path.join(dir, 'search-queries.json'), 'utf8') : null,
+  };
+  const failed = await api.dispatch('applyBackup', { ...tab, token: await pick(), categories });
+  for (const key of categories) {
+    assert.equal(failed.added[key], 0, `${key} must not be reported as imported`);
+    assert.ok(failed.skipped[key] >= 1, `${key} is reported as skipped`);
+    assert.equal(failed.errors[key], '未能写入本机存储');
+  }
+  assert.equal(failed.added.bookmarks + failed.added.history + failed.added.searchQueries + failed.added.scripts, 0);
+  const afterFail = api.snapshot();
+  assert.deepEqual(afterFail.bookmarks, initialSnap.bookmarks);
+  assert.equal(afterFail.bookmarkRevision, initialSnap.bookmarkRevision);
+  assert.equal(afterFail.historyRevision, initialSnap.historyRevision);
+  assert.equal(afterFail.searchQueryRevision, initialSnap.searchQueryRevision);
+  assert.equal(afterFail.scripts.length, 0);
+  assert.equal(fs.readFileSync(path.join(dir, 'browser.json'), 'utf8'), before.browser, 'browser.json rolled back/unchanged');
+  for (const [kind, snapshot] of [['history.json', before.history], ['search-queries.json', before.queries]]) {
+    const target = path.join(dir, kind);
+    if (snapshot === null) assert.equal(fs.existsSync(target), false, `${kind} was not created by the failed transaction`);
+    else assert.equal(fs.readFileSync(target, 'utf8'), snapshot, `${kind} unchanged`);
+  }
+  assert.deepEqual(fs.readdirSync(dir).filter(name => /\.(txn|restore)$/.test(name)), [], 'no transaction leftovers after failure');
+
+  // Clear the fault and retry the same backup: each category imports once.
+  fs.rmSync(scriptPath, { recursive: true, force: true });
+  const applied = await api.dispatch('applyBackup', { ...tab, token: await pick2(), categories });
+  assert.deepEqual(categories.map(key => applied.added[key]), [1, 1, 1, 1]);
+  assert.deepEqual(Object.keys(applied.errors), []);
+  const done = api.snapshot();
+  assert.deepEqual(local(done.bookmarks).map(row => row.url), ['https://local.example/', 'https://backup-a.example/']);
+  assert.ok(done.history.some(row => row.url === 'https://backup-a.example/'));
+  assert.ok(done.searchQueries.some(row => row.text === '备份关键词'));
+  assert.equal(done.scripts.length, 1);
+  // Persisted files match the in-memory snapshot, as a cold start would read them.
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'browser.json'), 'utf8')).bookmarks, local(done.bookmarks));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'history.json'), 'utf8')), local(done.history));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'search-queries.json'), 'utf8')), local(done.searchQueries));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'userscripts.json'), 'utf8'))[0].id, backup.scripts[0].id);
+  assert.deepEqual(fs.readdirSync(dir).filter(name => /\.(txn|restore)$/.test(name)), []);
+
+  // Retrying the same file again adds nothing (duplicates only) and does not bump revisions.
+  const again = await api.dispatch('applyBackup', { ...tab, token: await pick2(), categories });
+  for (const key of categories) {
+    assert.equal(again.added[key], 0, `${key} is not duplicated on retry`);
+    assert.ok(again.duplicates[key] >= 1);
+  }
+  assert.equal(api.snapshot().bookmarkRevision, done.bookmarkRevision);
+  assert.deepEqual(api.snapshot().bookmarks, done.bookmarks);
+  assert.deepEqual(api.snapshot().scripts, done.scripts);
+});
+
 test('new and last-closed home tabs do not allocate an uninitialized native page', async (t) => {
   const h = desktopHarness(t);
   const home = await h.api.newTab();

@@ -106,6 +106,8 @@ const browserHistory = require("../shared/history.cjs");
 const credentialStoreLib = require("../shared/credentials.cjs");
 const backupFormat = require("../shared/backup.cjs");
 const backupIO = require("./backup.cjs");
+const { commitFiles } = require("./fs-txn.cjs");
+const { Worker } = require("node:worker_threads");
 const { VaultStore } = require("./vault.cjs");
 const credentialForm = fs.readFileSync(path.join(__dirname, "../shared/credential-form.js"), "utf8");
 const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
@@ -351,7 +353,7 @@ function loadUserScripts() {
 function scriptRecord({ id, enabled, source, requireData }) {
   return { id, enabled, source, ...(requireData?.length ? { requires: requireData } : {}) };
 }
-function saveUserScripts(next) {
+function prepareUserScripts(next) {
   if (userScriptStorageBlocked)
     throw new Error("用户脚本存储损坏或超限，已保留原文件；请先备份并修复 userscripts.json");
   const validated = validateUserScriptRecords(next);
@@ -359,7 +361,11 @@ function saveUserScripts(next) {
   const text = JSON.stringify(records);
   if (Buffer.byteLength(text, "utf8") > MAX_USER_SCRIPT_STORAGE_BYTES)
     throw new Error("用户脚本存储超过 16 MiB 限制");
-  atomicJson(dataPath("userscripts.json"), records, 0);
+  return { validated, text };
+}
+function saveUserScripts(next) {
+  const { validated, text } = prepareUserScripts(next);
+  atomicJson(dataPath("userscripts.json"), JSON.parse(text), 0);
   userScripts = validated;
 }
 function userScriptById(id) {
@@ -2410,6 +2416,29 @@ async function getUpdate() {
   const bytes = await readBodyLimited(response, 1024 * 1024);
   return parseReleaseUpdate(JSON.parse(bytes.toString("utf8")), current);
 }
+// 0.8.1：备份导出整理与口令派生移到独立线程，主进程只选文件并收结果。
+function buildBackupInWorker(input, categories, encrypted, passphrase) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, "backup-worker.cjs"), {
+      workerData: { input, categories, encrypted, passphrase },
+    });
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.terminate().catch(() => {});
+      fn(value);
+    };
+    const timer = setTimeout(() => finish(reject, new Error("备份生成超时，请重试")), 120000);
+    worker.once("message", (message) => {
+      if (message && message.ok) finish(resolve, message);
+      else finish(reject, new Error(message && message.error ? message.error : "备份生成失败"));
+    });
+    worker.once("error", (error) => finish(reject, new Error("备份生成失败：" + (error?.message || "未知错误"))));
+    worker.once("exit", (code) => { if (!settled && code !== 0) finish(reject, new Error("备份生成失败")); });
+  });
+}
 // Dry-run merge against current local data for the restore "预览差异" step.
 function backupDiff(data) {
   const plan = backupFormat.mergeBackup({
@@ -2747,20 +2776,18 @@ async function dispatch(action, payload = {}) {
       const passphrase = encrypted ? backupFormat.checkPassphrase(payload.passphrase) : undefined;
       if (Array.isArray(payload.categories) && !payload.categories.some(key => backupFormat.CATEGORIES.includes(key)))
         throw new Error("请至少选择一类要导出的数据");
-      const doc = backupFormat.exportDocument({
+      const input = {
         version: app.getVersion(), exported: Date.now(),
         bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
         credentials: state.credentialsLocked ? [] : state.credentials,
         scripts: userScripts.map(scriptRecord),
         settings: state.settings, startSettings: payload.startSettings,
-      }, payload.categories);
-      const data = backupFormat.buildBackup(doc, { encrypted });
-      const text = encrypted ? backupFormat.encryptBackup(data, passphrase) : JSON.stringify(data);
+      };
+      const { text, counts } = await buildBackupInWorker(input, payload.categories, encrypted, passphrase);
       const dest = await backupIO.save(dialog, mainWindow, encrypted);
       if (!dest) return null;
-      const file = backupIO.write(dest, text);
-      return { ...file, encrypted, counts: Object.fromEntries(backupFormat.CATEGORIES.map(k =>
-        [k, k === 'settings' ? Object.keys(data.settings).length : k === 'startSettings' ? (data.startSettings ? 1 : 0) : (data[k]?.length ?? 0)])) };
+      const file = await backupIO.writeAsync(dest, text);
+      return { ...file, encrypted, counts };
     }
     case "pickBackupFile": {
       const raw = await backupIO.pick(dialog, mainWindow);
@@ -2811,41 +2838,52 @@ async function dispatch(action, payload = {}) {
       }, preview.data, categories);
       const { next, added, skipped, duplicates, capacity } = merged;
       if (oversized) capacity.scripts += oversized;
-      // Each store commits atomically. A failure must not erase the receipt for
-      // earlier writes, expose file paths or prevent independent stores from saving.
-      const commit = (key, save) => {
-        if (!Object.hasOwn(added, key)) return;
-        if (added[key]) {
-          try { save(next[key]); }
-          catch {
-            skipped[key] += added[key];
-            added[key] = 0;
-            errors[key] = key === "credentials" && state.credentialsLocked ? "密码本已锁定" : "未能写入本机存储";
-          }
-        }
+      // 0.8.1：先在内存里为各类资料准备完整文件内容，再交给跨文件事务统一暂存、依次换入。
+      // 任一步失败都会回滚本次已换入的文件并保持内存不变，回执按类别如实报告未导入。
+      const planned = [];
+      const prepared = {};
+      const failKey = (key) => {
+        skipped[key] += added[key];
+        added[key] = 0;
+        errors[key] = key === "credentials" && state.credentialsLocked ? "密码本已锁定" : "未能写入本机存储";
       };
-      commit("bookmarks", rows => {
-        saveBrowserState(rows);
-        state.bookmarks = rows;
-        state.bookmarkRevision++;
+      const plan = (key, build) => {
+        if (!Object.hasOwn(added, key) || !added[key]) return;
+        try { planned.push({ key, ...build() }); }
+        catch { failKey(key); }
+      };
+      plan("bookmarks", () => ({
+        file: dataPath("browser.json"),
+        data: JSON.stringify({ bookmarks: next.bookmarks, settings: state.settings }, null, 2),
+      }));
+      plan("history", () => ({ file: dataPath("history.json"), data: JSON.stringify(next.history, null, 2) }));
+      plan("searchQueries", () => ({ file: dataPath("search-queries.json"), data: JSON.stringify(next.searchQueries, null, 2) }));
+      plan("credentials", () => {
+        if (state.credentialsLocked) throw new Error("密码本已锁定");
+        if (!passwordVault) passwordVault = new VaultStore({ safeStorage, file: dataPath("passwords.enc") });
+        const { rows, data } = passwordVault.encode(next.credentials);
+        prepared.credentials = rows;
+        return { file: dataPath("passwords.enc"), data };
       });
-      commit("history", rows => {
-        atomicJson(dataPath("history.json"), rows);
-        state.history = rows;
-        state.historyRevision++;
+      plan("scripts", () => {
+        const { validated, text } = prepareUserScripts(next.scripts);
+        prepared.scripts = validated;
+        return { file: dataPath("userscripts.json"), data: text, mode: 0o600 };
       });
-      commit("searchQueries", rows => {
-        atomicJson(dataPath("search-queries.json"), rows);
-        state.searchQueries = rows;
-        state.searchQueryRevision++;
-      });
-      commit("credentials", rows => {
-        state.credentials = persistCredentials(rows);
-        state.credentialRevision++;
-      });
-      commit("scripts", rows => {
-        if (saveUserScripts(rows) === false) throw new Error("save failed");
-      });
+      if (planned.length) {
+        try {
+          await commitFiles(planned);
+          for (const item of planned) {
+            if (item.key === "bookmarks") { state.bookmarks = next.bookmarks; state.bookmarkRevision++; }
+            else if (item.key === "history") { state.history = next.history; state.historyRevision++; }
+            else if (item.key === "searchQueries") { state.searchQueries = next.searchQueries; state.searchQueryRevision++; }
+            else if (item.key === "credentials") { state.credentials = prepared.credentials; state.credentialRevision++; }
+            else if (item.key === "scripts") { userScripts = prepared.scripts; }
+          }
+        } catch {
+          for (const item of planned) failKey(item.key);
+        }
+      }
       let settingsError = "";
       if (merged.settingsRestored) {
         try {
