@@ -42,7 +42,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.8.0-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.8.1-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -53,7 +53,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.8.0` 对应 `versionCode=12`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.8.1` 对应 `versionCode=13`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
@@ -62,6 +62,14 @@ node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-releas
 校验独立检查 applicationId、版本名/码、非调试属性、APK v2/v3 签名及持久证书 SHA-256（`resources/android-release-certificate.sha256` 是可公开指纹，不是私钥）。本机 Windows 可使用 `scripts/android-release.ps1 -Initialize` 创建**仓库外**持久 PKCS12 身份，`-Build` 仅在当前构建进程解封密码并构建/验签；已有目录绝不覆盖。默认目录为用户主目录 `.mica-signing/mica-release`。初始化由使用者明确执行，不会在 npm/CI 中自动生成发布身份。
 
 **必须另行安全备份私钥及可恢复的密码。** 当前密码以 Windows DPAPI CurrentUser 保护，只能由当前 Windows 账户/机器解封；复制 `.clixml` 到新电脑不等于密码备份。重装系统、丢失账户或密钥都可能使已安装发布版无法继续更新。不要将整个签名目录放进安装包、Git 或日志。本仓库不自动上传密钥到 GitHub；云端签名 job 仅在 workflow_dispatch 显式选择 `signed_android=true` 时使用 `android-release` 环境，需要维护者设置环境审批保护与 `MICA_KEYSTORE_BASE64`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_PASSWORD`、`MICA_KEY_ALIAS` Secrets；未设置会失败，不能自动生成临时发布密钥。默认云端构建仍是隔离 `.dev` 开发包，签名 job 不会公开 Release。签名仅标识同一发布者，不等于商店上架、独立安全审计或已完成跨版本升级验收。
+
+## 性能与可靠性（0.8.1）
+
+- **下载进度增量更新**：Windows 与 Android 在下载进度、暂停、恢复或移除时只向界面发送下载列表本身，不再重发整份浏览快照。收藏、足迹、搜索记录没有变化时，界面沿用原有的数组引用；地址栏与首页的搜索联想只在相关内容变化时重新计算。
+- **搜索联想索引复用与热路径**：收藏与足迹的检索索引按资料修订号缓存，同一修订号重复查询直接复用；高命中查询只维护前 7 条候选（与稳定排序结果一致），不再为全部命中建立映射并整体排序。资料内容变化后立即使用新索引，不返回旧结果。
+- **备份与恢复（Windows）**：备份导出、预览、恢复的整理、序列化、解析、解密与密钥派生移到工作线程，导出改为异步写盘并保留独占新建。恢复写入改为跨文件事务：先把所有要写入的文件写成同目录临时文件并落盘，再逐个换入；任一步失败会逆序回滚已换入的文件（原先不存在的目标会被删除），回执中对应类别记为「未能写入本机存储」并把计数退回未跳过，内存中的收藏、足迹、搜索记录、密码本与脚本保持导入前的状态。
+- **备份与恢复（Android）**：导出、预览与恢复的合并计算移到后台工作线程，主线程只取当前资料快照；恢复提交前回主线程校验收藏、足迹、搜索记录与密码本的修订号，期间资料有变化会拒绝并提示重新导入。用户脚本文件与设置偏好作为同一个事务提交：先原子替换脚本文件，再提交偏好；偏好提交失败会把脚本文件恢复为导入前的内容（原先不存在的文件会被删除），失败时不改写内存中的任何资料。
+- 备份文件格式仍为 `mica-backup-v2`，与 0.8.0 及更早版本互导；本版本不改变界面布局、数据目录与权限模型。
 
 ## 界面改版、设置与无障碍（0.8.0）
 
@@ -168,7 +176,7 @@ npm run dist:win
 
 覆盖安装前请先正常退出 Mica。安装器会在调用旧版卸载程序前检查目标目录和已登记的旧安装目录，尝试打开主程序、两份 ASAR、内核及部分关键运行库，不会为此写文件或按进程名强制退出程序。如果出现「文件正被占用」，请按提示关闭正在使用该文件的应用，再点「重试」；不确定时可点「取消」。Win32 错误 `32` 表示共享冲突，即使文件还能读取，也可能不允许重命名。`5` 可能是权限或只读属性问题。静默安装预检失败时返回对应的非零错误码。预检不保证其他文件或后续步骤一定成功，不要手动删除安装目录或配置目录。Windows 构建工作流会在全新的托管运行器上实测首次安装、文件被占用时的安全退出、解除占用后的同版覆盖，以及测试配置文件是否保留。
 
-在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后工作流只创建**预发布草稿**（含 CI 开发包），正式版需要由维护者用持久 release 签名构建 `Mica-<version>-Android-arm64.apk`、核对校验和、完成覆盖安装与真机验收后再手动公开发布。`v0.7.0`、`v0.7.1` 已按此流程发布正式版；`0.7.2` 为后续开发版本（Windows 安装包未做代码签名，SmartScreen 提示按上文处理）。
+在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后工作流只创建**预发布草稿**（含 CI 开发包），正式版需要由维护者用持久 release 签名构建 `Mica-<version>-Android-arm64.apk`、核对校验和、完成覆盖安装与真机验收后再手动公开发布。`v0.7.0`、`v0.7.1`、`v0.8.0`、`v0.8.1` 已按此流程发布正式版；后续版本继续沿用同一流程（Windows 安装包未做代码签名，SmartScreen 提示按上文处理）。
 
 应用内检查更新**只读取 GitHub `/releases/latest` 稳定通道**，不会发现草稿或预发布。更新元数据必须属于本仓库精确 tag 发布页，并具有该版本、该平台的有效已上传安装包；缺包不会提示「可以升级」。Android `.dev` 开发包与生产包隔离，仅匹配 `-dev-Android-arm64.apk`，不会宣传生产 APK 可直接覆盖开发应用；即使存在新开发包，签名连续性仍须另外验证。
 
