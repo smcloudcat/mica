@@ -3435,18 +3435,22 @@ app.whenReady().then(async () => {
     Menu.setApplicationMenu(createMicaMenu());
     await initializePartition();
     createWindow();
-    await initializeTabs();
-    setInterval(() => { void runAutoSleep(); }, 30000);
-    startUserScriptPolling();
     state.proxy.coreAvailable = fs.existsSync(coreExecutable());
+    let dnsStartupNotice = "";
+    // Resolve custom DNS (or fall back cleanly) before restored session tabs start loading,
+    // so they never hit the previous session's stale proxy port.
     if (state.settings.dns) {
       try { state.settings.dns = await applyDnsSetting(state.settings.dns); }
       catch (error) {
         state.settings.dns = typeof error.fallbackDns === "string" ? error.fallbackDns : "";
         saveBrowserState();
-        notify("自定义 DNS 在当前网络不可用，已自动恢复为系统 DNS");
+        dnsStartupNotice = "自定义 DNS 在当前网络不可用，已自动恢复为系统 DNS";
       }
     }
+    await initializeTabs();
+    if (dnsStartupNotice) setTimeout(() => { if (shutdownPhase === "running") notify(dnsStartupNotice, true); }, 1500);
+    setInterval(() => { void runAutoSleep(); }, 30000);
+    startUserScriptPolling();
     emitSnapshot();
     if (powerSaveBlocker) {
       try {
