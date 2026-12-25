@@ -254,17 +254,19 @@ export function AndroidDrawer(props: AndroidDrawerProps) {
   );
 }
 
-/** 面板页头：Android 用「返回 + 标题」粘性页头；桌面/预览保留 eyebrow + 标题 + 关闭。 */
-export function PanelHeader({ title, android, onClose, children }: {
+/** 面板页头：Android 用「返回 + 标题」粘性页头；桌面/预览保留 eyebrow + 标题 + 关闭。设置二级页传入 onBack 逐级返回。 */
+export function PanelHeader({ title, android, onClose, onBack, backLabel = '返回设置', children }: {
   title: string;
   android: boolean;
   onClose: () => void;
+  onBack?: () => void;
+  backLabel?: string;
   children?: ReactNode;
 }) {
   if (android) {
     return (
       <div className="panel-header panel-header-android" data-testid="panel-header">
-        <IconButton label="返回" className="panel-back" data-testid="panel-back" onClick={onClose}>
+        <IconButton label={onBack ? backLabel : '返回'} className="panel-back" data-testid="panel-back" onClick={onBack ?? onClose}>
           <ArrowLeft size={20} />
         </IconButton>
         <h1>{title}<span>.</span></h1>
@@ -275,6 +277,11 @@ export function PanelHeader({ title, android, onClose, children }: {
   return (
     <div className="panel-header" data-testid="panel-header">
       <div>
+        {onBack && (
+          <button type="button" className="panel-back-link" data-testid="panel-back-link" onClick={onBack}>
+            <ArrowLeft size={15} aria-hidden="true" />{backLabel}
+          </button>
+        )}
         <span className="eyebrow">YOUR MICA, YOUR WAY</span>
         <h1>{title}<span>.</span></h1>
       </div>

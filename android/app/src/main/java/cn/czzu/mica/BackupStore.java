@@ -318,6 +318,22 @@ final class BackupStore {
         if (startRestored) next.add("startSettings",data.getAsJsonObject("startSettings"));
         return next;
     }
+    // Dry-run merge for the restore "预览差异" step; never mutates local data.
+    static JsonObject previewDiff(JsonObject current, JsonObject data) {
+        JsonObject plan = mergeBackup(current, data, null);
+        JsonObject out = new JsonObject();
+        out.add("added", plan.getAsJsonObject("added"));
+        out.add("duplicates", plan.getAsJsonObject("duplicates"));
+        out.add("capacity", plan.getAsJsonObject("capacity"));
+        out.addProperty("settings", plan.has("settings") && plan.get("settings").isJsonObject() ? plan.getAsJsonObject("settings").size() : 0);
+        out.addProperty("startSettings", plan.has("startSettingsRestored") && plan.get("startSettingsRestored").getAsBoolean() ? 1 : 0);
+        return out;
+    }
+    static boolean pickedForExport(JsonArray categories, String key) {
+        if (categories == null) return true;
+        for (JsonElement el : categories) if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString() && key.equals(el.getAsString())) return true;
+        return false;
+    }
     interface RowWriter { int write(String kind, JsonArray rows, int expected) throws Exception; }
 
     // The merge is only a plan. Publish counts after each independent write, never the rows.

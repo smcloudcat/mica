@@ -170,6 +170,8 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
   try {
     // A. Custom search template: preview validation, persistence and navigation.
     await clickText('.sidebar-bottom button', '设置');
+    await wait(`document.querySelector('[data-testid="settings-home"]')`);
+    await click('[data-testid="settings-group-browsing"]');
     await wait(`document.querySelector('[data-testid="search-engine"]')`);
     await setSelect('[data-testid="search-engine"]', 'custom');
     await wait(`document.querySelector('[data-testid="custom-search"]')`);
@@ -199,6 +201,8 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.ok(requests.includes('/search?q=orbit%20%E5%AE%9E%E9%AA%8C'), 'custom search hit the loopback template');
     await wait(`document.querySelector('.address-bar input')?.value === ${JSON.stringify(searched)}`);
     await clickText('.sidebar-bottom button', '设置');
+    await wait(`document.querySelector('[data-testid="settings-home"]')`);
+    await click('[data-testid="settings-group-browsing"]');
     await wait(`document.querySelector('[data-testid="clear-search-template"]')`);
     await click('[data-testid="clear-search-template"]');
     await waitState(() => state.settings.searchEngine === 'bing' && state.settings.searchTemplate === '' && (browserState().settings?.searchEngine ?? 'bing') === 'bing', 'search template cleared');
@@ -298,6 +302,8 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
 
     // E. Batch downloads: shared limit, pause/resume, samples, cleanup keeps files.
     await clickText('.sidebar-bottom button', '设置');
+    await wait(`document.querySelector('[data-testid="settings-home"]')`);
+    await click('[data-testid="settings-group-network"]');
     await wait(`document.querySelector('select[aria-label="整体下载限速"]')`);
     await setSelect('select[aria-label="整体下载限速"]', 128);
     await waitState(() => state.settings.downloadLimit === 128 && browserState().settings?.downloadLimit === 128, 'rate limit saved');

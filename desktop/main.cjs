@@ -2407,6 +2407,17 @@ async function getUpdate() {
   const bytes = await readBodyLimited(response, 1024 * 1024);
   return parseReleaseUpdate(JSON.parse(bytes.toString("utf8")), current);
 }
+// Dry-run merge against current local data for the restore "预览差异" step.
+function backupDiff(data) {
+  const plan = backupFormat.mergeBackup({
+    bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
+    credentials: state.credentials, scripts: userScripts,
+  }, data, backupFormat.CATEGORIES);
+  return {
+    added: plan.added, duplicates: plan.duplicates, capacity: plan.capacity,
+    settings: Object.keys(plan.settings || {}).length, startSettings: plan.startSettings ? 1 : 0,
+  };
+}
 async function dispatch(action, payload = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload))
     payload = {};
@@ -2731,13 +2742,15 @@ async function dispatch(action, payload = {}) {
       const encrypted = payload.encrypted === true;
       if (encrypted && state.credentialsLocked) throw new Error("密码本已锁定，无法导出完整备份；可先导出不含密码的普通备份");
       const passphrase = encrypted ? backupFormat.checkPassphrase(payload.passphrase) : undefined;
-      const doc = {
+      if (Array.isArray(payload.categories) && !payload.categories.some(key => backupFormat.CATEGORIES.includes(key)))
+        throw new Error("请至少选择一类要导出的数据");
+      const doc = backupFormat.exportDocument({
         version: app.getVersion(), exported: Date.now(),
         bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
         credentials: state.credentialsLocked ? [] : state.credentials,
         scripts: userScripts.map(scriptRecord),
         settings: state.settings, startSettings: payload.startSettings,
-      };
+      }, payload.categories);
       const data = backupFormat.buildBackup(doc, { encrypted });
       const text = encrypted ? backupFormat.encryptBackup(data, passphrase) : JSON.stringify(data);
       const dest = await backupIO.save(dialog, mainWindow, encrypted);
@@ -2755,13 +2768,15 @@ async function dispatch(action, payload = {}) {
       if (head?.format === backupFormat.ENCRYPTED_FORMAT) return { token, encrypted: true, needsPassphrase: true };
       try {
         const preview = backupFormat.parseBackup(raw);
-        return { token, encrypted: false, needsPassphrase: false, exported: preview.exported, counts: preview.counts };
+        return { token, encrypted: false, needsPassphrase: false, exported: preview.exported,
+          version: preview.data.version || '', counts: preview.counts, diff: backupDiff(preview.data) };
       } catch (error) { backupIO.clear(); throw error; }
     }
     case "previewBackup": {
       const raw = backupIO.take(payload.token, false);
       const preview = backupFormat.parseBackup(raw, payload.passphrase);
-      return { token: payload.token, encrypted: preview.encrypted, exported: preview.exported, counts: preview.counts };
+      return { token: payload.token, encrypted: preview.encrypted, exported: preview.exported,
+        version: preview.data.version || '', counts: preview.counts, diff: backupDiff(preview.data) };
     }
     case "applyBackup": {
       const raw = backupIO.take(payload.token, true);
@@ -3277,7 +3292,7 @@ async function featureTest() {
           await waitFor(mainWindow.webContents, "document.querySelector('[data-testid=\"more-settings\"]')", "more-menu-settings");
           await mainWindow.webContents.executeJavaScript("document.querySelector('[data-testid=\"more-settings\"]').click()");
         }
-        await waitFor(mainWindow.webContents, panel === "scripts" ? "document.querySelector('[data-testid=\"scripts-panel\"]')" : "document.querySelector('[data-testid=\"theme-light\"]')", `layout-panel-${panel}`);
+        await waitFor(mainWindow.webContents, panel === "scripts" ? "document.querySelector('[data-testid=\"scripts-panel\"]')" : "document.querySelector('[data-testid=\"settings-home\"]')", `layout-panel-${panel}`);
         const metrics = await mainWindow.webContents.executeJavaScript(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
           const selectors=['.app','.main-shell','.page-area','.panel-page'];
           const boxes=selectors.map(selector=>{const el=document.querySelector(selector),r=el.getBoundingClientRect();return {selector,width:Math.round(r.width),scrollWidth:el.scrollWidth,clientWidth:el.clientWidth,height:el.clientHeight,scrollHeight:el.scrollHeight};});

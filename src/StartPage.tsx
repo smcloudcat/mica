@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronUp, CircleHelp,
   Download, ImagePlus, LayoutGrid, Minus, Palette, Pencil, Plus, RotateCcw, Search, ShieldCheck,
@@ -26,6 +26,9 @@ type Props = {
   landscape: ReactNode;
   icons: Record<string, string>;
   onEditing?: (open: boolean) => void;
+  /** 设置页「在首页编辑」的深链：挂载后直接打开自定义首页对话框。 */
+  openCustomize?: boolean;
+  onCustomizeOpened?: () => void;
 };
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
 const tones: Record<string, string> = {
@@ -66,9 +69,14 @@ function Scene({ wallpaper, landscape }: { wallpaper: Wallpaper; landscape?: Rea
   </div>;
 }
 
-export function StartPage({ state, search, setSearch, navigate, switchTo, openPanel, invoke, greeting, landscape, icons, onEditing }: Props) {
+export function StartPage({ state, search, setSearch, navigate, switchTo, openPanel, invoke, greeting, landscape, icons, onEditing, openCustomize, onCustomizeOpened }: Props) {
   const [saved, setSaved] = useState(() => readStartSettings());
   const [draft, setDraft] = useState<StartSettings | null>(null);
+  useEffect(() => {
+    if (!openCustomize) return;
+    setDraft(saved);
+    onCustomizeOpened?.();
+  }, [openCustomize]);
   const { layout, wallpaper, links } = draft ?? saved;
   const close = useCallback(() => setDraft(null), []);
   const split = greeting.indexOf('，') + 1;

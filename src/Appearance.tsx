@@ -94,9 +94,9 @@ export function usePageBars(state: Snapshot, tab: Tab | undefined, documentKey: 
 export function MobileSettings({state,invoke}:{state:Snapshot;invoke:(action:string,payload:Record<string,unknown>)=>Promise<unknown>}) {
   if (state.platform !== 'android') return null;
   return <>{([
-    ['autoHide', '滚动时收起底栏', '普通网页向下滚动后收起，上滑或回到顶部展开。',state.settings.autoHide !== false],
-    ['edgeSwipe','边缘滑动前进或后退','从网页左缘向右滑返回，右缘向左滑前进。若与系统手势冲突请关闭。',!!state.settings.edgeSwipe],
-  ] as const).map(([key,title,hint,on]) => <div className="setting-row" key={key}>
+    ['autoHide', '滚动时收起底栏', '普通网页向下滚动后收起，上滑或回到顶部展开。',state.settings.autoHide !== false,'mobile-autohide'],
+    ['edgeSwipe','边缘滑动前进或后退','从网页左缘向右滑返回，右缘向左滑前进。若与系统手势冲突请关闭。',!!state.settings.edgeSwipe,'mobile-edgeswipe'],
+  ] as const).map(([key,title,hint,on,settingId]) => <div className="setting-row" data-setting-id={settingId} key={key}>
     <div><strong>{title}</strong><p>{hint}</p></div>
     <button type="button" role="switch" aria-label={title} aria-checked={on} className={`toggle ${on?'on':''}`}
       onClick={()=>void invoke('settings',{[key]:!on})}><i /></button>

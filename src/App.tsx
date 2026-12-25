@@ -13,18 +13,14 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
-  BookOpen,
-  Check,
   ChevronDown,
   ChevronRight,
   CircleHelp,
   Clock3,
-  Code2,
   Cloud,
   Copy,
   Download as DownloadIcon,
   Ellipsis,
-  ExternalLink,
   FolderOpen,
   Globe2,
   History,
@@ -67,7 +63,9 @@ import { MoreMenu, type MoreMenuItem } from "./MoreMenu";
 import { AndroidDrawer, PanelHeader, useMediaQuery, ANDROID_WIDE_QUERY } from "./AndroidShell";
 import LibraryPanel from "./LibraryPanel";
 import CredentialsPanel from "./CredentialsPanel";
-import BackupSettings from "./BackupSettings";
+import SettingsPanel, { SETTINGS_GROUP_TITLES, type SettingsRoute } from "./SettingsPanel";
+import MicaMark from "./MicaMark";
+import { DOWNLOAD_LIMITS, limitLabel } from "./download-limits";
 import { TabSidebar, TabOverview } from "./TabWorkspace";
 import { FindBar, PageTools, pageBinding, pageKey } from "./PageTools";
 import { StartPage } from './StartPage';
@@ -136,143 +134,6 @@ const date = (time: number) =>
     hour: "2-digit",
     minute: "2-digit",
   });
-const DOWNLOAD_LIMITS = [0, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
-const limitLabel = (kib: number) =>
-  kib === 0 ? "不限速" : kib >= 1024 ? `${kib / 1024} MB/s` : `${kib} KB/s`;
-function templateProblem(value: string) {
-  const template = value.trim();
-  if (!template) return "请填写搜索模板，例如 https://example.com/search?q=%s";
-  if (template.length > 2048) return "搜索模板过长";
-  if (/[\u0000-\u001f\u007f]/.test(template)) return "搜索模板包含无效字符";
-  if (template.split("%s").length !== 2)
-    return "搜索模板必须包含且仅包含一个 %s 占位符";
-  try {
-    const first = new URL(template.replace("%s", "mica"));
-    const second = new URL(template.replace("%s", "mica-test"));
-    if (
-      !["http:", "https:"].includes(first.protocol) ||
-      !first.hostname ||
-      first.username ||
-      first.password ||
-      first.origin !== second.origin
-    )
-      return "只允许不含用户名密码的 HTTP／HTTPS 地址，且 %s 不能位于域名中";
-  } catch {
-    return "搜索模板不是有效的网址";
-  }
-  return "";
-}
-function SleepSettings({
-  state,
-  invoke,
-}: {
-  state: Snapshot;
-  invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
-}) {
-  const saved = (state.settings.sleepAllow ?? []).join("\n");
-  const [draft, setDraft] = useState(saved);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  useEffect(() => { setDraft(saved); }, [saved]);
-  const enabled = state.settings.autoSleep === true;
-  const minutes = state.settings.autoSleepMinutes ?? 30;
-  const dirty = draft.trim() !== saved.trim();
-  async function saveAllow() {
-    if (busy) return;
-    setBusy(true);
-    setMessage("");
-    try {
-      const lines = draft.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-      const result = await invoke("settings", { sleepAllow: lines });
-      if (result !== undefined) {
-        setDraft(lines.join("\n"));
-        setMessage("已保存不休眠网站。");
-      }
-    } finally { setBusy(false); }
-  }
-  return (
-    <div className="setting-row sleep-settings">
-      <div>
-        <strong>自动休眠后台标签页</strong>
-        <p>离开后超过设定时间且未在播放声音、无表单或输入框时自动释放内存；固定标签始终不休眠。</p>
-        <details className="sleep-allow">
-          <summary>不休眠网站（{state.settings.sleepAllow?.length ?? 0}）</summary>
-          <textarea aria-label="不休眠网站" data-testid="sleep-allow" rows={3} value={draft} disabled={busy}
-            onChange={(event) => { setDraft(event.target.value); setMessage(""); }}
-            placeholder="每行一个域名，例如 mail.example.com" />
-          <button type="button" className="subtle" data-testid="sleep-allow-save" disabled={busy || !dirty}
-            onClick={() => void saveAllow()}>保存白名单</button>
-          {message && <p role="status">{message}</p>}
-        </details>
-      </div>
-      <div className="sleep-controls">
-        <select aria-label="自动休眠时间" data-testid="auto-sleep-minutes" value={minutes}
-          onChange={(event) => void invoke("settings", { autoSleepMinutes: Number(event.target.value) })}>
-          {[5, 15, 30, 60].map((n) => <option value={n} key={n}>{n} 分钟</option>)}
-        </select>
-        <button role="switch" aria-checked={enabled} aria-label="自动休眠后台标签页" data-testid="auto-sleep-toggle"
-          className={`toggle ${enabled ? "on" : ""}`} onClick={() => void invoke("settings", { autoSleep: !enabled })}><i /></button>
-      </div>
-    </div>
-  );
-}
-function DnsSettings({
-  state,
-  invoke,
-}: {
-  state: Snapshot;
-  invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
-}) {
-  const saved = state.settings.dns ?? "";
-  const [draft, setDraft] = useState(saved);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setDraft(saved); }, [saved]);
-  const dirty = draft.trim() !== saved;
-  const presets = [
-    { label: "系统默认", value: "" },
-    { label: "阿里加密 DNS", value: "https://dns.alidns.com/dns-query" },
-    { label: "腾讯加密 DNS", value: "https://doh.pub/dns-query" },
-    { label: "阿里 IP", value: "223.5.5.5" },
-    { label: "Cloudflare 加密", value: "https://cloudflare-dns.com/dns-query" },
-  ];
-  async function save(value: string) {
-    if (busy) return;
-    setBusy(true); setMessage(""); setFailed(false);
-    try {
-      await invoke("settings", { dns: value.trim() });
-      setMessage(value.trim()
-        ? "自定义 DNS 已启用（解析已实测通过）。"
-        : "已恢复系统 DNS。");
-    } catch (error) {
-      setFailed(true);
-      setMessage(error instanceof Error ? error.message : "自定义 DNS 无法启用，原网络未改变");
-    } finally { setBusy(false); }
-  }
-  return (
-    <div className="setting-row dns-setting-row">
-      <div>
-        <strong>自定义 DNS</strong>
-        <p>填写 1–3 个公网 IP 或加密 DNS 地址（https://...，逗号分隔），留空用系统 DNS。启用前会实测解析，不通则不切换并自动恢复原网络；部分网络限制 53 端口或直连不到 Cloudflare，推荐优先用加密 DNS。</p>
-        {message && <p role={failed ? "alert" : "status"} className={failed ? "dns-message-error" : "dns-message-ok"}>{message}</p>}
-      </div>
-      <div className="dns-controls">
-        <input type="text" aria-label="自定义 DNS" data-testid="dns-input" maxLength={500} autoComplete="off"
-          spellCheck={false} placeholder="如 https://dns.alidns.com/dns-query 或 223.5.5.5" value={draft} disabled={busy}
-          onChange={(event) => { setDraft(event.target.value); setMessage(""); setFailed(false); }} />
-        <button type="button" className="subtle" data-testid="dns-save" disabled={busy || !dirty}
-          onClick={() => void save(draft)}>{busy ? "测试中…" : "应用"}</button>
-        <div className="dns-presets">
-          {presets.map((preset) => (
-            <button key={preset.label} type="button" className="subtle" disabled={busy || preset.value === saved}
-              onClick={() => { setDraft(preset.value); void save(preset.value); }}>{preset.label}</button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
 function SpeedChart({ samples }: { samples?: number[] }) {
   const points = (samples ?? []).slice(-40);
   if (points.length < 2) return null;
@@ -293,175 +154,6 @@ function SpeedChart({ samples }: { samples?: number[] }) {
       <polygon points={`0,28 ${coords.join(" ")} 120,28`} />
       <polyline points={coords.join(" ")} />
     </svg>
-  );
-}
-function SearchSettings({
-  state,
-  invoke,
-}: {
-  state: Snapshot;
-  invoke: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
-}) {
-  const saved = state.settings.searchTemplate ?? "";
-  const [draft, setDraft] = useState(saved);
-  const [wantCustom, setWantCustom] = useState(false);
-  const [problem, setProblem] = useState("");
-  const input = useRef<HTMLInputElement>(null);
-  const active = state.settings.searchEngine === "custom";
-  const custom = active || wantCustom;
-  const dirty = draft.trim() !== saved.trim();
-  useEffect(() => {
-    setDraft(saved);
-  }, [saved]);
-  async function choose(engine: string) {
-    setProblem("");
-    if (engine === "custom") {
-      if (!saved) {
-        setWantCustom(true);
-        requestAnimationFrame(() => input.current?.focus());
-        return;
-      }
-      setWantCustom(true);
-      const result = await invoke("settings", { searchEngine: "custom" });
-      if (result === undefined && !active) setWantCustom(false);
-      return;
-    }
-    setWantCustom(false);
-    await invoke("settings", { searchEngine: engine });
-  }
-  async function saveTemplate() {
-    const error = templateProblem(draft);
-    if (error) {
-      setProblem(error);
-      input.current?.focus();
-      return;
-    }
-    setProblem("");
-    const template = draft.trim();
-    const result = await invoke(
-      "settings",
-      active
-        ? { searchTemplate: template }
-        : { searchEngine: "custom", searchTemplate: template },
-    );
-    if (result !== undefined) {
-      setWantCustom(false);
-      setDraft(template);
-    }
-  }
-  async function clearTemplate() {
-    const result = await invoke(
-      "settings",
-      active
-        ? { searchEngine: "bing", searchTemplate: "" }
-        : { searchTemplate: "" },
-    );
-    if (result !== undefined) {
-      setWantCustom(false);
-      setDraft("");
-      setProblem("");
-    }
-  }
-  return (
-    <>
-      <div className="setting-row">
-        <div>
-          <strong>默认搜索引擎</strong>
-          <p>从地址栏，发现更多。</p>
-        </div>
-        <select
-          aria-label="默认搜索引擎"
-          data-testid="search-engine"
-          value={custom ? "custom" : state.settings.searchEngine}
-          onChange={(event) => void choose(event.target.value)}
-        >
-          <option value="bing">Bing</option>
-          <option value="duckduckgo">DuckDuckGo</option>
-          <option value="custom">自定义</option>
-        </select>
-      </div>
-      {custom && (
-        <form
-          className="custom-search"
-          data-testid="custom-search"
-          autoComplete="off"
-          spellCheck={false}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveTemplate();
-          }}
-        >
-          <label>
-            自定义搜索模板
-            <input
-              ref={input}
-              aria-label="自定义搜索模板"
-              data-testid="search-template"
-              dir="ltr"
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              inputMode="url"
-              maxLength={2048}
-              placeholder="https://example.com/search?q=%s"
-              value={draft}
-              onChange={(event) => {
-                setDraft(event.target.value);
-                setProblem("");
-              }}
-            />
-          </label>
-          <p>
-            用 <code>%s</code> 代表搜索词，例如{" "}
-            <code>https://www.google.com/search?q=%s</code>
-            。只支持不含用户名密码的 HTTP／HTTPS 地址，%s 不能位于域名中。
-          </p>
-          {problem && (
-            <p
-              className="custom-search-error"
-              role="alert"
-              data-testid="search-template-error"
-            >
-              {problem}
-            </p>
-          )}
-          {wantCustom && !saved && !problem && (
-            <p className="custom-search-hint" role="status">
-              填写并保存后，地址栏就会使用自定义搜索。
-            </p>
-          )}
-          <div className="custom-search-actions">
-            {saved && (
-              <button
-                type="button"
-                className="subtle"
-                data-testid="clear-search-template"
-                onClick={() => void clearTemplate()}
-              >
-                清除模板
-              </button>
-            )}
-            <button
-              type="submit"
-              className="primary"
-              data-testid="save-search-template"
-              disabled={active && !dirty}
-            >
-              {active ? (dirty ? "保存模板" : "已启用") : "保存并启用"}
-            </button>
-          </div>
-        </form>
-      )}
-    </>
-  );
-}
-function MicaMark({ small = false }: { small?: boolean }) {
-  return (
-    <span className={`mica-mark ${small ? "small" : ""}`}>
-      <i />
-      <i />
-      <i />
-    </span>
   );
 }
 function IconButton({
@@ -607,6 +299,14 @@ export default function App() {
   const androidWide = android && wideAndroid;
   const androidDrawer = android && !wideAndroid;
   const [panel, setPanel] = useState<Panel>(null);
+  const [settingsRoute, setSettingsRoute] = useState<SettingsRoute>('home');
+  const [settingsQuery, setSettingsQuery] = useState('');
+  const [settingsFocus, setSettingsFocus] = useState('');
+  const [startAutoEdit, setStartAutoEdit] = useState(false);
+  const settingsBackRef = useRef<(() => boolean) | null>(null);
+  const settingsHomeScroll = useRef(0);
+  // 设置内的返回栈：从分组进入二级页（如 高级与关于 → 关于与版本）时逐层退回，而不是一步跳回首页。
+  const settingsStack = useRef<Array<{ route: SettingsRoute; focusId: string }>>([]);
   const [historyTab, setHistoryTab] = useState<'visits' | 'queries' | 'watch'>('visits');
   const [drawer, setDrawer] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
@@ -652,7 +352,6 @@ export default function App() {
   const overlayRef = useRef(overlay);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
-  const [developerConfirmation, setDeveloperConfirmation] = useState<"developer" | "usb" | null>(null);
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -662,13 +361,6 @@ export default function App() {
   const [downloadUrl, setDownloadUrl] = useState("");
   const [proxyFormOpen, setProxyFormOpen] = useState(false);
   const [selectedDownloads, setSelectedDownloads] = useState<string[]>([]);
-  const [update, setUpdate] = useState<{
-    available: boolean;
-    version?: string;
-    url?: string;
-    notes?: string;
-    message?: string;
-  } | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const busyLock = useRef(false);
@@ -698,7 +390,40 @@ export default function App() {
       }
     });
   }, [android]);
-  const dismissPanel = useCallback(() => { setPanel(null); restorePanelFocus(); }, [restorePanelFocus]);
+  const dismissPanel = useCallback(() => {
+    settingsBackRef.current = null;
+    settingsStack.current = [];
+    setSettingsRoute('home'); setSettingsFocus('');
+    setPanel(null); restorePanelFocus();
+  }, [restorePanelFocus]);
+  const openSettingsRoute = useCallback((route: SettingsRoute, focusId = '') => {
+    const page = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.panel-page') : null;
+    if (route === 'home') settingsStack.current = [];
+    else if (settingsRoute !== 'home' && route !== settingsRoute) {
+      settingsStack.current.push({ route: settingsRoute, focusId: settingsFocus });
+    }
+    if (settingsRoute === 'home' && route !== 'home' && page) settingsHomeScroll.current = page.scrollTop;
+    setSettingsRoute(route); setSettingsFocus(focusId);
+    if (page) {
+      if (route === 'home') requestAnimationFrame(() => { page.scrollTop = settingsHomeScroll.current; });
+      else page.scrollTop = 0;
+    }
+  }, [settingsRoute, settingsFocus]);
+  const goBackFromPanel = useCallback(() => {
+    if (panel === 'settings' && settingsRoute !== 'home') {
+      if (settingsBackRef.current?.()) return;
+      const prev = settingsStack.current.pop();
+      if (prev) {
+        const page = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.panel-page') : null;
+        if (page) page.scrollTop = 0;
+        setSettingsRoute(prev.route); setSettingsFocus(prev.focusId);
+        return;
+      }
+      openSettingsRoute('home');
+      return;
+    }
+    dismissPanel();
+  }, [panel, settingsRoute, dismissPanel, openSettingsRoute]);
   // Android 全屏面板打开时把焦点送进「返回」键，读屏与键盘不会停在面板背后的界面上。
   useLayoutEffect(() => {
     if (!panel || !android) return;
@@ -773,7 +498,7 @@ export default function App() {
           if (overlayRef.current === 'address') addressRef.current?.blur();
           else if (overlayRef.current === 'drawer') setDrawer(false);
           else if (overlayRef.current === 'more') setMoreOpen(false);
-          else if (overlayRef.current === 'panel') dismissPanel();
+          else if (overlayRef.current === 'panel') goBackFromPanel();
           else setFindPage("");
         } else if (event.command === "downloads" || event.command === "scripts" || event.command === "history" || event.command === "bookmarks") {
           addressRef.current?.blur();
@@ -791,7 +516,7 @@ export default function App() {
       alive = false;
       unsubscribe();
     };
-  }, [notify, dismissPanel]);
+  }, [notify, goBackFromPanel]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 4200);
@@ -803,7 +528,6 @@ export default function App() {
     setToast(previous => previous?.tabId === null ? previous : null);
     setSearch("");
     setDownloadUrl("");
-    setDeveloperConfirmation(null);
   }, [state.activeId]);
   useLayoutEffect(() => {
     // These drafts live above the panels, which can be closed during a tab switch.
@@ -822,9 +546,6 @@ export default function App() {
     document.documentElement.dataset.theme = resolvedTheme;
     document.documentElement.style.colorScheme = resolvedTheme;
   }, [resolvedTheme]);
-  useEffect(() => {
-    setDeveloperConfirmation(null);
-  }, [panel, state.settings.developerMode, state.settings.webDebugging]);
   useEffect(() => {
     // 更多菜单只属于当前页面：切页、开面板、开抽屉或开始输入地址时自动收起。
     setMoreOpen(false);
@@ -877,7 +598,7 @@ export default function App() {
         if (overlayRef.current === 'drawer') setDrawer(false);
         else if (overlayRef.current === 'more') setMoreOpen(false);
         else if (overlayRef.current === 'address') addressRef.current?.blur();
-        else dismissPanel();
+        else goBackFromPanel();
         return;
       }
       if (event.key === 'Escape' && finding && !overlayRef.current) {
@@ -933,7 +654,7 @@ export default function App() {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [invoke, active, home, finding, openFind, state, dismissPanel]);
+  }, [invoke, active, home, finding, openFind, state, goBackFromPanel]);
   const showTab = () => { setPanel(null); setDrawer(false); };
   const requestPrivate = () => state.privateAvailable ? void openPrivate() : openPanel('privacy');
   const openPrivate = async () => {
@@ -948,15 +669,21 @@ export default function App() {
     setSearch("");
     void invoke("navigate", { input: value, tabId: active.id });
   };
+  const customizeHome = () => {
+    if (!home) navigate('mica://newtab');
+    else { setPanel(null); setDrawer(false); }
+    setStartAutoEdit(true);
+  };
   const switchTo = async (item: import('./library').Suggestion) => {
     if (item.tabId && await invoke('switchTab', {id:item.tabId, expectedUrl:item.url, tabId:state.activeId}) !== undefined) showTab();
   };
   const newTab = async () => {
     if ((await invoke("newTab")) !== undefined) { setPanel(null); setDrawer(false); }
   };
-  const openPanel = (next: Panel, tab?: 'visits' | 'queries') => {
+  const openPanel = (next: Panel, tab?: 'visits' | 'queries', route?: SettingsRoute) => {
     addressRef.current?.blur();
     if (next === 'history') setHistoryTab(tab ?? 'visits');
+    if (next === 'settings') { setSettingsRoute(route ?? 'home'); setSettingsFocus(''); settingsStack.current = []; }
     const focus = typeof document !== 'undefined' ? document.activeElement : null;
     const fromSidebar = focus instanceof HTMLElement && !!focus.closest('.sidebar');
     if (panel !== next || tab) panelTrigger.current = focus instanceof HTMLElement && !(androidDrawer && fromSidebar) ? focus : null;
@@ -967,6 +694,7 @@ export default function App() {
   const openFromDrawer = (next: Exclude<Panel, null>) => {
     addressRef.current?.blur();
     if (next === 'history') setHistoryTab('visits');
+    if (next === 'settings') { setSettingsRoute('home'); setSettingsFocus(''); settingsStack.current = []; }
     panelTrigger.current = null;
     setPanel(next);
     setDrawer(false);
@@ -1372,7 +1100,7 @@ export default function App() {
           {home && !panel && !privateMode && active && (
             <StartPage key={active.id} state={state} search={search} setSearch={setSearch} navigate={navigate} switchTo={switchTo}
               openPanel={openPanel} invoke={invoke} greeting={greeting} landscape={<Landscape />}
-              icons={icons} onEditing={setStartEditing} />
+              icons={icons} onEditing={setStartEditing} openCustomize={startAutoEdit} onCustomizeOpened={() => setStartAutoEdit(false)} />
           )}
           {!home && !panel && active?.error && (
             <div className="page-error">
@@ -1392,7 +1120,12 @@ export default function App() {
           )}
           {panel && (
             <div className="panel-page" data-testid="panel-page">
-              <PanelHeader title={titles[panel]} android={android} onClose={dismissPanel} />
+              <PanelHeader
+                title={panel === 'settings' ? (settingsRoute === 'home' ? titles.settings : SETTINGS_GROUP_TITLES[settingsRoute]) : titles[panel]}
+                android={android}
+                onClose={dismissPanel}
+                onBack={panel === 'settings' && settingsRoute !== 'home' ? goBackFromPanel : undefined}
+              />
               {panel === "tabs" && <TabOverview state={state} icons={icons} invoke={invoke} onShowTab={showTab} onPrivate={requestPrivate} />}
               {panel === "tools" && active && <PageTools key={documentKey} state={state} tab={active} invoke={invoke}
                 openFind={openFind} back={showTab} clearIcon={clearIcon} />}
@@ -1678,335 +1411,26 @@ export default function App() {
                 />
               )}
               {panel === "settings" && (
-                <>
-                  <p className="panel-description">
-                    不必适应浏览器，让 Mica 适应你。
-                  </p>
-                  <div className="settings-card">
-                    <h3>
-                      <SlidersHorizontal size={18} />
-                      外观与日常
-                    </h3>
-                    <div className="setting-row theme-setting-row">
-                      <div>
-                        <strong>界面主题</strong>
-                        <p>影响浏览器界面与支持配色偏好的网站，不强制所有网页变暗。</p>
-                      </div>
-                      <div className="segmented" role="group" aria-label="界面主题" data-testid="theme-options">
-                        {(["light", "dark", "system"] as const).map(
-                          (theme, i) => (
-                            <button
-                              className={
-                                state.settings.theme === theme ? "active" : ""
-                              }
-                              key={theme}
-                              aria-pressed={state.settings.theme === theme}
-                              aria-label={["日间", "夜间", "跟随系统"][i]}
-                              data-testid={`theme-${theme}`}
-                              onClick={() => void invoke("settings", { theme })}
-                            >
-                              {
-                                [
-                                  <Sun size={14} />,
-                                  <Moon size={14} />,
-                                  <Settings2 size={14} />,
-                                ][i]
-                              }
-                              {["日间", "夜间", "跟随系统"][i]}
-                            </button>
-                          ),
-                        )}
-                      </div>
-                    </div>
-                    <SearchSettings state={state} invoke={invoke} />
-                    <div className="setting-row">
-                      <div>
-                        <strong>每个任务的下载连接数</strong>
-                        <p>服务器不支持分段时自动使用单连接。</p>
-                      </div>
-                      <select
-                        aria-label="下载连接数"
-                        value={state.settings.connections}
-                        onChange={(event) =>
-                          void invoke("settings", {
-                            connections: Number(event.target.value),
-                          })
-                        }
-                      >
-                        {[2, 4, 8, 16].map((n) => (
-                          <option value={n} key={n}>
-                            {n} 个连接
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="setting-row">
-                      <div>
-                        <strong>整体下载限速</strong>
-                        <p>限制所有下载任务合计速度；下载中心也可随时调整。</p>
-                      </div>
-                      <select
-                        aria-label="整体下载限速"
-                        value={downloadLimit}
-                        onChange={(event) =>
-                          void invoke("settings", {
-                            downloadLimit: Number(event.target.value),
-                          })
-                        }
-                      >
-                        {DOWNLOAD_LIMITS.map((value) => (
-                          <option value={value} key={value}>
-                            {limitLabel(value)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <DnsSettings state={state} invoke={bridge.invoke} />
-                    <MobileSettings state={state} invoke={invoke} />
-                    <div className="setting-row">
-                      <div>
-                        <strong>恢复上次的标签页</strong>
-                        <p>下次启动，从离开的地方继续。</p>
-                      </div>
-                      <button
-                        role="switch"
-                        aria-checked={state.settings.restoreSession}
-                        aria-label="恢复上次的标签页"
-                        className={`toggle ${state.settings.restoreSession ? "on" : ""}`}
-                        onClick={() =>
-                          void invoke("settings", {
-                            restoreSession: !state.settings.restoreSession,
-                          })
-                        }
-                      >
-                        <i />
-                      </button>
-                    </div>
-                    <div className="setting-row">
-                      <div>
-                        <strong>继续观看</strong>
-                        <p>记住普通网页里视频的播放进度，在「浏览足迹 → 继续观看」里接着看；当前 {watch.rows.length} 条。</p>
-                      </div>
-                      <button
-                        role="switch"
-                        aria-checked={watch.enabled}
-                        aria-label="继续观看"
-                        data-testid="watch-setting"
-                        className={`toggle ${watch.enabled ? "on" : ""}`}
-                        onClick={() => {
-                          if (watch.enabled && watch.rows.length && !confirm("关闭并清空全部观看进度？")) return;
-                          watch.settings(!watch.enabled);
-                        }}
-                      >
-                        <i />
-                      </button>
-                    </div>
-                    <SleepSettings state={state} invoke={invoke} />
-                  </div>
-                  <div className="settings-card">
-                    <h3><Shield size={18} />隐私与广告拦截</h3>
-                    <div className="setting-row">
-                      <div>
-                        <strong>{state.adBlock.enabled ? "已开启广告拦截" : "已关闭广告拦截"}</strong>
-                        <p>{hasPrivateTabs && state.platform === "android" ? "有无痕页打开，关闭全部无痕页后才能开启 Android 调试。" : "管理自定义规则、网站白名单和无痕标签。"}</p>
-                      </div>
-                      <button type="button" className="subtle" onClick={() => openPanel("privacy")}>管理隐私</button>
-                    </div>
-                  </div>
-                  <div className="settings-card">
-                    <h3><Puzzle size={18} />插件与用户脚本</h3>
-                    <div className="setting-row scripts-setting-row">
-                      <div>
-                        <strong>{state.scripts.length} 个脚本 · {state.scripts.filter((script) => script.enabled).length} 个已启用</strong>
-                        <p>轻量页面脚本，非 Chrome 扩展。安装前请审阅源码与匹配范围。</p>
-                      </div>
-                      <button type="button" className="subtle" data-testid="settings-open-scripts" onClick={() => openPanel("scripts")}>
-                        管理用户脚本<ChevronRight size={14} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="settings-card developer-card">
-                    <h3><Code2 size={18} />开发者工具</h3>
-                    <div className="setting-row">
-                      <div>
-                        <strong>开发者模式</strong>
-                        <p>默认关闭。允许本机诊断当前网页，不授予脚本原生权限。</p>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={state.settings.developerMode}
-                        aria-label="开发者模式"
-                        data-testid="developer-mode-toggle"
-                        className={`toggle ${state.settings.developerMode ? "on" : ""}`}
-                        disabled={!!busy}
-                        onClick={() => {
-                          if (state.settings.developerMode) {
-                            setDeveloperConfirmation(null);
-                            void run("developer", async () => {
-                              await invoke("settings", { developerMode: false, webDebugging: false });
-                            });
-                          } else setDeveloperConfirmation("developer");
-                        }}
-                      ><i /></button>
-                    </div>
-                    {developerConfirmation === "developer" && (
-                      <div className="developer-confirmation" role="group" aria-labelledby="developer-warning-title" data-testid="developer-confirmation">
-                        <strong id="developer-warning-title">仅向你信任的本机诊断工具开放</strong>
-                        <p>开发者工具可以读取、修改网页内容、执行 JavaScript，并可能查看登录会话和敏感数据。不要按陌生人的指示粘贴或执行代码。Android 的 USB WebView 调试需要在下方单独授权。</p>
-                        <div>
-                          <button type="button" className="subtle" disabled={!!busy} onClick={() => setDeveloperConfirmation(null)}>取消</button>
-                          <button type="button" className="primary" data-testid="developer-confirm-enable" disabled={!!busy} onClick={() => void run("developer", async () => {
-                            await invoke("settings", { developerMode: true });
-                            setDeveloperConfirmation(null);
-                          })}>了解并开启开发者模式</button>
-                        </div>
-                      </div>
-                    )}
-                    {state.platform === "android" ? (
-                      <>
-                        <div className="setting-row usb-debug-row">
-                          <div>
-                            <strong>允许 USB WebView 调试（本次会话）</strong>
-                            <p>仅开发者模式可用。应用进入后台或重启时自动关闭。</p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={state.settings.webDebugging}
-                            aria-label="允许 USB WebView 调试（本次会话）"
-                            data-testid="web-debugging-toggle"
-                            className={`toggle ${state.settings.webDebugging ? "on" : ""}`}
-                            disabled={!!busy || !state.settings.developerMode || debugBlocked}
-                            title={debugBlocked ? "请等待无痕页完全关闭" : undefined}
-                            onClick={() => {
-                              if (state.settings.webDebugging) {
-                                setDeveloperConfirmation(null);
-                                void run("usb", async () => { await invoke("settings", { webDebugging: false }); });
-                              } else setDeveloperConfirmation("usb");
-                            }}
-                          ><i /></button>
-                        </div>
-                        {developerConfirmation === "usb" && state.settings.developerMode && (
-                          <div className="developer-confirmation" role="group" aria-labelledby="usb-warning-title" data-testid="web-debugging-confirmation">
-                            <strong id="usb-warning-title">所有 WebView 都可能被检查</strong>
-                            <p>Android 调试开关作用于整个应用：包括浏览器界面、全部网页和登录会话，可能暴露页面内容、存储及敏感数据。请仅连接你信任并授权 USB 调试的电脑，使用后立即关闭。</p>
-                            <div>
-                              <button type="button" className="subtle" disabled={!!busy} onClick={() => setDeveloperConfirmation(null)}>取消</button>
-                              <button type="button" className="primary" data-testid="web-debugging-confirm-enable" disabled={!!busy} onClick={() => void run("usb", async () => {
-                                await invoke("settings", { webDebugging: true });
-                                setDeveloperConfirmation(null);
-                              })}>仅本次会话允许调试</button>
-                            </div>
-                          </div>
-                        )}
-                        <div className="setting-row developer-inspect-row">
-                          <div>
-                            <strong>通过可信电脑检查网页</strong>
-                            <p>连接 USB 后，在电脑 Chromium 浏览器中打开 chrome://inspect/#devices；需要手机的开发者选项与 USB 调试授权。</p>
-                          </div>
-                          <button type="button" className="subtle" data-testid="open-devtools" disabled={!!busy || !state.settings.developerMode} onClick={() => void run("inspect", async () => { await invoke("openDevTools"); })}>
-                            <Code2 size={15} />查看检查说明
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="setting-row developer-inspect-row">
-                        <div>
-                          <strong>检查当前网页</strong>
-                          <p>只打开当前 HTTP(S) 网页的 DevTools，不检查浏览器界面。{!inspectablePage ? "请先打开一个普通网页。" : "仅限本机诊断使用。"}</p>
-                        </div>
-                        <button type="button" className="subtle" data-testid="open-devtools" disabled={!!busy || !state.settings.developerMode || !inspectablePage} onClick={() => void run("inspect", async () => { await invoke("openDevTools"); })}>
-                          <Code2 size={15} />检查当前网页
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <BackupSettings state={state} invoke={bridge.invoke} readOnly={privateMode} />
-                  <div className="settings-card about-card">
-                    <div className="about-brand">
-                      <MicaMark />
-                      <div>
-                        <h2>
-                          Mica<span>.</span>
-                        </h2>
-                        <p>
-                          让浏览，轻一点。{" "}
-                          <span>v{state.version}{isPreview ? ' · Preview' : state.platform === 'android' && state.version.includes('-dev') ? ' · Dev' : ''}</span>
-                        </p>
-                      </div>
-                    </div>
-                    <div className="about-description">
-                      Windows 使用 Chromium，Android 使用系统
-                      WebView。界面共享，体验一致。这个项目还在成长，尚不是经过安全审计的生产级浏览器。
-                    </div>
-                    <div className="update-row">
-                      <div>
-                        <strong>检查新版本</strong>
-                        <p>
-                          {update
-                            ? update.message || (update.available
-                              ? `发现新版本 ${update.version}`
-                              : "当前已是最新正式版本")
-                            : "通过 GitHub Releases 稳定通道检查；预览草稿不参与更新"}
-                        </p>
-                      </div>
-                      <button
-                        className="subtle"
-                        disabled={!!busy}
-                        onClick={() =>
-                          void run("update", async () => {
-                            const result = await invoke("checkUpdate");
-                            if (result) setUpdate(result as typeof update);
-                          })
-                        }
-                      >
-                        {busy === "update" ? (
-                          <LoaderCircle size={15} className="spin" />
-                        ) : (
-                          <RefreshCw size={15} />
-                        )}
-                        检查更新
-                      </button>
-                    </div>
-                    {update?.available && (
-                      <div className="update-banner">
-                        <span>
-                          新版本准备好了，升级前会打开官方发布页，由你确认。
-                        </span>
-                        <button
-                          className="primary"
-                          onClick={() =>
-                            void invoke("openRelease", { url: update.url })
-                          }
-                        >
-                          前往更新 <ExternalLink size={14} />
-                        </button>
-                      </div>
-                    )}
-                    <div className="about-links">
-                      <button
-                        onClick={() =>
-                          void invoke("openExternal", {
-                            url: "https://github.com/smcloudcat/mica",
-                          })
-                        }
-                      >
-                        <BookOpen size={15} />
-                        开源仓库
-                        <ArrowUpRight size={13} />
-                      </button>
-                      <span>GPL-3.0 · 不含遥测与广告</span>
-                    </div>
-                  </div>
-                  <div className="info-note">
-                    <CircleHelp size={16} />
-                    <span>
-                      支持本机密码本和用户脚本，不支持 Chrome 扩展或账号同步。
-                      {state.platform === 'windows' && 'Windows 安装包未配置代码签名，首次运行可能触发 SmartScreen。'}
-                    </span>
-                  </div>
-                </>
+                <SettingsPanel
+                  state={state}
+                  invoke={invoke}
+                  invokeRaw={bridge.invoke}
+                  route={settingsRoute}
+                  query={settingsQuery}
+                  focusId={settingsFocus}
+                  privateMode={privateMode}
+                  watch={{ rows: watch.rows.length, enabled: watch.enabled, settings: watch.settings }}
+                  isPreview={isPreview}
+                  backRef={settingsBackRef}
+                  onRoute={openSettingsRoute}
+                  onQuery={setSettingsQuery}
+                  onOpenPanel={(next) => openPanel(next)}
+                  onOpenPrivate={openPrivate}
+                  onCustomizeHome={customizeHome}
+                  inspectable={inspectablePage}
+                  debugBlocked={debugBlocked}
+                  hasPrivateTabs={hasPrivateTabs}
+                />
               )}
             </div>
           )}

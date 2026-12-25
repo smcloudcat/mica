@@ -349,6 +349,9 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       await clickVisible('[data-testid="more-menu-button"]');
       await wait(`document.querySelector('[data-testid="more-menu"]')`);
       await clickVisible('[data-testid="more-settings"]');
+      await wait(`document.querySelector('[data-testid="settings-home"]')`);
+      await clickVisible('[data-testid="settings-group-migration"]');
+      await wait(`document.querySelector('[data-testid="backup-settings"]')`);
       await backupClick('export-plain');
       await wait(`document.querySelector('[data-testid="backup-message"]')?.textContent.includes('已导出')`);
       const plain = JSON.parse(fs.readFileSync(plainFile,'utf8'));

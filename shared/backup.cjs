@@ -142,6 +142,23 @@ function buildBackup(doc, { encrypted = false } = {}) {
   return data;
 }
 
+// Keep only the categories the user picked for export. An omitted list keeps
+// every category (older callers); an empty or unknown-only list keeps nothing.
+function exportDocument(doc, categories) {
+  const pick = new Set(Array.isArray(categories)
+    ? categories.filter(k => CATEGORIES.includes(k)) : CATEGORIES);
+  return {
+    ...doc,
+    bookmarks: pick.has('bookmarks') ? doc.bookmarks : [],
+    history: pick.has('history') ? doc.history : [],
+    searchQueries: pick.has('searchQueries') ? doc.searchQueries : [],
+    credentials: pick.has('credentials') ? doc.credentials : [],
+    scripts: pick.has('scripts') ? doc.scripts : [],
+    settings: pick.has('settings') ? doc.settings : {},
+    startSettings: pick.has('startSettings') ? doc.startSettings : null,
+  };
+}
+
 function encryptBackup(plain, passphrase) {
   checkPassphrase(passphrase);
   const bytes = Buffer.from(typeof plain === 'string' ? plain : JSON.stringify(plain), 'utf8');
@@ -254,6 +271,6 @@ function mergeBackup(current, data, categories = CATEGORIES) {
 module.exports = {
   BACKUP_FORMAT, ENCRYPTED_FORMAT, MAX_BACKUP_BYTES, MAX_PLAIN_BYTES,
   ITERATIONS, MIN_PASSPHRASE, MAX_PASSPHRASE, CATEGORIES,
-  checkPassphrase, buildBackup, encryptBackup, decryptBackup, parseBackup, mergeBackup,
+  checkPassphrase, buildBackup, exportDocument, encryptBackup, decryptBackup, parseBackup, mergeBackup,
   normalizeSettings, normalizeStartSettings,
 };

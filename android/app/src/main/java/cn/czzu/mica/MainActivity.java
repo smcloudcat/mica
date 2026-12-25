@@ -1179,7 +1179,7 @@ public final class MainActivity extends Activity {
     private String pickerRequest, pickerTab;
     private long pickerRevision, pickerStarted;
     private boolean pickerExport, pickerBackupEncrypted;
-    private String pickerBackupPassphrase = "", pickerBackupStartSettings = "";
+    private String pickerBackupPassphrase = "", pickerBackupStartSettings = "", pickerBackupCategories = "";
     private final BackupStore.Selection backupSelection = new BackupStore.Selection();
     private void chooseWallpaper(JsonObject payload, String request) {
         Tab tab = active();
@@ -1213,10 +1213,17 @@ public final class MainActivity extends Activity {
             });
         });
     }
+    private static boolean knownBackupCategory(JsonArray categories) {
+        for (JsonElement el : categories)
+            if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString() && BackupStore.CATEGORIES.contains(el.getAsString())) return true;
+        return false;
+    }
     private void exportBackupAsync(JsonObject payload, String request) {
         boolean encrypted = payload.has("encrypted") && payload.get("encrypted").isJsonPrimitive() && payload.get("encrypted").getAsBoolean();
         String pass = encrypted ? BackupStore.checkPassphrase(string(payload,"passphrase","")) : "";
         if (encrypted && credentialsLocked) throw new IllegalStateException("密码本已锁定，无法导出完整备份；可先导出不含密码的普通备份");
+        JsonArray exportCategories = payload.has("categories") && payload.get("categories").isJsonArray() ? payload.getAsJsonArray("categories") : null;
+        if (exportCategories != null && !knownBackupCategory(exportCategories)) throw new IllegalStateException("请至少选择一类要导出的数据");
         if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/json");
@@ -1226,8 +1233,9 @@ public final class MainActivity extends Activity {
         pickerBackupEncrypted = encrypted; pickerBackupPassphrase = pass;
         pickerBackupStartSettings = payload.has("startSettings") && payload.get("startSettings").isJsonObject()
             ? payload.getAsJsonObject("startSettings").toString() : "";
+        pickerBackupCategories = exportCategories == null ? "" : exportCategories.toString();
         try { startActivityForResult(intent, BACKUP_DOCUMENT); }
-        catch (RuntimeException ex) { pickerRequest = null; pickerBackupPassphrase = ""; throw new IllegalStateException("无法打开系统文件选择器"); }
+        catch (RuntimeException ex) { pickerRequest = null; pickerBackupPassphrase = ""; pickerBackupCategories = ""; throw new IllegalStateException("无法打开系统文件选择器"); }
     }
     private void pickBackupFileAsync(JsonObject payload, String request) {
         if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
@@ -1235,43 +1243,64 @@ public final class MainActivity extends Activity {
         intent.setType("application/json");
         pickerCode = BACKUP_DOCUMENT; pickerRequest = request; pickerTab = activeId; pickerRevision = bookmarkRevision;
         pickerStarted = android.os.SystemClock.elapsedRealtime(); pickerExport = false; pickerBackupEncrypted = false;
-        pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
+        pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
         try { startActivityForResult(intent, BACKUP_DOCUMENT); }
         catch (RuntimeException ex) { pickerRequest = null; throw new IllegalStateException("无法打开系统文件选择器"); }
     }
-    private JsonObject backupDocument(String startJson) {
+    private JsonObject backupDocument(String startJson, boolean encrypted, String categoriesJson) {
+        JsonArray categories = null;
+        if (categoriesJson != null && !categoriesJson.isEmpty()) {
+            try { categories = SafeHttp.JSON.fromJson(categoriesJson, JsonArray.class); } catch (Exception ignored) {}
+        }
         JsonObject doc = new JsonObject();
         doc.addProperty("version",BuildConfig.VERSION_NAME);
         doc.addProperty("exported",System.currentTimeMillis());
-        doc.add("bookmarks",SafeHttp.JSON.toJsonTree(bookmarks));
-        doc.add("history",SafeHttp.JSON.toJsonTree(history));
-        doc.add("searchQueries",SafeHttp.JSON.toJsonTree(searchQueries));
-        doc.add("credentials",credentialsLocked ? new JsonArray() : SafeHttp.JSON.toJsonTree(credentials));
+        doc.add("bookmarks",BackupStore.pickedForExport(categories,"bookmarks") ? SafeHttp.JSON.toJsonTree(bookmarks) : new JsonArray());
+        doc.add("history",BackupStore.pickedForExport(categories,"history") ? SafeHttp.JSON.toJsonTree(history) : new JsonArray());
+        doc.add("searchQueries",BackupStore.pickedForExport(categories,"searchQueries") ? SafeHttp.JSON.toJsonTree(searchQueries) : new JsonArray());
+        doc.add("credentials",encrypted && !credentialsLocked && BackupStore.pickedForExport(categories,"credentials")
+            ? SafeHttp.JSON.toJsonTree(credentials) : new JsonArray());
         JsonArray scripts = new JsonArray();
-        File file = new File(getFilesDir(),"userscripts.json");
-        if (file.isFile() && file.length() <= UserScripts.STORAGE_LIMIT) {
-            try (java.io.Reader reader = new java.io.FileReader(file,StandardCharsets.UTF_8)) {
-                JsonArray stored = SafeHttp.JSON.fromJson(reader,JsonArray.class);
-                if (stored != null) scripts = stored;
-            } catch (Exception ignored) {}
+        if (BackupStore.pickedForExport(categories,"scripts")) {
+            File file = new File(getFilesDir(),"userscripts.json");
+            if (file.isFile() && file.length() <= UserScripts.STORAGE_LIMIT) {
+                try (java.io.Reader reader = new java.io.FileReader(file,StandardCharsets.UTF_8)) {
+                    JsonArray stored = SafeHttp.JSON.fromJson(reader,JsonArray.class);
+                    if (stored != null) scripts = stored;
+                } catch (Exception ignored) {}
+            }
         }
         doc.add("scripts",scripts);
-        doc.add("settings",SafeHttp.JSON.toJsonTree(settings));
-        if (startJson != null && !startJson.isEmpty()) {
+        doc.add("settings",BackupStore.pickedForExport(categories,"settings") ? SafeHttp.JSON.toJsonTree(settings) : new JsonObject());
+        if (BackupStore.pickedForExport(categories,"startSettings") && startJson != null && !startJson.isEmpty()) {
             try { doc.add("startSettings",SafeHttp.JSON.fromJson(startJson,JsonObject.class)); } catch (Exception ignored) {}
         }
         return doc;
     }
+    private JsonObject currentBackupDoc() {
+        JsonObject current = new JsonObject();
+        current.add("bookmarks",SafeHttp.JSON.toJsonTree(bookmarks));
+        current.add("history",SafeHttp.JSON.toJsonTree(history));
+        current.add("searchQueries",SafeHttp.JSON.toJsonTree(searchQueries));
+        current.add("credentials",SafeHttp.JSON.toJsonTree(credentials));
+        current.add("scripts",SafeHttp.JSON.toJsonTree(userScripts.snapshot()));
+        return current;
+    }
     private void previewBackupAsync(JsonObject payload, String request) {
         String token = string(payload,"token",""), pass = string(payload,"passphrase","");
+        final JsonObject current = currentBackupDoc();
         operations.execute(() -> {
             try {
                 String raw;
                 synchronized (backupSelection) { raw = backupSelection.take(token,false,System.currentTimeMillis()); }
                 JsonObject preview = BackupStore.parseBackup(raw,pass.isEmpty() ? null : pass);
+                JsonObject data = preview.getAsJsonObject("data");
                 JsonObject out = new JsonObject();
                 out.addProperty("token",token); out.addProperty("encrypted",preview.get("encrypted").getAsBoolean());
-                out.addProperty("exported",preview.get("exported").getAsLong()); out.add("counts",preview.getAsJsonObject("counts"));
+                out.addProperty("exported",preview.get("exported").getAsLong());
+                out.addProperty("version", data.has("version") && data.get("version").isJsonPrimitive() ? data.get("version").getAsString() : "");
+                out.add("counts",preview.getAsJsonObject("counts"));
+                out.add("diff", BackupStore.previewDiff(current, data));
                 reply(request,out,null);
             } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
         });
@@ -1288,12 +1317,7 @@ public final class MainActivity extends Activity {
             } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); return; }
             main.post(() -> {
                 try {
-                    JsonObject current = new JsonObject();
-                    current.add("bookmarks",SafeHttp.JSON.toJsonTree(bookmarks));
-                    current.add("history",SafeHttp.JSON.toJsonTree(history));
-                    current.add("searchQueries",SafeHttp.JSON.toJsonTree(searchQueries));
-                    current.add("credentials",SafeHttp.JSON.toJsonTree(credentials));
-                    current.add("scripts",SafeHttp.JSON.toJsonTree(userScripts.snapshot()));
+                    JsonObject current = currentBackupDoc();
                     JsonObject merged = BackupStore.mergeBackup(current,data,categories);
                     applyBackupOnMain(request,merged,categories);
                 } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
@@ -1417,7 +1441,7 @@ public final class MainActivity extends Activity {
                     try { completeDocumentPicker(code, result, selected); }
                     catch (RuntimeException failure) {
                         String pending = pickerRequest; pickerRequest = null;
-                        pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
+                        pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
                         if (pending != null) reply(pending,null,SafeHttp.error(failure));
                     }
                 });
@@ -1429,7 +1453,10 @@ public final class MainActivity extends Activity {
     }
     private void completeDocumentPicker(int code, int result, Uri target) {
         String request = pickerRequest; pickerRequest = null;
-        pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
+        // Capture the picker fields before clearing them: the backup branch still needs them.
+        final boolean exporting = pickerExport, encrypted = pickerBackupEncrypted;
+        final String pass = pickerBackupPassphrase, startJson = pickerBackupStartSettings, categoriesJson = pickerBackupCategories;
+        pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
         if (result == RESULT_CANCELED) { reply(request,null,null); return; }
         if (result != RESULT_OK || target == null || !"content".equals(target.getScheme())
                 || target.getAuthority() == null || target.getAuthority().isBlank() || target.getUserInfo() != null
@@ -1445,14 +1472,13 @@ public final class MainActivity extends Activity {
             decodeWallpaper(request,target); return;
         }
         if (code == BACKUP_DOCUMENT) {
-            final boolean exporting = pickerExport, encrypted = pickerBackupEncrypted;
-            final String pass = pickerBackupPassphrase, startJson = pickerBackupStartSettings;
+            final JsonObject current = currentBackupDoc();
             if (!foreground || active() == null || active().isPrivate || !pickerTab.equals(activeId)
                     || pickerRevision != bookmarkRevision || android.os.SystemClock.elapsedRealtime() - pickerStarted >= 300000L) {
                 synchronized (backupSelection) { backupSelection.clear(); }
                 reply(request,null,"列表已变化或操作已过期，请重新选择"); return;
             }
-            JsonObject doc = exporting ? backupDocument(startJson) : null;
+            JsonObject doc = exporting ? backupDocument(startJson, encrypted, categoriesJson) : null;
             operations.execute(() -> {
                 try {
                     if (exporting) {
@@ -1490,8 +1516,12 @@ public final class MainActivity extends Activity {
                             out.addProperty("encrypted",true); out.addProperty("needsPassphrase",true);
                         } else {
                             JsonObject preview = BackupStore.parseBackup(text,null);
+                            JsonObject previewData = preview.getAsJsonObject("data");
                             out.addProperty("encrypted",false); out.addProperty("needsPassphrase",false);
-                            out.addProperty("exported",preview.get("exported").getAsLong()); out.add("counts",preview.getAsJsonObject("counts"));
+                            out.addProperty("exported",preview.get("exported").getAsLong());
+                            out.addProperty("version", previewData.has("version") && previewData.get("version").isJsonPrimitive() ? previewData.get("version").getAsString() : "");
+                            out.add("counts",preview.getAsJsonObject("counts"));
+                            out.add("diff", BackupStore.previewDiff(current, previewData));
                         }
                         reply(request,out,null);
                     }
@@ -2338,7 +2368,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         synchronized (backupSelection) { backupSelection.clear(); }
-        pickerRequest = null; pickerBackupPassphrase = ""; pickerBackupStartSettings = "";
+        pickerRequest = null; pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (externalDialog != null) externalDialog.dismiss();
         if (pageSave != null) pageSave.cancel();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> proxy.shutdown()); operations.shutdown();

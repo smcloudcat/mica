@@ -232,15 +232,23 @@ public final class MicaInstrumentation extends Instrumentation {
                 note("MIHOMO_PROCESS_AND_WEBVIEW_PROXY_OK (dummy node, outbound connectivity not asserted)");
                 invoke("disconnectProxy","{}");
             }
-            evaluate(chrome,"document.querySelector('[aria-label=\"连接与订阅\"]').click()");
+            evaluate(chrome,"(()=>{const more=document.querySelector('[data-testid=\"mobile-more\"]');if(more&&more.offsetParent!==null){more.click();return 'drawer';}const trigger=document.querySelector('[data-testid=\"more-menu-button\"]');if(trigger&&trigger.offsetParent!==null){trigger.click();return 'menu';}return '';})()");
+            await("proxy entry visible","!!document.querySelector('[data-testid=\"drawer-proxy\"]')||!!document.querySelector('[data-testid=\"more-proxy\"]')",4000);
+            evaluate(chrome,"(document.querySelector('[data-testid=\"drawer-proxy\"]')||document.querySelector('[data-testid=\"more-proxy\"]')).click()");
             await("proxy panel","document.querySelector('.proxy-status')!==null",5000); screenshot("connection");
-            evaluate(chrome,"document.querySelector('[aria-label=\"返回浏览\"]').click()");
+            evaluate(chrome,"document.querySelector('[data-testid=\"panel-back\"]').click()");
             invoke("removeProfile","{\"id\":\""+profileId+"\"}"); note("SECURITY_BOUNDARIES_OK");
             String downloadId = invoke("download","{\"url\":\"https://example.com/\"}").getAsString();
             await("real HTTP file download", "window.__lastNativeSnapshot&&window.__lastNativeSnapshot.downloads.some(d=>d.id==='"+downloadId+"'&&d.status==='completed')",30000);
             note("DOWNLOAD_OK id="+downloadId);
             invoke("downloadAction","{\"id\":\""+downloadId+"\",\"command\":\"remove\"}");
-            evaluate(chrome,"document.querySelector('[aria-label=\"偏好设置\"]').click()");
+            evaluate(chrome,"(()=>{const more=document.querySelector('[data-testid=\"mobile-more\"]');if(more&&more.offsetParent!==null){more.click();return 'drawer';}const trigger=document.querySelector('[data-testid=\"more-menu-button\"]');if(trigger&&trigger.offsetParent!==null){trigger.click();return 'menu';}return '';})()");
+            await("settings entry visible","!!document.querySelector('[data-testid=\"drawer-settings\"]')||!!document.querySelector('[data-testid=\"more-settings\"]')",4000);
+            evaluate(chrome,"(document.querySelector('[data-testid=\"drawer-settings\"]')||document.querySelector('[data-testid=\"more-settings\"]')).click()");
+            await("settings home opens","document.querySelector('[data-testid=\"settings-home\"]')!==null",5000);
+            evaluate(chrome,"document.querySelector('[data-testid=\"settings-group-advanced\"]').click()");
+            await("advanced group opens","document.querySelector('[data-testid=\"settings-open-about\"]')!==null",5000);
+            evaluate(chrome,"document.querySelector('[data-testid=\"settings-open-about\"]').click()");
             await("settings update controls","document.querySelector('.update-row button')!==null",5000);
             // Click the real settings control and observe its native promise; do not fabricate update metadata.
             evaluate(chrome,"(()=>{window.__nativeUpdateCheck=null;const nativeInvoke=mica.invoke.bind(mica);mica.invoke=(action,payload)=>{const promise=nativeInvoke(action,payload);if(action==='checkUpdate')promise.then(value=>window.__nativeUpdateCheck={ok:true,value},error=>window.__nativeUpdateCheck={ok:false,error:error.message});return promise};const button=document.querySelector('.update-row button');button.scrollIntoView({block:'center'});button.click();return true})()");
@@ -251,9 +259,13 @@ public final class MicaInstrumentation extends Instrumentation {
             require(!update.get("available").getAsBoolean(),"current 0.7.1 does not advertise a newer Android update");
             require("stable".equals(update.get("channel").getAsString()),"only stable latest channel is checked");
             require("https://github.com/smcloudcat/mica/releases/tag/v0.7.1".equals(update.get("url").getAsString()),"latest stable release page is official");
-            require(update.get("message").getAsString().contains("当前已是最新"),"already-current status is reported");
-            require(!update.get("notes").getAsString().isEmpty() && !update.get("notes").getAsString().equals(update.get("message").getAsString()),"status is separate from release notes");
-            await("current version status rendered in settings","document.querySelector('.update-row p').textContent.includes('当前已是最新')&&!document.querySelector('.update-banner')",5000);
+            // Release build matches the stable APK; a .dev build has no matching dev asset on v0.7.1 yet.
+            String updateStatus = update.get("message").getAsString();
+            boolean devNoAsset = updateStatus.contains("暂未提供有效的 Android arm64 .dev 开发安装包");
+            require(updateStatus.contains("当前已是最新") || devNoAsset,"already-current or dev-channel status is reported: " + updateStatus);
+            require(!update.get("notes").getAsString().isEmpty() && !update.get("notes").getAsString().equals(updateStatus),"status is separate from release notes");
+            String expectedStatus = devNoAsset ? "暂未提供有效的 Android arm64 .dev 开发安装包" : "当前已是最新";
+            await("current version status rendered in settings","document.querySelector('.update-row p').textContent.includes('" + expectedStatus + "')&&!document.querySelector('.update-banner')",5000);
             note("UPDATE_CURRENT_STABLE_OK "+update); screenshot("settings-update-current");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) {
@@ -1798,8 +1810,25 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonObject panel = shellLayout();
             require(panel.get("panelBack").getAsInt() >= 48,"panel back button >= 48dp: " + panel.get("panelBack"));
             require(!panel.get("panelEyebrow").getAsBoolean(),"Android panel header has no decorative eyebrow");
-            require(panel.get("panelScrolled").getAsInt() > 100 && Math.abs(panel.get("stickyTop").getAsInt() - toolbar.get("h").getAsInt()) <= 2,"panel header stays sticky under the toolbar: " + panel);
+            require((panel.get("panelMaxScroll").getAsInt() <= 0 || panel.get("panelScrolled").getAsInt() > 100) && Math.abs(panel.get("stickyTop").getAsInt() - toolbar.get("h").getAsInt()) <= 2,"panel header stays sticky under the toolbar: " + panel);
             screenshot("b3-" + (wide ? "tablet" : homeWidth <= 600 ? "phone" : "tablet") + "-panel");
+            // B5: settings home → migration / about sub-pages; system back walks layers one at a time.
+            clickShell("[data-testid=\"settings-group-migration\"]");
+            await("migration section opens","!!document.querySelector('[data-testid=\"backup-settings\"]')&&document.querySelector('.panel-header-android h1')?.textContent.includes('数据与迁移')",4000);
+            require("true".equals(evaluate(chrome,"document.querySelectorAll('[data-testid=\"backup-export\"] .backup-format button').length===2&&!!document.querySelector('[data-testid=\"backup-export-plain\"]')&&!!document.querySelector('[data-testid=\"restore-step-1\"]')")),"migration first screen has export and three-step restore cards");
+            screenshot("b5-" + (wide ? "tablet" : homeWidth <= 600 ? "phone" : "tablet") + "-migration");
+            runOnMainSync(() -> activity.onBackPressed());
+            await("system back returns to settings home","!!document.querySelector('[data-testid=\"settings-home\"]')&&!!document.querySelector('.panel-page')",4000);
+            clickShell("[data-testid=\"settings-group-advanced\"]");
+            await("advanced section opens","!!document.querySelector('[data-testid=\"settings-open-about\"]')",4000);
+            clickShell("[data-testid=\"settings-open-about\"]");
+            await("about page opens","!!document.querySelector('[data-testid=\"settings-about\"]')&&document.querySelector('.panel-header-android h1')?.textContent.includes('关于与版本')",4000);
+            require("true".equals(evaluate(chrome,"document.querySelector('[data-testid=\"about-channel\"]')?.textContent==='开发'&&!!document.querySelector('[data-testid=\"about-android-channel\"]')&&!document.querySelector('[data-testid=\"about-unsigned\"]')")),"about page shows dev channel and Android-only note");
+            runOnMainSync(() -> activity.onBackPressed());
+            await("back returns to advanced","!!document.querySelector('[data-testid=\"settings-open-about\"]')&&!!document.querySelector('.panel-page')",4000);
+            runOnMainSync(() -> activity.onBackPressed());
+            await("back returns to settings home","!!document.querySelector('[data-testid=\"settings-home\"]')",4000);
+            note("SHELL_SETTINGS_B5_OK groups=6 migration=two-cards about=dev-channel back=layered");
             clickShell("[data-testid=\"panel-back\"]");
             await("panel closes","!document.querySelector('.panel-page')",4000);
             require(waitCurrentPage(4000) != null,"native page restored after closing the panel");
@@ -1889,6 +1918,7 @@ public final class MicaInstrumentation extends Instrumentation {
               const panel = document.querySelector('.panel-page');
               const header = document.querySelector('.panel-header-android');
               if (panel) { panel.scrollTop = 240; panel.getBoundingClientRect(); }
+              const panelMaxScroll = panel ? Math.max(0, panel.scrollHeight - panel.clientHeight) : 0;
               return {
                 vw: innerWidth, vh: innerHeight,
                 wide: app.classList.contains('android-wide'), drawer: app.classList.contains('android-drawer'),
@@ -1920,6 +1950,7 @@ public final class MicaInstrumentation extends Instrumentation {
                 panelBack: (() => { const b = document.querySelector('[data-testid="panel-back"]'); return b && V(b) ? Math.round(b.getBoundingClientRect().width) : 0; })(),
                 panelEyebrow: !!document.querySelector('.panel-header .eyebrow'),
                 panelScrolled: panel ? Math.round(panel.scrollTop) : 0,
+                panelMaxScroll,
                 stickyTop: header ? Math.round(header.getBoundingClientRect().top) : -1
               };
             })()
