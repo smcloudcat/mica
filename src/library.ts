@@ -21,18 +21,26 @@ export function webAddress(input: unknown) {
 
 const fold = (value: string) => value.normalize('NFKC').toLowerCase();
 const terms = (query: string) => fold(query).trim().split(/\s+/).filter(Boolean);
-// 同一份快照内重复输入时，条目的折叠文本不变：按条目对象缓存，避免每次按键重复 NFKC + 解码。
-const searchableCache = new WeakMap<object, string>();
-function searchable(item: Pick<Bookmark, 'title' | 'url' | 'folder'>) {
-  const cached = searchableCache.get(item);
-  if (cached !== undefined) return cached;
+// 同一份快照内条目的文本与网址派生值不变：按条目对象缓存，避免每次按键重复 NFKC、解码与 URL 解析。
+type Indexed = { text: string; href: string; host: string; titleFold: string; titleLabel: string };
+const indexedCache = new WeakMap<object, Indexed>();
+function indexed(item: Pick<Bookmark, 'title' | 'url' | 'folder'>): Indexed {
+  const cached = indexedCache.get(item);
+  if (cached) return cached;
   let address = item.url;
   if (address.includes('%')) {
     try { address += ' ' + decodeURIComponent(address); } catch { /* Keep the literal URL searchable. */ }
   }
-  const value = fold(`${item.title} ${address} ${item.folder ?? ''}`);
-  searchableCache.set(item, value);
-  return value;
+  const text = fold(`${item.title} ${address} ${item.folder ?? ''}`);
+  const u = webAddress(item.url);
+  const entry: Indexed = u
+    ? { text, href: u.href, host: u.hostname.replace(/^www\./, ''), titleFold: fold(item.title), titleLabel: label(item.title, 160) }
+    : { text, href: '', host: '', titleFold: '', titleLabel: '' };
+  indexedCache.set(item, entry);
+  return entry;
+}
+function searchable(item: Pick<Bookmark, 'title' | 'url' | 'folder'>) {
+  return indexed(item).text;
 }
 
 export type Suggestion = { url: string; title: string; source: 'tab' | 'bookmark' | 'history' | 'query'; tabId?: string; query?: string; time?: number };
@@ -54,24 +62,23 @@ export function suggestions(input: string, state: SuggestionState): Suggestion[]
   const ordinary = state.tabs.filter(t => !t.isPrivate && t.id !== active.id);
   const opened = new Map<string, typeof ordinary[number]>();
   for (const tab of ordinary) {
-    const url = webAddress(tab.url);
-    if (url && !opened.has(url.href)) opened.set(url.href,tab);
+    const entry = indexed(tab);
+    if (entry.href && !opened.has(entry.href)) opened.set(entry.href, tab);
   }
   const matches = new Map<string, { rank: number; row: Suggestion }>();
   function add(item: Pick<Bookmark, 'title' | 'url' | 'folder'>, source: Suggestion['source'], tabId?: string) {
     if (typeof item.url !== 'string' || typeof item.title !== 'string') return;
-    const text = searchable(item);
-    if (!words.every(word => text.includes(word))) return;
-    const u = webAddress(item.url);
-    if (!u || matches.has(u.href)) return;
-    const target = source === 'tab' ? undefined : opened.get(u.href);
+    const entry = indexed(item);
+    if (!words.every(word => entry.text.includes(word))) return;
+    if (!entry.href || matches.has(entry.href)) return;
+    const target = source === 'tab' ? undefined : opened.get(entry.href);
     const kind = target ? 'tab' : source;
-    const host = u.hostname.replace(/^www\./, '');
-    const title = fold(item.title);
-    const rank = (host === query || u.href.toLowerCase() === query ? 100 :
+    const host = entry.host;
+    const title = entry.titleFold;
+    const rank = (host === query || entry.href.toLowerCase() === query ? 100 :
       host.startsWith(query) || title.startsWith(query) ? 60 : title.includes(query) ? 40 : 20)
       + (kind === 'tab' ? 15 : kind === 'bookmark' ? 8 : 0);
-    matches.set(u.href, { rank, row: { source: kind, tabId: target?.id ?? tabId, url: target?.url ?? item.url, title: label(item.title, 160) || host } });
+    matches.set(entry.href, { rank, row: { source: kind, tabId: target?.id ?? tabId, url: target?.url ?? item.url, title: entry.titleLabel || host } });
   }
   for (const t of ordinary) add(t, 'tab', t.id);
   for (const b of state.bookmarks) add(b, 'bookmark');
