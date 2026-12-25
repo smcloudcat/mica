@@ -2164,7 +2164,10 @@ function createDownloadManager() {
     connections: () => state.settings.connections,
     fetcher: (url, options) =>
       partition.fetch(url, { ...options, redirect: "follow" }),
-    emit: emitSnapshot,
+    // 下载进度与状态变化只推下载列表增量，不再重发包含收藏、历史与搜索词的整份快照。
+    emit: () => {
+      if (downloadManager) send({ type: "downloads", data: downloadManager.snapshot() });
+    },
   });
   downloadManager.setRateLimit(state.settings.downloadLimit || 0);
 }

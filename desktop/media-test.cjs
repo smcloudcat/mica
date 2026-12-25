@@ -314,6 +314,8 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
       await typeDraft('input[aria-label="下载链接"]', `${origin}/${name}`);
       await clickText('.input-card button', '新建下载');
     };
+    // Count bridge events from the real renderer while downloads run.
+    await evaluate(`(()=>{window.__micaDlEvents={downloads:0,snapshots:0};if(!window.__micaDlProbe){window.__micaDlProbe=true;window.mica.onEvent(e=>{if(e.type==='downloads')window.__micaDlEvents.downloads++;else if(e.type==='snapshot')window.__micaDlEvents.snapshots++;})}return true})()`);
     await addDownload('file-a.bin');
     await waitState(() => snapshot().downloads.length === 1, 'first download queued');
     await wait(`document.querySelector('input[aria-label="下载链接"]')?.value === ''`);
@@ -321,6 +323,14 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     await waitState(() => snapshot().downloads.length === 2, 'second download queued');
     await wait(`document.querySelectorAll('.download-item').length === 2 && document.querySelector('[data-testid="download-controls"]')`);
     await waitState(() => snapshot().downloads.every(row => row.status === 'downloading' && row.received > 0), 'downloads streaming', 10000);
+    // 0.8.1: streaming progress must arrive as lightweight downloads deltas, not whole snapshots.
+    await evaluate(`window.__micaDlEvents={downloads:0,snapshots:0};true`);
+    await wait(`window.__micaDlEvents.downloads >= 2`);
+    await new Promise(resolve => setTimeout(resolve, 650));
+    const liveEvents = await evaluate(`window.__micaDlEvents`);
+    assert.ok(liveEvents.downloads >= 2, 'download progress arrives as downloads events');
+    assert.equal(liveEvents.snapshots, 0, 'download progress must not send full snapshots');
+    assert.ok(snapshot().downloads.every(row => row.received > 0), 'downloads still streaming during event probe');
     await click('input[aria-label="全选下载任务"]');
     await wait(`!document.querySelector('[data-testid="batch-pause"]').disabled`);
     await click('[data-testid="batch-pause"]');

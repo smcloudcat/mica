@@ -44,7 +44,36 @@ function searchable(item: Pick<Bookmark, 'title' | 'url' | 'folder'>) {
 }
 
 export type Suggestion = { url: string; title: string; source: 'tab' | 'bookmark' | 'history' | 'query'; tabId?: string; query?: string; time?: number };
-export type SuggestionState = Pick<Snapshot, 'activeId' | 'tabs' | 'bookmarks' | 'history'> & { searchQueries?: SearchQuery[] };
+type Indexable = Pick<Bookmark, 'title' | 'url' | 'folder'>;
+type IndexedRow = { item: Indexable; entry: Indexed };
+export type SuggestionState = Pick<Snapshot, 'activeId' | 'tabs' | 'bookmarks' | 'history'>
+  & { searchQueries?: SearchQuery[]; bookmarkRevision?: number; historyRevision?: number };
+// 收藏与历史的派生检索索引按修订号复用：资料未变时，按键只遍历现成的索引行，
+// 不再每次重新建立行对象；修订号推进或调用方给出新数组时才重建。
+const revisionIndexes = new Map<string, { rows: readonly Indexable[]; entries: IndexedRow[] }>();
+const arrayIndexes = new WeakMap<readonly Indexable[], IndexedRow[]>();
+const REVISION_INDEX_LIMIT = 8;
+function buildIndex(rows: readonly Indexable[]): IndexedRow[] {
+  return rows.map(item => ({ item, entry: indexed(item) }));
+}
+function rowsIndex(kind: 'bookmarks' | 'history', rows: readonly Indexable[], revision: number | undefined): IndexedRow[] {
+  if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) {
+    const key = `${kind}:${revision}`;
+    const hit = revisionIndexes.get(key);
+    if (hit && hit.rows === rows) return hit.entries;
+    const entries = buildIndex(rows);
+    revisionIndexes.delete(key);
+    revisionIndexes.set(key, { rows, entries });
+    if (revisionIndexes.size > REVISION_INDEX_LIMIT) {
+      const oldest = revisionIndexes.keys().next().value;
+      if (oldest !== undefined) revisionIndexes.delete(oldest);
+    }
+    return entries;
+  }
+  let entries = arrayIndexes.get(rows);
+  if (!entries) { entries = buildIndex(rows); arrayIndexes.set(rows, entries); }
+  return entries;
+}
 const addressLike = (value: string) =>
   /^[a-z][a-z\d+.-]*:/i.test(value) ||
   /^(localhost|\[[\da-f:]+\]|[^\s/]+\.[^\s/]+)(:\d+)?([/?#]|$)/i.test(value);
@@ -66,9 +95,10 @@ export function suggestions(input: string, state: SuggestionState): Suggestion[]
     if (entry.href && !opened.has(entry.href)) opened.set(entry.href, tab);
   }
   const matches = new Map<string, { rank: number; row: Suggestion }>();
-  function add(item: Pick<Bookmark, 'title' | 'url' | 'folder'>, source: Suggestion['source'], tabId?: string) {
+  const bookmarkRows = rowsIndex('bookmarks', state.bookmarks, state.bookmarkRevision);
+  const historyRows = rowsIndex('history', state.history, state.historyRevision);
+  function add(item: Indexable, entry: Indexed, source: Suggestion['source'], tabId?: string) {
     if (typeof item.url !== 'string' || typeof item.title !== 'string') return;
-    const entry = indexed(item);
     if (!words.every(word => entry.text.includes(word))) return;
     if (!entry.href || matches.has(entry.href)) return;
     const target = source === 'tab' ? undefined : opened.get(entry.href);
@@ -80,9 +110,9 @@ export function suggestions(input: string, state: SuggestionState): Suggestion[]
       + (kind === 'tab' ? 15 : kind === 'bookmark' ? 8 : 0);
     matches.set(entry.href, { rank, row: { source: kind, tabId: target?.id ?? tabId, url: target?.url ?? item.url, title: entry.titleLabel || host } });
   }
-  for (const t of ordinary) add(t, 'tab', t.id);
-  for (const b of state.bookmarks) add(b, 'bookmark');
-  for (const h of state.history) add(h, 'history');
+  for (const t of ordinary) add(t, indexed(t), 'tab', t.id);
+  for (const row of bookmarkRows) add(row.item, row.entry, 'bookmark');
+  for (const row of historyRows) add(row.item, row.entry, 'history');
   const urlRows = [...matches.values()].sort((a,b) => b.rank - a.rank).slice(0, 7).map(m => m.row);
   if (addressLike(raw)) return urlRows;
   const queryRows: { rank: number; row: Suggestion }[] = [];

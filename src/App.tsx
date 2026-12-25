@@ -108,8 +108,10 @@ const initial: Snapshot = {
     webDebugging: false,
   },
 };
-function normalizeSnapshot(snapshot: Snapshot): Snapshot {
-  return {
+// 修订号未变的资料集合沿用上一份数组引用，配合 library.ts 的按修订号索引缓存，
+// 让无关快照（例如标签加载状态变化）也能命中同一份收藏／历史／搜索记录索引。
+function normalizeSnapshot(snapshot: Snapshot, previous?: Snapshot): Snapshot {
+  const next: Snapshot = {
     ...snapshot,
     adBlock: snapshot.adBlock ?? initial.adBlock,
     privateAvailable: snapshot.privateAvailable === true,
@@ -121,6 +123,12 @@ function normalizeSnapshot(snapshot: Snapshot): Snapshot {
     scripts: Array.isArray(snapshot.scripts) ? snapshot.scripts : [],
     settings: { ...initial.settings, ...snapshot.settings },
   };
+  if (previous) {
+    if (previous.bookmarkRevision === next.bookmarkRevision) next.bookmarks = previous.bookmarks;
+    if (previous.historyRevision === next.historyRevision) next.history = previous.history;
+    if (previous.searchQueryRevision === next.searchQueryRevision) next.searchQueries = previous.searchQueries;
+  }
+  return next;
 }
 const bytes = (n: number) =>
   n < 1024
@@ -487,7 +495,7 @@ export default function App() {
       .invoke("snapshot")
       .then((data) => {
         if (alive && !receivedSnapshot && data && typeof data === "object" && "tabs" in data)
-          setState(normalizeSnapshot(data as Snapshot));
+          setState((previous) => normalizeSnapshot(data as Snapshot, previous));
       })
       .catch((error) => { if (alive && !receivedSnapshot) setActionError(String(error)); });
     const unsubscribe = bridge.onEvent((event) => {
@@ -495,7 +503,11 @@ export default function App() {
       if (event.type === "snapshot") {
         // A late initial reply must not reinstate a tab that a newer push removed.
         receivedSnapshot = true;
-        setState(normalizeSnapshot(event.data));
+        setState((previous) => normalizeSnapshot(event.data, previous));
+      } else if (event.type === "downloads") {
+        // 下载进度只替换下载列表，其余数组与对象保持原引用，搜索联想不必重算。
+        const downloads = Array.isArray(event.data) ? event.data : [];
+        setState((previous) => ({ ...previous, downloads }));
       } else if (event.type === "ui") {
         if (event.command === "find") {
           openFindRef.current();

@@ -20,7 +20,12 @@ export default function AddressBar({ state, inputRef, leading, children, navigat
   const [composing, setComposing] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   // Only search after the user types, not when the URL updates or Ctrl+L selects it.
-  const items = useMemo(() => draft === null || composing ? [] : suggestions(draft, state), [draft, composing, state]);
+  // 依赖只取检索真正用到的切片：下载进度等增量更新不改变这些引用，联想保持缓存。
+  const view = useMemo(() => ({
+    activeId: state.activeId, tabs: state.tabs, bookmarks: state.bookmarks, history: state.history,
+    searchQueries: state.searchQueries, bookmarkRevision: state.bookmarkRevision, historyRevision: state.historyRevision,
+  }), [state.activeId, state.tabs, state.bookmarks, state.history, state.searchQueries, state.bookmarkRevision, state.historyRevision]);
+  const items = useMemo(() => draft === null || composing ? [] : suggestions(draft, view), [draft, composing, view]);
   const open = items.length > 0;
   const itemKey = (item: Suggestion) => item.source + ':' + (item.tabId ?? '') + ':' + item.url + ':' + (item.query ?? '');
   const index = items.findIndex(row => itemKey(row) === selected);

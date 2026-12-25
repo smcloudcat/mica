@@ -116,7 +116,8 @@ public final class MainActivity extends Activity {
     private String selectionRequest;
     private boolean pipCover;
     private String activeId;
-    private boolean ready, destroyed, foreground, changeQueued, viewportVisible, webDebuggingEnabled;
+    private boolean ready, destroyed, foreground, changeQueued, downloadsQueued, viewportVisible, webDebuggingEnabled;
+    private long lastDownloadsSent;
     private boolean restoringSession = true;
     private Boolean appliedNightMode;
     private int requestedNightMode = Integer.MIN_VALUE;
@@ -1068,6 +1069,20 @@ public final class MainActivity extends Activity {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post(this::changed); return; }
         if (destroyed || changeQueued) return; changeQueued = true;
         main.postDelayed(() -> { changeQueued = false; if (!destroyed) send(Map.of("type","snapshot","data",snapshot())); }, 50);
+    }
+    // 下载进度、暂停与完成等只影响下载列表：合并到同一 50ms 节奏，只发下载增量，不重发整份快照。
+    void downloadsChanged() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(this::downloadsChanged); return; }
+        if (destroyed || !ready || downloads == null) return;
+        if (downloadsQueued) { return; }
+        downloadsQueued = true;
+        long now = android.os.SystemClock.elapsedRealtime();
+        long delay = Math.max(0L, 50L - (now - lastDownloadsSent));
+        main.postDelayed(() -> {
+            downloadsQueued = false;
+            lastDownloadsSent = android.os.SystemClock.elapsedRealtime();
+            if (!destroyed && ready && downloads != null) send(Map.of("type","downloads","data",downloads.snapshot()));
+        }, delay);
     }
     private void send(Object message) {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> send(message)); return; }

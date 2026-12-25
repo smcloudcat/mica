@@ -21,9 +21,14 @@ export default function HeroSearch({ state, search, setSearch, navigate, switchT
   const [composing, setComposing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // 与地址栏相同：只依赖检索用到的资料切片和修订号，下载等增量事件不触发重算。
+  const view = useMemo(() => ({
+    activeId: state.activeId, tabs: state.tabs, bookmarks: state.bookmarks, history: state.history,
+    searchQueries: state.searchQueries, bookmarkRevision: state.bookmarkRevision, historyRevision: state.historyRevision,
+  }), [state.activeId, state.tabs, state.bookmarks, state.history, state.searchQueries, state.bookmarkRevision, state.historyRevision]);
   const items = useMemo(
-    () => focused && !composing && !dismissed ? suggestions(search, state) : [],
-    [focused, composing, dismissed, search, state],
+    () => focused && !composing && !dismissed ? suggestions(search, view) : [],
+    [focused, composing, dismissed, search, view],
   );
   const index = items.findIndex(row => itemKey(row) === selected);
   const open = items.length > 0;

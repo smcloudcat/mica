@@ -48,7 +48,7 @@ function buildData(tier) {
     time: BASE_TIME - i * 90000,
   }));
   const tabs = [{ id: 'home', title: '新的一页', url: 'mica://newtab' }];
-  return { activeId: 'home', tabs, bookmarks, history, searchQueries };
+  return { activeId: 'home', tabs, bookmarks, history, searchQueries, bookmarkRevision: 1, historyRevision: 1, searchQueryRevision: 1 };
 }
 
 function percentile(sorted, p) {
@@ -80,8 +80,15 @@ function run() {
     const state = buildData(tier);
     const hit = measure(query => suggestions(query, state), '讲义');
     const miss = measure(query => suggestions(query, state), 'xyz123');
-    const payload = { bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries, tabs: state.tabs };
+    const payload = { platform: 'windows', version: '0.8.1', activeId: state.activeId, tabs: state.tabs,
+      bookmarks: state.bookmarks, history: state.history, searchQueries: state.searchQueries,
+      bookmarkRevision: 1, historyRevision: 1, searchQueryRevision: 1 };
     const encode = measure(doc => JSON.stringify(doc).length, payload);
+    // 下载进度增量事件只含下载列表（进度、速度与 40 个速度样本），不再携带整份快照。
+    const delta = [{ id: 'd1', name: 'synthetic.iso', url: 'https://downloads.example.org/synthetic.iso', total: 1073741824,
+      received: 536870912, speed: 8388608, connections: 8, status: 'downloading',
+      samples: Array.from({ length: 40 }, (_, i) => 8000000 + i * 1000) }];
+    const deltaBytes = Buffer.byteLength(JSON.stringify({ type: 'downloads', data: delta }));
     rows.push({
       tier: `${tier.bookmarks}/${tier.history}/${tier.queries}`,
       hitP50: round(hit.p50),
@@ -90,6 +97,7 @@ function run() {
       jsonP95: round(encode.p95),
       bytes: encode.last,
       hits: hit.last.length,
+      deltaBytes,
     });
   }
   return rows;
@@ -98,9 +106,9 @@ function run() {
 if (require.main === module) {
   const rows = run();
   console.log(`Mica 联想微基准 · Node ${process.version} · 预热 ${WARMUP} 次 / 采样 ${SAMPLES} 次`);
-  console.log('收藏/历史/搜索词 | 命中 P50 | 命中 P95 | 无命中 P95 | JSON P95 | 样本字节 | 返回条数');
+  console.log('收藏/历史/搜索词 | 命中 P50 | 命中 P95 | 无命中 P95 | JSON P95 | 样本字节 | 返回条数 | 下载增量字节');
   for (const row of rows) {
-    console.log(`${row.tier} | ${row.hitP50} ms | ${row.hitP95} ms | ${row.missP95} ms | ${row.jsonP95} ms | ${row.bytes} | ${row.hits}`);
+    console.log(`${row.tier} | ${row.hitP50} ms | ${row.hitP95} ms | ${row.missP95} ms | ${row.jsonP95} ms | ${row.bytes} | ${row.hits} | ${row.deltaBytes}`);
   }
   console.log('基线（0.7.2，报告 06 节）：100/200/50 → 命中 P50 0.62 / P95 1.03；2000/2000/500 → 7.88 / 9.32；2000/5000/500 → 14.51 / 16.17 ms');
 }

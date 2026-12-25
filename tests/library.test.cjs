@@ -113,3 +113,18 @@ test('HTML bookmark preview parses Chrome/Edge exports, deduplicates and merges 
   assert.ok(preview.records[1].time > 0);
   assert.throws(() => ui.previewImport('<html>not bookmarks</html>', []), /书签 HTML/);
 });
+
+test('revision-keyed index is reused for the same array and rebuilt when data or revision changes', () => {
+  const state = { ...snapshot, bookmarkRevision: 7, historyRevision: 3 };
+  assert.equal(ui.suggestions('lecture', state)[0].title, 'Lecture Notes');
+  // 同一修订号 + 同一数组引用：命中缓存且结果不变。
+  assert.deepEqual(ui.suggestions('lecture', state), ui.suggestions('lecture', state));
+  // 修订号不变但数组已换成新内容：不得返回旧索引。
+  const replaced = { ...state, bookmarks: [{ ...record('Lecture Slides', 'slides'), folder: '读书' }] };
+  const replacedRows = ui.suggestions('lecture', replaced);
+  assert.ok(replacedRows.some(row => row.source === 'bookmark' && row.title === 'Lecture Slides'));
+  assert.ok(!replacedRows.some(row => row.source === 'bookmark' && row.url.includes('/notes')));
+  // 修订号推进（新数组）：新资料立即可检索。
+  const grown = { ...state, bookmarks: [...state.bookmarks, { ...record('Lecture Video', 'video'), folder: '读书' }], bookmarkRevision: 8 };
+  assert.ok(ui.suggestions('lecture', grown).some(row => row.title === 'Lecture Video'));
+});

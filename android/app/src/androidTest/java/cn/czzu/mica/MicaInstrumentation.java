@@ -1975,7 +1975,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private void note(String value) { log.append(value).append('\n'); Bundle progress = new Bundle(); progress.putString("stream",value+"\n"); sendStatus(0,progress); }
     private static void require(boolean value,String label) { if (!value) throw new AssertionError(label); }
     private JsonElement invoke(String action,String payload) throws Exception {
-        evaluate(chrome,"(()=>{window.__nativeTest=null;if(!window.__nativeListener){window.__nativeListener=true;mica.onEvent(e=>{if(e.type==='snapshot')window.__lastNativeSnapshot=e.data})}mica.invoke("+SafeHttp.JSON.toJson(action)+","+payload+").then(value=>window.__nativeTest={ok:true,value},error=>window.__nativeTest={ok:false,error:error.message});return true})()");
+        evaluate(chrome,"(()=>{window.__nativeTest=null;if(!window.__nativeListener){window.__nativeListener=true;mica.onEvent(e=>{if(e.type==='snapshot')window.__lastNativeSnapshot=e.data;else if(e.type==='downloads'&&window.__lastNativeSnapshot)window.__lastNativeSnapshot={...window.__lastNativeSnapshot,downloads:e.data}})}mica.invoke("+SafeHttp.JSON.toJson(action)+","+payload+").then(value=>window.__nativeTest={ok:true,value},error=>window.__nativeTest={ok:false,error:error.message});return true})()");
         await("bridge "+action,"window.__nativeTest!==null",60000);
         JsonObject reply = SafeHttp.JSON.fromJson(evaluate(chrome,"window.__nativeTest"),JsonObject.class);
         if (!reply.get("ok").getAsBoolean()) throw new IllegalStateException(action + ": " + reply.get("error").getAsString());

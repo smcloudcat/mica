@@ -106,6 +106,8 @@ export type Snapshot = {
 };
 export type NativeEvent =
   | { type: "snapshot"; data: Snapshot }
+  // 下载进度等只影响下载列表的变更走增量事件，不再重发整份浏览快照。
+  | { type: "downloads"; data: Download[] }
   | { type: 'siteIcon'; tabId: string; documentRevision: number; url: string; icon: string }
   | ({ tabId: string; viewportRevision: number; documentRevision: number } &
       ({ type: 'bars'; hidden: boolean } | { type: 'immersive'; enabled: boolean }))
