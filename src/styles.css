@@ -2,23 +2,24 @@
   font-family:
     Inter, "Segoe UI Variable", "Segoe UI", "Microsoft YaHei", system-ui,
     sans-serif;
-  color: #353e4d;
-  background: #e8ecf2;
+  color: var(--color-text);
+  background: var(--color-canvas);
   font-synthesis: none;
   color-scheme: light;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --bg: #f3f4f7;
-  --surface: rgba(255, 255, 255, 0.68);
-  --solid: #fff;
-  --line: rgba(111, 125, 147, 0.12);
-  --text: #353e4d;
-  --muted: #939aa6;
-  --sub: #788292;
-  --accent: #7b91b3;
-  --accent-soft: #e8edf5;
-  --sidebar: rgba(235, 238, 245, 0.8);
-  --shadow: 0 8px 30px rgba(60, 77, 110, 0.035);
+  /* 兼容别名：旧组件仍用这些名字，取值统一来自 tokens.css；B2–B6 逐屏改用 --color-* */
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --solid: var(--color-solid);
+  --line: var(--color-line);
+  --text: var(--color-text);
+  --muted: var(--color-text-muted);
+  --sub: var(--color-text-secondary);
+  --accent: var(--color-accent);
+  --accent-soft: var(--color-accent-soft);
+  --sidebar: var(--color-sidebar);
+  --shadow: var(--shadow-soft);
 }
 * {
   box-sizing: border-box;
@@ -53,7 +54,7 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid #8b9fbe;
+  outline: 2px solid var(--color-focus);
   outline-offset: 3px;
 }
 button {
@@ -535,7 +536,7 @@ button:active:not(:disabled) {
 }
 .window-close:hover {
   background: #d8666a !important;
-  color: #fff;
+  color: var(--color-on-accent);
 }
 .green {
   color: #74a18e;
@@ -822,7 +823,7 @@ button:active:not(:disabled) {
   position: relative;
   overflow: hidden;
   text-align: left;
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   border-radius: 12px;
   padding: 19px 23px 18px;
   min-height: 185px;
@@ -1054,7 +1055,7 @@ button:active:not(:disabled) {
   gap: 13px;
   padding: 12px;
   background: var(--surface);
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   border-radius: 12px;
   margin-bottom: 32px;
 }
@@ -1082,7 +1083,7 @@ button:active:not(:disabled) {
   justify-content: center;
   gap: 7px;
   background: #879cbb;
-  color: #fff;
+  color: var(--color-on-accent);
   border: 1px solid #8499b7;
   border-radius: 7px;
   padding: 9px 14px;
@@ -1162,7 +1163,7 @@ button:active:not(:disabled) {
   gap: 14px;
   background: var(--surface);
   border-radius: 11px;
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   padding: 16px;
 }
 .file-icon {
@@ -1306,7 +1307,7 @@ button:active:not(:disabled) {
   opacity: 0.85;
 }
 .proxy-status {
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   border-radius: 13px;
   display: flex;
   align-items: center;
@@ -1322,7 +1323,7 @@ button:active:not(:disabled) {
   place-items: center;
   color: #91a7c5;
   background: linear-gradient(140deg, #dbe5f2a0, #f0f3f6);
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   border-radius: 19px;
   flex-shrink: 0;
 }
@@ -1352,7 +1353,7 @@ button:active:not(:disabled) {
   background: linear-gradient(110deg, #e5eee9c0, #f7faf8);
 }
 .settings-card {
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   background: var(--surface);
   border-radius: 12px;
   padding: 23px;
@@ -1468,7 +1469,7 @@ button:active:not(:disabled) {
 }
 .profile-card {
   background: var(--surface);
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   border-radius: 11px;
   margin-bottom: 13px;
   padding: 20px;
@@ -1520,7 +1521,7 @@ button:active:not(:disabled) {
   display: flex;
   align-items: center;
   background: var(--surface);
-  border: 1px solid #fff;
+  border: 1px solid var(--color-edge-highlight);
   border-radius: 10px;
   padding-right: 12px;
 }
@@ -1775,18 +1776,19 @@ select {
 }
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #202630;
-  --surface: rgba(47, 55, 69, 0.7);
-  --solid: #313a49;
-  --line: rgba(174, 190, 218, 0.09);
-  --text: #ccd4e1;
-  --muted: #7d8a9e;
-  --sub: #9aa9be;
-  --accent: #90a9d0;
-  --accent-soft: #303c50;
-  --sidebar: rgba(32, 40, 54, 0.85);
-  --shadow: 0 8px 30px #00000006;
-  background: #1d2531;
+  /* 取值来自 tokens.css 的 :root[data-theme="dark"]，此处只做别名，避免两处各写一份色值 */
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --solid: var(--color-solid);
+  --line: var(--color-line);
+  --text: var(--color-text);
+  --muted: var(--color-text-muted);
+  --sub: var(--color-text-secondary);
+  --accent: var(--color-accent);
+  --accent-soft: var(--color-accent-soft);
+  --sidebar: var(--color-sidebar);
+  --shadow: var(--shadow-soft);
+  background: var(--color-canvas);
   color: var(--text);
 }
 [data-theme="dark"] .app {
@@ -1794,7 +1796,7 @@ select {
     radial-gradient(ellipse at 0 0, #2c354a, transparent 55%), var(--bg);
 }
 [data-theme="dark"] .sidebar {
-  border-right-color: #ffffff05;
+  border-right-color: var(--color-edge-highlight);
 }
 [data-theme="dark"] .toolbar {
   background: #222a3680;
@@ -1830,18 +1832,18 @@ select {
 [data-theme="dark"] .collection-item,
 [data-theme="dark"] .download-item,
 [data-theme="dark"] .input-card {
-  border-color: #ffffff05;
+  border-color: var(--color-edge-highlight);
 }
 [data-theme="dark"] .feature-card {
   background: linear-gradient(110deg, #2d384b, #28303e);
 }
 [data-theme="dark"] .proxy-status {
   background: linear-gradient(110deg, #2d3c51, #2b3441);
-  border-color: #ffffff05;
+  border-color: var(--color-edge-highlight);
 }
 [data-theme="dark"] .large-shield {
   background: #ffffff05;
-  border-color: #ffffff05;
+  border-color: var(--color-edge-highlight);
 }
 [data-theme="dark"] .info-note {
   background: #718bad06;
@@ -3129,7 +3131,7 @@ select {
 }
 .private-badge {
   background: #654882;
-  color: #fff;
+  color: var(--color-on-accent);
   border-radius: 7px;
   font-size: 10px;
   padding: 4px 7px;

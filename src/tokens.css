@@ -1,0 +1,100 @@
+/* Mica 0.8.0 设计令牌（B1 · 令牌层）
+   本文件只定义变量，不写组件样式；是间距、圆角、字号、触控与语义色的唯一来源。
+
+   取值口径：
+   - 间距 / 圆角 / 字号 / 触控：0.8.0 目标值（评审报告 09 节蓝本），B2 起逐屏引用；
+   - 语义色（浅色 / 深色）：与 f3d462a 现有渲染值逐项相等，属等价替换。
+     styles.css 里的旧变量（--bg / --surface / --text …）已改为引用本表；
+   - 状态色（成功 / 错误 / 警告）：取现有代码中已在使用的值，供共享件与后续面板统一引用；
+   - 对比度收口（B6）只改本文件的取值，不改选择器。当前比值见 scripts/contrast-audit.cjs。
+*/
+
+:root {
+  /* —— 间距阶梯：4 / 8 / 12 / 16 / 20 / 24 / 32 / 48 —— */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+  --page-pad-mobile: 16px;
+  --page-pad-tablet: 24px;
+  --page-pad-desktop: 32px;
+
+  /* —— 圆角：8 / 12 / 18 —— */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  /* —— 字号阶梯：11 / 12 / 13 / 14 / 16 / 18 / 22 / 28 —— */
+  --font-size-2xs: 11px;
+  --font-size-xs: 12px;
+  --font-size-sm: 13px;
+  --font-size-base: 14px;
+  --font-size-md: 16px;
+  --font-size-lg: 18px;
+  --font-size-xl: 22px;
+  --font-size-2xl: 28px;
+
+  /* —— 触控与控件高度 —— */
+  --touch-android: 48px;
+  --touch-windows: 36px;
+  --control-height: 40px;
+  --row-min-windows: 44px;
+  --row-min-android: 56px;
+  --icon-size-sm: 18px;
+  --icon-size-md: 20px;
+
+  /* —— 语义色 · 浅色（= f3d462a 现值）—— */
+  --color-bg: #f3f4f7;
+  --color-canvas: #e8ecf2;
+  --color-surface: rgba(255, 255, 255, 0.68);
+  --color-solid: #fff;
+  --color-line: rgba(111, 125, 147, 0.12);
+  --color-text: #353e4d;
+  --color-text-secondary: #788292;
+  --color-text-muted: #939aa6;
+  --color-accent: #7b91b3;
+  --color-accent-soft: #e8edf5;
+  --color-sidebar: rgba(235, 238, 245, 0.8);
+  --color-focus: #8b9fbe;
+  --color-on-accent: #fff;
+  --color-edge-highlight: #fff;
+  --color-scrim: rgba(29, 37, 49, 0.32);
+  --shadow-soft: 0 8px 30px rgba(60, 77, 110, 0.035);
+
+  /* —— 状态色 · 浅色 —— */
+  --color-success: #2f7d5b;
+  --color-success-soft: #eef6f0;
+  --color-danger: #a34345;
+  --color-danger-soft: #fbeeed;
+  --color-warning: #715f3e;
+  --color-warning-soft: #f5f0e6;
+}
+
+/* 深色主题：只覆盖需要随主题变化的令牌；--color-focus / --color-on-accent 两主题同值 */
+:root[data-theme="dark"] {
+  --color-bg: #202630;
+  --color-canvas: #1d2531;
+  --color-surface: rgba(47, 55, 69, 0.7);
+  --color-solid: #313a49;
+  --color-line: rgba(174, 190, 218, 0.09);
+  --color-text: #ccd4e1;
+  --color-text-secondary: #9aa9be;
+  --color-text-muted: #7d8a9e;
+  --color-accent: #90a9d0;
+  --color-accent-soft: #303c50;
+  --color-sidebar: rgba(32, 40, 54, 0.85);
+  --color-edge-highlight: #ffffff05;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  --shadow-soft: 0 8px 30px #00000006;
+  --color-success: #89dfbc;
+  --color-success-soft: rgba(137, 223, 188, 0.14);
+  --color-danger: #ffb4ab;
+  --color-danger-soft: rgba(255, 180, 171, 0.14);
+  --color-warning: #dfcba5;
+  --color-warning-soft: #3a342a;
+}
