@@ -49,7 +49,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
-    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts, dnsWebOnly, shellRequested;
+    private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, perfRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts, dnsWebOnly, shellRequested;
     private String migrationStage;
     private String upgradeStage, expectedUpgradeVersion = "0.7.1", expectedUpgradeVersionCode = "10";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
@@ -78,8 +78,9 @@ public final class MicaInstrumentation extends Instrumentation {
         cleanTestHosts = arguments != null && "true".equalsIgnoreCase(arguments.getString("cleanTestHosts","false"));
         dnsWebOnly = arguments != null && "true".equalsIgnoreCase(arguments.getString("dnsWebOnly","false"));
         shellRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("shellTest","false"));
+        perfRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("perfTest","false"));
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); arguments.remove("dnsWebOnly"); arguments.remove("shellTest"); }
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); arguments.remove("dnsWebOnly"); arguments.remove("shellTest"); arguments.remove("perfTest"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
@@ -97,7 +98,7 @@ public final class MicaInstrumentation extends Instrumentation {
             if (!privacyRequested && android.os.Build.VERSION.SDK_INT>=33) getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
             await("trusted UI ready", "typeof window.mica==='object'&&document.querySelector('.app')!==null", 25000);
             if (summaryOnly) {
-                require(!migrationRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"summaryOnly is exclusive");
+                require(!migrationRequested && !perfRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"summaryOnly is exclusive");
                 JsonObject s = invoke("snapshot","{}").getAsJsonObject();
                 JsonObject counts = new JsonObject(); counts.addProperty("version",s.get("version").getAsString());
                 for (String k : List.of("bookmarks","history","searchQueries","credentials","tabs")) counts.addProperty(k,s.getAsJsonArray(k).size());
@@ -106,7 +107,7 @@ public final class MicaInstrumentation extends Instrumentation {
                 result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
             }
             if (cleanTestHosts) {
-                require(!auditOnly && !stopOnly && !migrationRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"cleanTestHosts is exclusive");
+                require(!auditOnly && !stopOnly && !migrationRequested && !perfRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"cleanTestHosts is exclusive");
                 cleanupFixtureData();
                 JsonObject s = invoke("snapshot","{}").getAsJsonObject();
                 JsonObject c = new JsonObject();
@@ -115,7 +116,7 @@ public final class MicaInstrumentation extends Instrumentation {
                 result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
             }
             if (auditOnly) {
-                require(!stopOnly && !migrationRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"auditOnly is exclusive");
+                require(!stopOnly && !migrationRequested && !perfRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"auditOnly is exclusive");
                 JsonObject s = invoke("snapshot","{}").getAsJsonObject();
                 JsonArray creds = new JsonArray();
                 for (JsonElement el : s.getAsJsonArray("credentials")) { JsonObject c = el.getAsJsonObject();
@@ -140,14 +141,14 @@ public final class MicaInstrumentation extends Instrumentation {
                 result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
             }
             if (migrationRequested) {
-                require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"migration test is exclusive");
+                require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null && !perfRequested,"migration test is exclusive");
                 runMigration();
                 result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
             }
             JsonElement initial = invoke("snapshot","{}"); require(initial.isJsonObject(),"snapshot returns complete object");
             JsonObject state = initial.getAsJsonObject(); require(state.getAsJsonArray("tabs").size() >= 1 && state.get("platform").getAsString().equals("android"),"valid Android initial state");
             if (shellRequested) {
-                require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null && migrationStage == null && !dnsWebOnly,"shell test is exclusive");
+                require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null && migrationStage == null && !dnsWebOnly && !perfRequested,"shell test is exclusive");
                 require(BuildConfig.APPLICATION_ID.endsWith(".dev"),"shellTest runs only on isolated .dev package");
                 runShellCheck();
                 note("MICA_ANDROID_SHELL_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
@@ -173,6 +174,11 @@ public final class MicaInstrumentation extends Instrumentation {
                 runDnsWebCheck();
                 note("CUSTOM_DNS_WEB_OK dohPageLoaded=true badDnsRejected=true fallbackBrowsing=true");
                 result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (perfRequested) {
+                require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null && migrationStage == null && !shellRequested && !dnsWebOnly,"perf test is exclusive");
+                runPerf();
+                note("MICA_ANDROID_PERF_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
             }
             if (featureRequested) {
                 require(!liveRequested,"feature and private proxy tests must run separately");
@@ -274,7 +280,7 @@ public final class MicaInstrumentation extends Instrumentation {
                 if (frame.getClassName().startsWith("cn.czzu.mica")) note("ERROR_FRAME " + frame);
                 if (frame.getClassName().equals("cn.czzu.mica.MicaInstrumentation")) break;
             }
-            note(privacyRequested ? "MICA_DEVICE_PRIVACY_FAILED errorKind=" + errorKind(error) : sessionStage != null ? "SESSION_RESTART_FAILED stage=" + sessionStage + " step=" + sessionStep + " errorKind=" + errorKind(error) : upgradeRequested ? "UPGRADE_FAILED stage=" + (List.of("prepare","verify","cleanup").contains(upgradeStage) ? upgradeStage : "invalid") + " step=" + upgradeStep + " errorKind=" + errorKind(error) : (featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
+            note(privacyRequested ? "MICA_DEVICE_PRIVACY_FAILED errorKind=" + errorKind(error) : sessionStage != null ? "SESSION_RESTART_FAILED stage=" + sessionStage + " step=" + sessionStep + " errorKind=" + errorKind(error) : upgradeRequested ? "UPGRADE_FAILED stage=" + (List.of("prepare","verify","cleanup").contains(upgradeStage) ? upgradeStage : "invalid") + " step=" + upgradeStep + " errorKind=" + errorKind(error) : (perfRequested ? "MICA_ANDROID_PERF_FAILED" : featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
             result.putString("stream",log.toString()); finish(Activity.RESULT_CANCELED,result);
         } finally { liveSubscription = null; }
     }
@@ -1707,6 +1713,352 @@ public final class MicaInstrumentation extends Instrumentation {
             Thread.sleep(300L);
         }
         return false;
+    }
+
+    // ===== 0.8.1 P1/P3 真机实测：满资料库备份端到端、主线程停顿、输入延迟、40 标签与内存。只在隔离 .dev 包运行并自清理。 =====
+    private static final class MainLagProbe {
+        private volatile boolean running;
+        private Thread thread;
+        private volatile long maxLagMs, samples;
+        void start() {
+            running = true; maxLagMs = 0; samples = 0;
+            Thread worker = new Thread(() -> {
+                while (running) {
+                    long started = android.os.SystemClock.uptimeMillis();
+                    CountDownLatch tick = new CountDownLatch(1);
+                    new Handler(Looper.getMainLooper()).post(tick::countDown);
+                    try {
+                        if (!tick.await(5, TimeUnit.SECONDS)) { if (running) maxLagMs = Math.max(maxLagMs, 5000L); continue; }
+                    } catch (InterruptedException stop) { return; }
+                    long lag = android.os.SystemClock.uptimeMillis() - started;
+                    if (lag > maxLagMs) maxLagMs = lag;
+                    samples++;
+                    try { Thread.sleep(10); } catch (InterruptedException stop) { return; }
+                }
+            }, "mica-perf-main-lag");
+            worker.setDaemon(true);
+            thread = worker;
+            worker.start();
+        }
+        long[] stop() throws InterruptedException {
+            running = false;
+            Thread worker = thread;
+            if (worker != null) worker.join(3000);
+            return new long[]{maxLagMs, samples};
+        }
+    }
+    private void awaitFast(String label, String expression, long timeoutMs, long pollMs) throws Exception {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < end) {
+            if ("true".equals(evaluate(chrome, expression))) return;
+            Thread.sleep(pollMs);
+        }
+        throw new AssertionError(label + " timed out");
+    }
+    private JsonObject perfInvoke(String action, String payloadJson, long timeoutMs) throws Exception {
+        evaluate(chrome, "(()=>{window.__perfCall=null;const t0=performance.now();mica.invoke(" + SafeHttp.JSON.toJson(action) + "," + payloadJson + ").then(v=>{window.__perfCall={ok:true,ms:Math.round((performance.now()-t0)*10)/10,value:v===undefined?null:v}},e=>{window.__perfCall={ok:false,ms:Math.round((performance.now()-t0)*10)/10,error:String(e&&e.message||e)}});return true})()");
+        awaitFast("perf bridge " + action, "window.__perfCall!==null", timeoutMs, 25);
+        JsonObject reply = SafeHttp.JSON.fromJson(evaluate(chrome, "window.__perfCall"), JsonObject.class);
+        if (!reply.get("ok").getAsBoolean()) throw new IllegalStateException(action + ": " + reply.get("error").getAsString());
+        return reply;
+    }
+    private static long statusKb(String status, String key) {
+        for (String line : status.split("\n")) if (line.startsWith(key + ":")) {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length >= 2) try { return Long.parseLong(parts[1]); } catch (NumberFormatException ignored) { }
+        }
+        return 0;
+    }
+    private String perfMemory() {
+        try {
+            String status = new String(java.nio.file.Files.readAllBytes(new File("/proc/self/status").toPath()), StandardCharsets.UTF_8);
+            return "rssKb=" + statusKb(status, "VmRSS") + " hwmKb=" + statusKb(status, "VmHWM");
+        } catch (Exception error) { return "rssKb=0 hwmKb=0"; }
+    }
+    private static double percentile(List<Double> sorted, double fraction) {
+        if (sorted.isEmpty()) return 0;
+        int index = (int) Math.ceil(fraction * sorted.size()) - 1;
+        return sorted.get(Math.max(0, Math.min(sorted.size() - 1, index)));
+    }
+    private void runPerf() throws Exception {
+        require(BuildConfig.APPLICATION_ID.endsWith(".dev"), "perf test runs only on an isolated .dev package");
+        String prefix = "https://perf.mica.example/";
+        long base = 1798113600000L;
+        int nb = BrowserLibrary.MAX_BOOKMARKS, nh = BrowserLibrary.MAX_HISTORY, nq = BrowserLibrary.MAX_SEARCH_QUERIES;
+        String passphrase = "Perf-pass-081!";
+        String originalTab = null;
+        String typingScript = """
+            (() => {
+              const out = { error: null, steps: [] };
+              const input = document.querySelector('[data-testid="hero-search-input"]');
+              if (!input) { out.error = 'no-input'; window.__perfTyping = out; return true; }
+              input.focus();
+              const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+              const app = document.querySelector('.app');
+              const typeValue = (value) => new Promise((resolve) => {
+                const t0 = performance.now();
+                let mutated = 0, dispatchEnd = 0, finished = false;
+                const settle = () => {
+                  if (finished) return;
+                  finished = true;
+                  mo.disconnect();
+                  const menu = document.querySelector('[data-testid="hero-menu"]');
+                  const options = menu ? [...menu.querySelectorAll('[role="option"]')] : [];
+                  resolve({
+                    ms: Math.round(((mutated || dispatchEnd || performance.now()) - t0) * 100) / 100,
+                    dispatchMs: Math.round((dispatchEnd - t0) * 100) / 100,
+                    changed: !!mutated,
+                    sync: !!mutated && mutated <= dispatchEnd + 0.25,
+                    items: options.length,
+                    hit: options.some(o => /Perf|perf|性能/.test(o.textContent || ''))
+                  });
+                };
+                const mo = new MutationObserver(() => { if (!mutated) mutated = performance.now(); settle(); });
+                mo.observe(app, { subtree: true, childList: true, characterData: true });
+                setter.call(input, value);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                dispatchEnd = performance.now();
+                queueMicrotask(() => { if (mutated) settle(); });
+                setTimeout(() => { if (!finished) settle(); }, 100);
+              });
+              const words = ['perf 历史 499', 'perf-query-499', '性能', 'perf 书签 1999', 'perf.mica.example/h#4999'];
+              const steps = [];
+              for (const word of words) { steps.push(''); for (let i = 1; i <= word.length; i++) steps.push(word.slice(0, i)); }
+              (async () => {
+                for (const value of steps) {
+                  const step = await typeValue(value);
+                  step.value = value;
+                  out.steps.push(step);
+                  await new Promise(r => setTimeout(r, 0));
+                }
+                setter.call(input, '');
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.blur();
+                window.__perfTyping = out;
+              })();
+              return true;
+            })()
+            """;
+        try {
+            await("perf home ready", "!!document.querySelector('[data-testid=\"hero-search-input\"]')", 15000);
+            JsonObject start = invoke("snapshot", "{}").getAsJsonObject();
+            originalTab = start.get("activeId").getAsString();
+            require(start.getAsJsonArray("bookmarks").size() == 0 && start.getAsJsonArray("history").size() == 0
+                && start.getAsJsonArray("searchQueries").size() == 0 && start.getAsJsonArray("tabs").size() == 1,
+                "perf test requires a clean isolated .dev library with one tab: b=" + start.getAsJsonArray("bookmarks").size()
+                    + " h=" + start.getAsJsonArray("history").size() + " q=" + start.getAsJsonArray("searchQueries").size()
+                    + " tabs=" + start.getAsJsonArray("tabs").size());
+            note("PERF_START " + perfMemory() + " limitBookmarks=" + nb + " limitHistory=" + nh + " limitQueries=" + nq + " tabLimit=" + SessionState.TAB_LIMIT);
+
+            // 1) 最大资料库经真实桥导入（全新行，而非重复行），同时采样主线程停顿。
+            JsonArray marks = new JsonArray(), history = new JsonArray(), queries = new JsonArray();
+            for (int i = 0; i < nb; i++) { JsonObject row = new JsonObject(); row.addProperty("title", "Perf 书签 " + i); row.addProperty("url", prefix + "b#" + i); row.addProperty("time", base + i); row.addProperty("folder", "性能"); marks.add(row); }
+            for (int i = 0; i < nh; i++) { JsonObject row = new JsonObject(); row.addProperty("title", "Perf 历史 " + i); row.addProperty("url", prefix + "h#" + i); row.addProperty("time", base + ((i * 37L) % nh) * 1000L); row.addProperty("visits", 2); history.add(row); }
+            for (int i = 0; i < nq; i++) { JsonObject row = new JsonObject(); row.addProperty("text", "perf-query-" + i); row.addProperty("time", base + i * 1000L); queries.add(row); }
+            JsonObject doc = new JsonObject(); doc.addProperty("format", "mica-backup-v2"); doc.addProperty("version", "0.8.1"); doc.addProperty("exported", base);
+            doc.add("bookmarks", marks); doc.add("history", history); doc.add("searchQueries", queries); doc.add("settings", new JsonObject());
+            String plainRaw = SafeHttp.JSON.toJson(BackupStore.buildBackup(doc, false));
+            int plainBytes = plainRaw.getBytes(StandardCharsets.UTF_8).length;
+            require(plainBytes < BackupStore.MAX_PLAIN_BYTES, "perf fixture fits the plain backup limit");
+            JsonObject applyPayload = new JsonObject(); applyPayload.addProperty("token", migStash(plainRaw));
+            applyPayload.add("categories", SafeHttp.JSON.toJsonTree(List.of("bookmarks", "history", "searchQueries")));
+            MainLagProbe probe = new MainLagProbe();
+            probe.start();
+            JsonObject applied = perfInvoke("applyBackup", applyPayload.toString(), 240000);
+            Thread.sleep(250L);
+            long[] lag = probe.stop();
+            JsonObject receipt = applied.getAsJsonObject("value");
+            require(receipt.getAsJsonObject("added").get("bookmarks").getAsInt() == nb
+                && receipt.getAsJsonObject("added").get("history").getAsInt() == nh
+                && receipt.getAsJsonObject("added").get("searchQueries").getAsInt() == nq
+                && receipt.getAsJsonObject("errors").size() == 0, "all fixture rows imported from a fresh backup: " + receipt);
+            note(String.format(Locale.ROOT, "PERF_BACKUP_IMPORT_OK ms=%.1f mainLagMaxMs=%d samples=%d plainBytes=%d added=%d/%d/%d", applied.get("ms").getAsDouble(), lag[0], lag[1], plainBytes, nb, nh, nq));
+            note("PERF_MEM_AFTER_IMPORT " + perfMemory());
+
+            // 2) 满资料库下的输入延迟：真实首页搜索框内逐字触发受控 input 事件，量到建议菜单 DOM 更新为止。
+            evaluate(chrome, "(()=>{window.__perfTyping=null;return true})()");
+            evaluate(chrome, typingScript);
+            awaitFast("perf typing complete", "window.__perfTyping!==null", 120000, 50);
+            JsonObject typing = SafeHttp.JSON.fromJson(evaluate(chrome, "window.__perfTyping"), JsonObject.class);
+            require(typing.get("error") == null || typing.get("error").isJsonNull(), "home search input available: " + typing);
+            List<Double> samples = new ArrayList<>();
+            int hitSteps = 0, syncSteps = 0, asyncSteps = 0, unchangedSteps = 0, maxItems = 0;
+            double slowestMs = 0; String slowestValue = "";
+            for (JsonElement item : typing.getAsJsonArray("steps")) {
+                JsonObject step = item.getAsJsonObject();
+                double stepMs = step.get("ms").getAsDouble();
+                samples.add(stepMs);
+                if (step.get("changed").getAsBoolean()) { if (step.has("sync") && step.get("sync").getAsBoolean()) syncSteps++; else asyncSteps++; } else unchangedSteps++;
+                if (step.get("hit").getAsBoolean()) hitSteps++;
+                maxItems = Math.max(maxItems, step.get("items").getAsInt());
+                if (stepMs > slowestMs) { slowestMs = stepMs; slowestValue = step.get("value").getAsString(); }
+            }
+            require(samples.size() >= 40, "typing benchmark produced enough measured updates: " + samples.size());
+            require(hitSteps > 0 && maxItems > 0, "typing benchmark saw suggestion hits with the full library");
+            Collections.sort(samples);
+            note(String.format(Locale.ROOT, "PERF_TYPING_OK steps=%d p50=%.2fms p95=%.2fms max=%.2fms sync=%d async=%d unchanged=%d hitSteps=%d maxItems=%d slowest=%s",
+                samples.size(), percentile(samples, 0.50), percentile(samples, 0.95), samples.get(samples.size() - 1), syncSteps, asyncSteps, unchangedSteps, hitSteps, maxItems, slowestValue));
+            JsonObject snapshotReply = perfInvoke("snapshot", "{}", 60000);
+            note(String.format(Locale.ROOT, "PERF_SNAPSHOT_OK ms=%.1f %s", snapshotReply.get("ms").getAsDouble(), perfMemory()));
+            evaluate(chrome, "(()=>{window.__perfCall=null;return true})()");
+
+            // 3a) 同机 CPU 代价基线：测试线程走与导出相同的整理/序列化与口令派生路径，用于解读 worker 线程耗时。
+            long cpuBuildStart = android.os.SystemClock.uptimeMillis();
+            String cpuPlain = SafeHttp.JSON.toJson(BackupStore.buildBackup(doc, true));
+            long cpuBuildMs = android.os.SystemClock.uptimeMillis() - cpuBuildStart;
+            long cpuEncryptStart = android.os.SystemClock.uptimeMillis();
+            String cpuEncryptedSample = BackupCrypto.encrypt(cpuPlain, passphrase);
+            long cpuEncryptMs = android.os.SystemClock.uptimeMillis() - cpuEncryptStart;
+            long cpuParseStart = android.os.SystemClock.uptimeMillis();
+            JsonObject cpuParsed = BackupStore.parseBackup(cpuEncryptedSample, passphrase);
+            long cpuParseMs = android.os.SystemClock.uptimeMillis() - cpuParseStart;
+            note("PERF_DEVICE_CPU buildSerializeMs=" + cpuBuildMs + " encryptMs=" + cpuEncryptMs + " decryptParseMs=" + cpuParseMs + " plainBytes=" + cpuPlain.getBytes(StandardCharsets.UTF_8).length + " encryptedBytes=" + cpuEncryptedSample.getBytes(StandardCharsets.UTF_8).length + " parsedHistory=" + cpuParsed.getAsJsonObject("counts").get("history").getAsInt());
+            cpuPlain = null; cpuEncryptedSample = null; cpuParsed = null;
+
+            // 3) 真实 SAF 加密导出（PBKDF2 120000 + JSON + 写文件均在 operations 线程）。
+            String exportPayload = "{\"encrypted\":true,\"passphrase\":\"" + passphrase + "\",\"categories\":[\"bookmarks\",\"history\",\"searchQueries\"]}";
+            migStartAsync("exportBackup", exportPayload);
+            awaitDocumentsUi(20000);
+            probe = new MainLagProbe();
+            probe.start();
+            long clickAt = android.os.SystemClock.uptimeMillis();
+            require(clickDocumentsSave(), "DocumentsUI Save control clicked for perf export");
+            long docsGoneAt = 0, replyAt = 0;
+            while (true) {
+                long now = android.os.SystemClock.uptimeMillis();
+                if (docsGoneAt == 0 && !docsUiVisible()) docsGoneAt = now;
+                if ("true".equals(evaluate(chrome, "window.__migAsync!==null"))) { replyAt = now; break; }
+                if (now - clickAt > 180000) throw new AssertionError("perf export reply timed out");
+                Thread.sleep(20);
+            }
+            long saveMs = replyAt - clickAt;
+            long docsUiMs = docsGoneAt == 0 ? saveMs : docsGoneAt - clickAt;
+            long appExportMs = docsGoneAt == 0 ? 0 : replyAt - docsGoneAt;
+            Thread.sleep(150L);
+            lag = probe.stop();
+            JsonObject exportReply = SafeHttp.JSON.fromJson(evaluate(chrome, "window.__migAsync"), JsonObject.class);
+            require(exportReply.get("ok").getAsBoolean(), "encrypted perf export resolved: " + exportReply);
+            JsonObject exported = exportReply.getAsJsonObject("value");
+            int exportBytes = exported.get("bytes").getAsInt();
+            String exportName = exported.get("file").getAsString();
+            require(exported.get("encrypted").getAsBoolean() && exported.getAsJsonObject("counts").get("bookmarks").getAsInt() == nb
+                && exported.getAsJsonObject("counts").get("history").getAsInt() == nh && exported.getAsJsonObject("counts").get("searchQueries").getAsInt() == nq,
+                "encrypted export contains the complete fixture: " + exported);
+            note(String.format(Locale.ROOT, "PERF_EXPORT_OK saveMs=%d docsUiMs=%d appExportMs=%d mainLagMaxMs=%d samples=%d bytes=%d file=%s", saveMs, docsUiMs, appExportMs, lag[0], lag[1], exportBytes, exportName));
+
+            // 4) 系统选择器选回刚导出的文件：读文件 -> 口令解密预览 -> 合并回执（全部为重复）。
+            migStartAsync("pickBackupFile", "{}");
+            awaitDocumentsUi(20000);
+            probe = new MainLagProbe();
+            probe.start();
+            long pickAt = android.os.SystemClock.uptimeMillis();
+            require(clickDocumentsFile(exportName, 30000), "perf export file found in DocumentsUI: " + exportName);
+            awaitFast("perf pick reply", "window.__migAsync!==null", 90000, 20);
+            long pickMs = android.os.SystemClock.uptimeMillis() - pickAt;
+            Thread.sleep(150L);
+            lag = probe.stop();
+            JsonObject pickReply = SafeHttp.JSON.fromJson(evaluate(chrome, "window.__migAsync"), JsonObject.class);
+            require(pickReply.get("ok").getAsBoolean(), "encrypted perf pick resolved: " + pickReply);
+            JsonObject picked = pickReply.getAsJsonObject("value");
+            require(picked.get("encrypted").getAsBoolean() && picked.get("needsPassphrase").getAsBoolean(), "picked encrypted file requires passphrase: " + picked);
+            String token = picked.get("token").getAsString();
+            JsonObject previewPayload = new JsonObject(); previewPayload.addProperty("token", token); previewPayload.addProperty("passphrase", passphrase);
+            MainLagProbe previewProbe = new MainLagProbe();
+            previewProbe.start();
+            JsonObject previewReply = perfInvoke("previewBackup", previewPayload.toString(), 180000);
+            Thread.sleep(100L);
+            long[] previewLag = previewProbe.stop();
+            JsonObject preview = previewReply.getAsJsonObject("value");
+            require(preview.get("encrypted").getAsBoolean() && preview.getAsJsonObject("counts").get("bookmarks").getAsInt() == nb
+                && preview.getAsJsonObject("counts").get("history").getAsInt() == nh && preview.getAsJsonObject("counts").get("searchQueries").getAsInt() == nq,
+                "preview decrypts the exported file with full counts: " + preview);
+            JsonObject diff = preview.getAsJsonObject("diff");
+            require(diff.getAsJsonObject("added").get("bookmarks").getAsInt() == 0 && diff.getAsJsonObject("added").get("history").getAsInt() == 0
+                && diff.getAsJsonObject("duplicates").get("bookmarks").getAsInt() == nb && diff.getAsJsonObject("duplicates").get("history").getAsInt() == nh
+                && diff.getAsJsonObject("duplicates").get("searchQueries").getAsInt() == nq, "preview diff reports every fixture row as duplicate: " + diff);
+            note(String.format(Locale.ROOT, "PERF_PICK_PREVIEW_OK pickMs=%d pickLagMaxMs=%d previewMs=%.1f previewLagMaxMs=%d samples=%d counts=%d/%d/%d",
+                pickMs, lag[0], previewReply.get("ms").getAsDouble(), previewLag[0], previewLag[1], nb, nh, nq));
+            JsonObject reapply = new JsonObject(); reapply.addProperty("token", token); reapply.addProperty("passphrase", passphrase);
+            reapply.add("categories", SafeHttp.JSON.toJsonTree(List.of("bookmarks", "history", "searchQueries")));
+            MainLagProbe reapplyProbe = new MainLagProbe();
+            reapplyProbe.start();
+            JsonObject reapplyReply = perfInvoke("applyBackup", reapply.toString(), 180000);
+            Thread.sleep(200L);
+            long[] reapplyLag = reapplyProbe.stop();
+            JsonObject merged = reapplyReply.getAsJsonObject("value");
+            require(merged.getAsJsonObject("added").get("bookmarks").getAsInt() == 0 && merged.getAsJsonObject("added").get("history").getAsInt() == 0
+                && merged.getAsJsonObject("added").get("searchQueries").getAsInt() == 0
+                && merged.getAsJsonObject("duplicates").get("bookmarks").getAsInt() == nb && merged.getAsJsonObject("duplicates").get("history").getAsInt() == nh
+                && merged.getAsJsonObject("duplicates").get("searchQueries").getAsInt() == nq && merged.getAsJsonObject("errors").size() == 0,
+                "re-import of the exported file is all duplicates without writes: " + merged);
+            note(String.format(Locale.ROOT, "PERF_REIMPORT_OK ms=%.1f mainLagMaxMs=%d samples=%d added=0 duplicates=%d/%d/%d",
+                reapplyReply.get("ms").getAsDouble(), reapplyLag[0], reapplyLag[1], nb, nh, nq));
+            note("PERF_MEM_AFTER_BACKUP " + perfMemory());
+
+            // 5) 40 标签上限：新建到上限、第 41 个被拒、满资料库快照耗时与关闭恢复。
+            JsonObject beforeTabs = invoke("snapshot", "{}").getAsJsonObject();
+            int initialTabs = beforeTabs.getAsJsonArray("tabs").size();
+            probe = new MainLagProbe();
+            probe.start();
+            long openAt = android.os.SystemClock.uptimeMillis();
+            for (int i = initialTabs; i < SessionState.TAB_LIMIT; i++) invoke("newTab", "{}");
+            long openMs = android.os.SystemClock.uptimeMillis() - openAt;
+            Thread.sleep(300L);
+            lag = probe.stop();
+            JsonObject tabsReply = perfInvoke("snapshot", "{}", 60000);
+            int tabsNow = tabsReply.getAsJsonObject("value").getAsJsonArray("tabs").size();
+            require(tabsNow == SessionState.TAB_LIMIT, "tab limit reached: " + tabsNow);
+            String limitError = null;
+            try { invoke("newTab", "{}"); } catch (IllegalStateException expected) { limitError = expected.getMessage(); }
+            require(limitError != null && limitError.contains("40"), "41st tab refused at limit: " + limitError);
+            note(String.format(Locale.ROOT, "PERF_TABS_OPEN_OK tabs=%d openMs=%d mainLagMaxMs=%d samples=%d snapshotMs=%.1f %s",
+                tabsNow, openMs, lag[0], lag[1], tabsReply.get("ms").getAsDouble(), perfMemory()));
+            JsonArray currentTabs = invoke("snapshot", "{}").getAsJsonObject().getAsJsonArray("tabs");
+            long closeAt = android.os.SystemClock.uptimeMillis();
+            for (JsonElement item : currentTabs) {
+                String id = item.getAsJsonObject().get("id").getAsString();
+                if (!id.equals(originalTab)) { JsonObject close = new JsonObject(); close.addProperty("id", id); invoke("closeTab", close.toString()); }
+            }
+            long closeMs = android.os.SystemClock.uptimeMillis() - closeAt;
+            JsonObject restored = invoke("snapshot", "{}").getAsJsonObject();
+            require(restored.getAsJsonArray("tabs").size() == 1 && originalTab.equals(restored.get("activeId").getAsString()), "extra tabs closed and original tab active");
+            note("PERF_TABS_CLOSE_OK closeMs=" + closeMs + " tabs=1 active=original " + perfMemory());
+            note("PERF_END " + perfMemory());
+        } finally {
+            try { if (docsUiVisible()) { getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(800L); } } catch (Exception ignored) { }
+            try {
+                JsonObject s = invoke("snapshot", "{}").getAsJsonObject();
+                if (s.getAsJsonArray("bookmarks").size() > 0) {
+                    JsonArray urls = new JsonArray();
+                    for (JsonElement item : s.getAsJsonArray("bookmarks")) urls.add(item.getAsJsonObject().get("url").getAsString());
+                    JsonObject rm = new JsonObject(); rm.addProperty("revision", s.get("bookmarkRevision").getAsLong()); rm.add("urls", urls); rm.addProperty("tabId", s.get("activeId").getAsString());
+                    invoke("removeBookmarks", rm.toString());
+                }
+                JsonObject afterMarks = invoke("snapshot", "{}").getAsJsonObject();
+                if (afterMarks.getAsJsonArray("history").size() > 0) { JsonObject ch = new JsonObject(); ch.addProperty("revision", afterMarks.get("historyRevision").getAsLong()); invoke("clearHistory", ch.toString()); }
+                JsonObject afterHistory = invoke("snapshot", "{}").getAsJsonObject();
+                if (afterHistory.getAsJsonArray("searchQueries").size() > 0) { JsonObject cq = new JsonObject(); cq.addProperty("revision", afterHistory.get("searchQueryRevision").getAsLong()); invoke("clearSearchQueries", cq.toString()); }
+                JsonObject afterQueries = invoke("snapshot", "{}").getAsJsonObject();
+                for (JsonElement item : afterQueries.getAsJsonArray("tabs")) {
+                    String id = item.getAsJsonObject().get("id").getAsString();
+                    if (originalTab != null && !id.equals(originalTab)) { JsonObject close = new JsonObject(); close.addProperty("id", id); invoke("closeTab", close.toString()); }
+                }
+                if (originalTab != null) { JsonObject back = new JsonObject(); back.addProperty("id", originalTab); invoke("switchTab", back.toString()); }
+                // saveLocal() 使用异步 apply()：进程在测试结束时立刻回收，清理结果必须同步落盘，下一轮才可重复。
+                try { activity.getSharedPreferences("mica-local-v1", android.content.Context.MODE_PRIVATE).edit().commit(); } catch (Exception ignored) { }
+                Thread.sleep(120L);
+                JsonObject end = invoke("snapshot", "{}").getAsJsonObject();
+                boolean clean = end.getAsJsonArray("bookmarks").size() == 0 && end.getAsJsonArray("history").size() == 0 && end.getAsJsonArray("searchQueries").size() == 0 && end.getAsJsonArray("tabs").size() == 1;
+                // 重新从磁盘读一次，确认清理不只在内存里。
+                android.content.SharedPreferences stored = activity.getSharedPreferences("mica-local-v1", android.content.Context.MODE_PRIVATE);
+                boolean durable = stored.getString("bookmarks", "").equals("[]") && stored.getString("history", "").equals("[]") && stored.getString("searchQueries", "").equals("[]");
+                if (clean && durable) {
+                    note("PERF_CLEANUP_OK durable=true " + perfMemory());
+                } else {
+                    note("PERF_CLEANUP_PARTIAL clean=" + clean + " durable=" + durable + " b=" + end.getAsJsonArray("bookmarks").size() + " h=" + end.getAsJsonArray("history").size() + " q=" + end.getAsJsonArray("searchQueries").size() + " tabs=" + end.getAsJsonArray("tabs").size());
+                }
+            } catch (Exception cleanupError) { note("PERF_CLEANUP_FAILED " + cleanupError); }
+        }
     }
 
     /** 0.8.0 B3 Android shell: width-driven drawer/rail, 48dp targets, back layering, sticky panel header, rotation retention. */
