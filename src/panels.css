@@ -400,3 +400,18 @@
 }
 .settings-section[data-section="about"] .about-links button:hover { color: var(--color-text); }
 .platform-android .settings-section[data-section="about"] .about-links button { min-height: var(--touch-android); }
+
+/* 历史首屏紧凑头部：分类分段与清空入口同一行，批量栏保持单行，让窄屏首屏露出至少 3 条完整记录。 */
+.library-history-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.library-history-bar .library-tabs { margin-top: 0; }
+@media (max-width: 650px) {
+  .library-history-bar { flex-wrap: wrap; margin-top: 0; gap: 8px; }
+  .library-history-bar .library-tabs { min-width: 0; }
+  .library-history-bar .library-tabs button { padding: 8px 8px; gap: 4px; min-height: 40px; }
+  .library-history-bar .library-actions { flex-wrap: nowrap; margin-left: auto; }
+  .library-history-bar .library-actions .subtle { min-height: 42px; padding: 6px 8px; font-size: 12px; white-space: nowrap; }
+  .library .library-filter { margin-top: 10px; gap: 8px; }
+  .library-history .library-summary:not(.is-selecting) { flex-wrap: nowrap; min-height: 42px; margin: 6px 0; gap: 8px; }
+  .library-history .library-summary:not(.is-selecting) .library-actions { width: auto; flex-wrap: nowrap; margin-left: auto; gap: 6px; }
+  .library-history .library-summary .library-actions .subtle { min-height: 42px; padding: 6px 8px; white-space: nowrap; }
+}

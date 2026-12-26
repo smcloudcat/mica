@@ -153,6 +153,16 @@ export function completionFor(input: string, items: Suggestion[]): string | null
 
 export type Order = 'recent' | 'oldest' | 'title';
 export type Range = 'all' | 'today' | 'week' | 'month';
+// 本地自然日零点与下次刷新延时：定时器在下一零点 +100ms 触发，平时最多每小时兜底唤醒一次，
+// 兼顾系统睡眠唤醒或时钟调整；回前台（focus/visibilitychange/pageshow）另有即时校正。
+export function localDayStart(time: number | Date): number {
+  const d = time instanceof Date ? time : new Date(time);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+export function nextDayRefreshDelay(now = new Date(), maxDelayMs = 3_600_000): number {
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  return Math.max(200, Math.min(maxDelayMs, nextMidnight - now.getTime() + 100));
+}
 export function rangeStart(range: Range, now = new Date()) {
   const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   if (range === 'today') return day;

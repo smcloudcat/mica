@@ -1,6 +1,6 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, ChevronRight, Clock3, Clapperboard, Folder, FolderPlus, Globe2, MoreHorizontal, Pencil, Repeat2, Search, Star, Trash2, X } from 'lucide-react';
-import { filterRecords, filterSearchQueries, historyGroup, label, PAGE_SIZE, previewImport, webAddress, type Order, type Range } from './library';
+import { filterRecords, filterSearchQueries, historyGroup, label, localDayStart, nextDayRefreshDelay, PAGE_SIZE, previewImport, webAddress, type Order, type Range } from './library';
 import { EmptyState } from './ui/State';
 import type { Bookmark, Snapshot } from './types';
 
@@ -63,7 +63,32 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
   const chooseQueries = (indices: number[]) => setQuerySelection({revision:queryRevision, indices:new Set(indices)});
   const folders = useMemo(() => [...new Set(state.bookmarks.map(b => b.folder ?? '').filter(Boolean))].sort(), [state.bookmarks]);
   const activeFolder = folder && !folders.includes(folder) ? null : folder;
-  const now = useMemo(() => new Date(), [range, query, folder, order, rows, state.searchQueries]);
+  // 跨午夜或退到后台隔天回前台时，资料数组引用可能完全不变，不能只靠 rows/range 记忆 now。
+  // 本地日未变化时保持同一个 Date 引用，避免普通切窗或定时兜底唤醒触发不必要的重算。
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshIfDayChanged = () => {
+      setNow(prev => (localDayStart(prev) === localDayStart(new Date()) ? prev : new Date()));
+    };
+    const schedule = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => { refreshIfDayChanged(); schedule(); }, nextDayRefreshDelay(new Date()));
+    };
+    const onResume = () => { refreshIfDayChanged(); schedule(); };
+    const onVisible = () => { if (!document.hidden) onResume(); };
+    schedule();
+    window.addEventListener('focus', refreshIfDayChanged);
+    window.addEventListener('pageshow', onResume);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      window.removeEventListener('focus', refreshIfDayChanged);
+      window.removeEventListener('pageshow', onResume);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
   const matches = useMemo(() => filterRecords(rows, query, activeFolder, order, range, now), [rows,query,activeFolder,order,range,now]);
   const queryMatches = useMemo(() => filterSearchQueries(state.searchQueries, query, order, range, now), [state.searchQueries,query,order,range,now]);
   const promptBox = useRef<HTMLDivElement>(null);
@@ -185,22 +210,29 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
   }
   function ask(next: Prompt) { setEdit(null); setMessage(''); setMenu(null); setMoveTarget(null); setPrompt(next); }
   const locked = busy || !!prompt;
-  return <section className="library" data-testid={`library-${kind}`}>
+  return <section className={history ? 'library library-history' : 'library'} data-testid={`library-${kind}`}>
     <datalist id="library-folders">{folders.map(name => <option key={name} value={name}/>)}</datalist>
     <datalist id="library-move-folders">{folders.map(name => <option key={name} value={name}/>)}</datalist>
-    {history && <div className="library-tabs" role="tablist" aria-label="历史记录分类">
-      <button type="button" role="tab" aria-selected={activeTab === 'visits'} data-testid="history-tab-visits" disabled={locked}
-        onClick={() => { setTab('visits'); resetFilter(); }}><Clock3 size={15}/>访问记录 <small>{rows.length}</small></button>
-      <button type="button" role="tab" aria-selected={queriesTab} data-testid="history-tab-queries" disabled={locked}
-        onClick={() => { setTab('queries'); resetFilter(); }}><Search size={15}/>搜索记录 <small>{state.searchQueries.length}</small></button>
-      {showWatch && <button type="button" role="tab" aria-selected={watchTab} data-testid="history-tab-watch" disabled={locked}
-        onClick={() => { setTab('watch'); resetFilter(); }}><Clapperboard size={15}/>继续观看 <small>{watch!.count}</small></button>}
+    {history && <div className="library-history-bar">
+      <div className="library-tabs" role="tablist" aria-label="历史记录分类">
+        <button type="button" role="tab" aria-selected={activeTab === 'visits'} data-testid="history-tab-visits" disabled={locked}
+          onClick={() => { setTab('visits'); resetFilter(); }}><Clock3 size={15}/>访问记录 <small>{rows.length}</small></button>
+        <button type="button" role="tab" aria-selected={queriesTab} data-testid="history-tab-queries" disabled={locked}
+          onClick={() => { setTab('queries'); resetFilter(); }}><Search size={15}/>搜索记录 <small>{state.searchQueries.length}</small></button>
+        {showWatch && <button type="button" role="tab" aria-selected={watchTab} data-testid="history-tab-watch" disabled={locked}
+          onClick={() => { setTab('watch'); resetFilter(); }}><Clapperboard size={15}/>继续观看 <small>{watch!.count}</small></button>}
+      </div>
+      {!readOnly && !watchTab && <div className="library-actions">
+        {(queriesTab ? !!state.searchQueries.length : !!rows.length) && <button className="subtle" disabled={locked} data-testid="history-clear"
+          aria-label={queriesTab ? '清空搜索记录' : '清空历史'}
+          onClick={() => ask(queriesTab ? {action:'clearSearchQueries',revision:queryRevision} : {action:'clearHistory',revision})}>
+          <Trash2 size={14}/>{queriesTab ? '清空搜索记录' : '清空历史'}
+        </button>}
+      </div>}
     </div>}
     {watchTab ? <div className="library-watch-tab" data-testid="history-watch-tab">{watch!.node}</div> : <>
-    <div className="library-intro">
-      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : history
-        ? (queriesTab ? '搜索词仅存于本机，按时间倒序。' : '访问记录按网址保留最近一次访问与累计次数。')
-        : `收藏备份未加密，最多 2,000 条。${state.platform === 'windows' ? '可从本机 Chrome／Edge 只读导入。' : ''}`}</p>
+    {(readOnly || !history) && <div className="library-intro">
+      <p>{readOnly ? '无痕浏览 · 这里只读显示普通浏览资料。' : `收藏备份未加密，最多 2,000 条。${state.platform === 'windows' ? '可从本机 Chrome／Edge 只读导入。' : ''}`}</p>
       {!readOnly && !history && <div className="library-actions">
         <button data-testid="library-new-folder" className="subtle" disabled={locked} aria-expanded={newFolderOpen}
           onClick={() => { setNewFolderOpen(v => !v); setNewFolderName(''); }}><FolderPlus size={15}/>新建文件夹</button>
@@ -208,13 +240,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
         <button data-testid="library-pick" className="subtle" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入书签</button>
         <button data-testid="library-export" className="subtle" disabled={locked || !rows.length} title="导出全部收藏，文件未加密" onClick={() => void transfer('exportBookmarks')}><ArrowUpFromLine size={15}/>导出全部</button>
       </div>}
-      {!readOnly && history && <div className="library-actions">
-        {(queriesTab ? !!state.searchQueries.length : !!rows.length) && <button className="subtle" disabled={locked} data-testid="history-clear"
-          onClick={() => ask(queriesTab ? {action:'clearSearchQueries',revision:queryRevision} : {action:'clearHistory',revision})}>
-          <Trash2 size={14}/>{queriesTab ? '清空搜索记录' : '清空历史'}
-        </button>}
-      </div>}
-    </div>
+    </div>}
     {newFolderOpen && !history && !readOnly && <form className="library-new-folder" data-testid="library-new-folder-form"
       onSubmit={e => { e.preventDefault(); createFolder(); }}>
       <label>新文件夹名称<input autoFocus maxLength={40} autoComplete="off" placeholder="例如：工作资料" aria-label="新文件夹名称" value={newFolderName} disabled={locked} onChange={e => setNewFolderName(e.target.value)} /></label>
@@ -294,8 +320,8 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
       className="library-empty"
       testId="library-empty"
       icon={queriesTab ? <Search size={30}/> : history ? <Clock3 size={30}/> : <Star size={30}/>}
-      title={emptyLibrary ? (queriesTab ? '还没有搜索记录' : history ? '还没有浏览足迹' : '还没有收藏') : '没有匹配的结果'}
-      description={emptyLibrary ? (queriesTab ? '在地址栏或首页搜索后，可在这里快速找回并管理搜索词。' : history ? '普通标签页的访问记录会显示在这里。' : '在普通网页点击地址栏的星标即可收藏，或从其他浏览器导入书签。') : '换个关键词，或重置筛选。'}
+      title={emptyLibrary ? (queriesTab ? '还没有搜索记录' : history ? '还没有浏览足迹' : '还没有收藏') : !query.trim() && filtered ? '筛选范围内没有记录' : '没有匹配的结果'}
+      description={emptyLibrary ? (queriesTab ? '在地址栏或首页搜索后，可在这里快速找回并管理搜索词。' : history ? '普通标签页的访问记录会显示在这里。' : '在普通网页点击地址栏的星标即可收藏，或从其他浏览器导入书签。') : !query.trim() && filtered ? '当前时间范围或文件夹内暂无记录，可重置筛选查看全部。' : '换个关键词，或重置筛选。'}
       action={filtered ? <button disabled={locked} className="subtle" onClick={resetAll}>重置筛选</button> : undefined}
       secondaryAction={emptyLibrary && !history && !readOnly ? <div className="library-empty-actions">
         <button className="primary" disabled={locked} onClick={() => void transfer('pickBookmarkFile')}><ArrowDownToLine size={15}/>导入书签</button>

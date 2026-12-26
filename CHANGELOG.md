@@ -4,6 +4,20 @@
 
 > 版本号说明：仓库最早的正式 tag 是 `v0.7.0`（`versionCode 9`），此前内部迭代（0.1.0–0.6.0）未单独打正式 tag；`0.7.2` 是开发期版本号（占用过 `versionCode 11`），未打 tag，其功能最终随 `v0.8.0`（`versionCode 12`）发布。因此本日志只列出实际存在 `v*` 标签的版本，并注明未单独发版的开发期版本归属。
 
+## [Unreleased]（未发布修复，版本仍为 0.8.2 / versionCode 14）
+
+以下改动已在 `main` 完成并推送，未切新版本号、未改动 `v0.8.2` 标签、未发布新 Release。
+
+### 修复
+- **跨午夜或后台隔天回前台时历史日期筛选不刷新**（`src/library.ts`、`src/LibraryPanel.tsx`）：原先把 `now` 放在 `useMemo` 里、依赖 `rows` 等引用变化；退到后台跨午夜或停留在页面跨零点后若资料数组未变，「今天」筛选与「今天／昨天／更早」分组仍按旧日期计算。现改为定时器（下一零点 +100 ms 触发，平时最多 1 小时兜底唤醒）配合 `focus`／`pageshow`／`visibilitychange` 回前台即时校正，且仅在本地自然日变化时才更新 `now`（`localDayStart`、`nextDayRefreshDelay`），组件卸载时清理全部定时器与监听器。
+- **360×760 窄屏历史首屏仅完整露出 2 条记录**：把「访问／搜索记录」分段与「清空历史」合并到同一行（窄屏收紧内边距，按钮仍是单一文本节点并保留完整 `aria-label`），非只读历史不再显示冗余说明段落；批量摘要行只在历史面板非选择态（`.library-history .library-summary:not(.is-selecting)`）压缩为单行，收藏面板与选择态保持原可换行布局、不产生横向溢出，按钮触控高度保持 40–42 px。实测第 3 条记录底边由 750（被 Dock 顶部 692 截住）提升到 618，首屏完整露出 3 条。无关键词仅筛选无记录时的空态改为「筛选范围内没有记录」，与关键词无匹配区分开，「重置筛选」一次找回全部记录。
+
+### 测试
+- 新增 `tests/midnight.test.cjs`（延时边界、定时器跨零点、后台恢复与卸载清理、三种空态与一次重置找回、紧凑样式作用域与触控高度守卫）。
+- 修正 `MicaInstrumentation.java`（`shellTest`）吸顶断言：原写死 `panelScrolled > 100` 在面板最大可滚动距离仅 ~86 px 的设置首屏恒假；现改为 `maxScroll <= 4 || scrolled > min(100, maxScroll - 4)` 且吸顶偏移 ≤2 px（`maxScroll >= 104` 时与原阈值完全等价）。
+- 验收：Node `npm test` 268/268，`npm run build`、对比度 23/23、`check:release` 通过；Windows Electron `--privacy-test`（含 395 px 收藏/历史面板无溢出检查）与 `--feature-test` 通过；Android Debug 与 Release JVM 各 143/143；API 36 x86_64 模拟器 `shellTest` 通过（该模拟器无可用 ARM mihomo 可执行内核，连接代理按 fail-safe 拒绝切换系统代理，未强切）。
+- 修正 `docs/testing.md` 中把 Debug/Release JVM 任务合并在单次 Gradle 调用的命令：`build.gradle` 的 `testBuildType` 只注册单一测试变体，必须分两次调用；补充 Release JVM 临时密钥库与 `--rerun` 说明。
+
 ## [0.8.2] - 2026-12-26
 
 标签 `v0.8.2`，Android `versionCode 14`，发布提交 `c015d22`（含优化提交 `0806f2f`）。数据格式 `mica-backup-v2`、数据目录与权限模型不变，可与 0.8.1 直接互相覆盖安装。

@@ -2169,7 +2169,10 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonObject panel = shellLayout();
             require(panel.get("panelBack").getAsInt() >= 48,"panel back button >= 48dp: " + panel.get("panelBack"));
             require(!panel.get("panelEyebrow").getAsBoolean(),"Android panel header has no decorative eyebrow");
-            require((panel.get("panelMaxScroll").getAsInt() <= 0 || panel.get("panelScrolled").getAsInt() > 100) && Math.abs(panel.get("stickyTop").getAsInt() - toolbar.get("h").getAsInt()) <= 2,"panel header stays sticky under the toolbar: " + panel);
+            // 1080×2400 手机设置首屏溢出可能只有 ~86dp（亚像素 scrollTop 也略小于整数 scrollHeight-clientHeight），
+            // 原先写死的 >100 在小溢出视口恒假；溢出 ≥104dp 时保持原 >100 阈值不变，小溢出时要求滚到接近底部且吸顶位置不变。
+            int panelMaxScroll = panel.get("panelMaxScroll").getAsInt(), panelScrolled = panel.get("panelScrolled").getAsInt();
+            require((panelMaxScroll <= 4 || panelScrolled > Math.min(100, panelMaxScroll - 4)) && Math.abs(panel.get("stickyTop").getAsInt() - toolbar.get("h").getAsInt()) <= 2,"panel header stays sticky under the toolbar: " + panel);
             screenshot("b3-" + (wide ? "tablet" : homeWidth <= 600 ? "phone" : "tablet") + "-panel");
             // B5: settings home → migration / about sub-pages; system back walks layers one at a time.
             clickShell("[data-testid=\"settings-group-migration\"]");

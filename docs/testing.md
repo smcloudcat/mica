@@ -24,7 +24,7 @@ node scripts/a11y-audit.cjs
 npm run bench:suggest
 ```
 
-CI `Mica source checks`（`.github/workflows/check.yml`）在每次 push 到 `main` 或 PR 时运行：`npm ci --ignore-scripts`、`npm test`、`npm audit --omit=dev --registry=https://registry.npmjs.org`、`npm run check:release`、`npm run build`。因此 `tests/docs.test.cjs` 的失败会直接阻断 CI。
+CI `Mica source checks`（`.github/workflows/check.yml`）在每次 push 到 `main` 或 PR 时运行：`npm ci --ignore-scripts`、`npm test`、`npm audit --omit=dev --registry=https://registry.npmjs.org`、`npm run check:release`、`npm run build`。因此 `tests/docs.test.cjs` 的失败会直接阻断 CI。其中 `tests/midnight.test.cjs` 用持久 Hook 宿主与 `vm` 假时钟覆盖历史跨午夜定时刷新、后台回前台校正与卸载清理、三种空态一次重置找回，以及紧凑头部 CSS 的作用域与触控高度守卫。
 
 ## 2. Windows 原生自动化
 
@@ -69,14 +69,22 @@ CI `Mica source checks`（`.github/workflows/check.yml`）在每次 push 到 `ma
 
 不需要连接真机（测试源码在 `android/app/src/test/java/cn/czzu/mica/`，22 个测试类，覆盖 `BackupStore`/`BackupCommit`/`BrowserLibrary`/`CredentialVault`/`MicaDownloads`/`MicaProxy` 相关纯逻辑/`UserScripts`/`SafeHttp`/`SessionState` 等）：
 
-```bash
-cd android
-./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest --no-daemon
+`build.gradle` 使用 `testBuildType` 只注册**一种**测试变体（默认 `debug`；当本次 Gradle 调用包含 `testReleaseUnitTest` 或设置了 `MICA_ANDROID_TEST_BUILD_TYPE=release` 时切换为 `release`）。因此 **Debug 与 Release JVM 测试必须分两次单独调用**，不能把 `testDebugUnitTest` 与 `testReleaseUnitTest` 合并进同一条 Gradle 命令（合并后 `testBuildType` 变为 `release`，`testDebugUnitTest` 任务根本未注册，会直接报 `Task ... not found`）：
+
+```powershell
+# 推荐经 scripts/android-build.cjs（Windows 下调用 gradlew.bat 并加 --no-daemon，规避 MSYS shell 的环境块上限）
+node scripts/android-build.cjs testDebugUnitTest
+# Release JVM 见下方签名说明（有签名环境变量时直接跑；只想验证测试可加临时密钥库）
+node scripts/android-build.cjs testReleaseUnitTest
 ```
 
-0.8.2 验收时 Debug 与 Release 各 **143/143** 通过。CI 的 Android job 运行 `scripts/android-build.cjs testDebugUnitTest assembleDebug`（即 `gradlew ... --no-daemon`，Windows 下 `shell: true` 调 `gradlew.bat`）。
+注意事项（均经实测核对）：
 
-提示：Windows/MSYS 下 Gradle 输出 `xargs: environment is too large for exec` 是环境变量体积导致的无害提示，判断构建是否成功以退出码与测试任务结果为准，不要只看 grep 是否有 `xargs`。
+- **Release JVM 的签名门禁**：`testReleaseUnitTest` 的依赖图包含 release 资源打包／签名校验任务，而 `build.gradle` 禁止未提供密钥时回退 debug 密钥，会抛 `Release signing is required`。CI/发布流水线使用正式密钥；本机只想验证 JVM 单元测试而不动用正式签名身份时，可在临时目录用 JDK `keytool` 生成一次性 PKCS12 测试密钥库，仅在单条命令的进程环境中设置 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD` 四个变量，跑完后立即清除环境变量并删除临时目录。绝不要对已有正式签名目录运行 `scripts/android-release.ps1 -Initialize`。
+- **确认测试真实执行**：若仅看到 `24 up-to-date` 且 `test-results/<task>/` 下 XML 时间戳未更新，说明命中了 Gradle 缓存；需要当次时间戳证据时给测试任务加 `--rerun`（如 `node scripts/android-build.cjs testReleaseUnitTest --rerun`）。
+- **Windows / MSYS 环境块过大**：在环境变量很多的 Git Bash 会话里直接执行 `./gradlew`（shell 包装脚本用 `xargs` 拼装命令）可能出现 `xargs: environment is too large for exec` 并导致参数拼装或执行失败，**不是无害提示**。在 Windows 上请改用 `node scripts/android-build.cjs ...` 或在 PowerShell 中调用 `.\gradlew.bat ...`。
+
+0.8.2 发布验收时 Debug 与 Release JVM 各 **143/143** 通过；随后的历史跨午夜与首屏紧凑修复批次中，两者均用 `--rerun` 重跑确认为 **143/143**（退出码 0、失败与错误均为 0）。CI 的 Android job 运行 `scripts/android-build.cjs testDebugUnitTest assembleDebug`。
 
 ## 4. Android 真机仪器化测试
 
@@ -113,7 +121,7 @@ adb shell am instrument -w <modeArg> cn.czzu.mica.dev.test/cn.czzu.mica.MicaInst
 | 参数（`adb shell am instrument -w -e ...`） | 内容与通过标记 | 注意事项 |
 | --- | --- | --- |
 | 不传特殊参数（默认 smoke） | 基本壳、普通页导航、多标签互切、后台/进程与更新检查等；末尾输出 `MICA_DEVICE_SMOKE_OK`，失败输出 `MICA_DEVICE_SMOKE_FAILED`。 | `UPDATE_CURRENT_STABLE_OK` 表示稳定更新通道读取正常（`.dev` 包只匹配 `-dev-Android-arm64.apk` 资产，因此读到正式版 v0.8.2 时提示「正式版本…暂未提供…dev 开发安装包」属预期行为）。 |
-| `-e shellTest true` | 0.8.0 外壳与面板交互（抽屉分组、底栏五键、平板侧栏/标签轨、标签筛选与整理、面板页头返回层级等），通过标记 `MICA_ANDROID_SHELL_OK`。 | 要求设备可正常显示与触控模拟，屏幕保持唤醒。 |
+| `-e shellTest true` | 0.8.0 外壳与面板交互（抽屉分组、底栏五键、平板侧栏/标签轨、标签筛选与整理、面板页头返回层级与吸顶等），通过标记 `MICA_ANDROID_SHELL_OK`。吸顶断言要求 `|stickyTop - toolbar.h| ≤ 2` 且在面板有溢出时滚动到接近底部（`maxScroll ≤ 4` 视为不可滚；`4 < maxScroll < 104` 时要求 `scrolled > maxScroll - 4`；`maxScroll ≥ 104` 时保持原 `scrolled > 100`），兼容设置首屏溢出仅 ~86 dp 的手机分辨率。 | 要求设备可正常显示与触控模拟，屏幕保持唤醒。 |
 | `-e featureTest true` | 网页功能链路（视频/下载/保存、脚本、阅读等原生特性装置内验证），通过标记 `MICA_DEVICE_FEATURES_OK`，失败 `MICA_DEVICE_FEATURES_FAILED`（带失败步骤名）。 | 特征装置自带本地数据，结束后自清理测试站点数据；若中途失败可按其输出的测试 host 用 `cleanTestHosts` 清理。 |
 | `-e privacyTest true` | 独立无痕隔离测试（临时无痕标签、独立 Cookie/站点存储、关闭后再开隔离、历史与会话排除、拦截与临时放行）。全部通过输出 `MICA_DEVICE_PRIVACY_OK`；若设备 WebView 不支持隔离输出 `MICA_PRIVACY_UNAVAILABLE`（只代表验证了「不支持时的拒绝」，**不算隔离测试通过**）。 | 请在可接受清空测试标签的测试环境运行；与 `featureTest`/`liveSubscription`/`upgradeStage` 等互斥。 |
 | `-e perfTest true` | 0.8.1 起入库、0.8.2 扩充增量断言的真机性能冒烟（见第 5 节），全部通过输出 `MICA_ANDROID_PERF_OK` 与 `PERF_OK`，失败输出 `MICA_ANDROID_PERF_FAILED` / `PERF_FAILED`。 | 会生成接近满库的测试资料并在 `/sdcard/Download/` 导出测试备份文件，必须确认 `PERF_CLEANUP_OK`；跑完建议卸载 `.dev` 包恢复正式环境。 |
