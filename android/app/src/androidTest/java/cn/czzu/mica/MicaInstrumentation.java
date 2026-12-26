@@ -1996,6 +1996,8 @@ public final class MicaInstrumentation extends Instrumentation {
             note("PERF_MEM_AFTER_BACKUP " + perfMemory());
 
             // 5) 40 标签上限：新建到上限、第 41 个被拒、满资料库快照耗时与关闭恢复。
+            // 同时记录每次推送快照携带哪些大数组：资料修订号未变时只应发增量。
+            evaluate(chrome, "(()=>{window.__perfPush=[];window.__perfPushOff=mica.onEvent(e=>{if(e.type==='snapshot'&&e.data){const d=e.data;window.__perfPush.push((Array.isArray(d.bookmarks)?'b':'-')+(Array.isArray(d.history)?'h':'-')+(Array.isArray(d.searchQueries)?'q':'-'));}});return true})()");
             JsonObject beforeTabs = invoke("snapshot", "{}").getAsJsonObject();
             int initialTabs = beforeTabs.getAsJsonArray("tabs").size();
             probe = new MainLagProbe();
@@ -2005,14 +2007,19 @@ public final class MicaInstrumentation extends Instrumentation {
             long openMs = android.os.SystemClock.uptimeMillis() - openAt;
             Thread.sleep(300L);
             lag = probe.stop();
+            JsonArray pushes = SafeHttp.JSON.fromJson(evaluate(chrome, "window.__perfPush"), JsonArray.class);
+            int deltaPushes = 0, fullPushes = 0;
+            for (JsonElement push : pushes) { if ("---".equals(push.getAsString())) deltaPushes++; else fullPushes++; }
+            evaluate(chrome, "(()=>{if(window.__perfPushOff)window.__perfPushOff();return true})()");
+            require(fullPushes == 0 && deltaPushes > 0, "tab churn pushes stay incremental (no bookmark/history/query arrays): delta=" + deltaPushes + " full=" + fullPushes);
             JsonObject tabsReply = perfInvoke("snapshot", "{}", 60000);
             int tabsNow = tabsReply.getAsJsonObject("value").getAsJsonArray("tabs").size();
             require(tabsNow == SessionState.TAB_LIMIT, "tab limit reached: " + tabsNow);
             String limitError = null;
             try { invoke("newTab", "{}"); } catch (IllegalStateException expected) { limitError = expected.getMessage(); }
             require(limitError != null && limitError.contains("40"), "41st tab refused at limit: " + limitError);
-            note(String.format(Locale.ROOT, "PERF_TABS_OPEN_OK tabs=%d openMs=%d mainLagMaxMs=%d samples=%d snapshotMs=%.1f %s",
-                tabsNow, openMs, lag[0], lag[1], tabsReply.get("ms").getAsDouble(), perfMemory()));
+            note(String.format(Locale.ROOT, "PERF_TABS_OPEN_OK tabs=%d openMs=%d mainLagMaxMs=%d samples=%d snapshotMs=%.1f deltaPushes=%d fullPushes=%d %s",
+                tabsNow, openMs, lag[0], lag[1], tabsReply.get("ms").getAsDouble(), deltaPushes, fullPushes, perfMemory()));
             JsonArray currentTabs = invoke("snapshot", "{}").getAsJsonObject().getAsJsonArray("tabs");
             long closeAt = android.os.SystemClock.uptimeMillis();
             for (JsonElement item : currentTabs) {

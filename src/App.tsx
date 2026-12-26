@@ -110,12 +110,18 @@ const initial: Snapshot = {
 };
 // 修订号未变的资料集合沿用上一份数组引用，配合 library.ts 的按修订号索引缓存，
 // 让无关快照（例如标签加载状态变化）也能命中同一份收藏／历史／搜索记录索引。
+// Android 推送快照在修订号未变时会省略大数组，这里按修订号沿用上一份。
 function normalizeSnapshot(snapshot: Snapshot, previous?: Snapshot): Snapshot {
+  const sameBookmarks = previous !== undefined && previous.bookmarkRevision === snapshot.bookmarkRevision;
+  const sameHistory = previous !== undefined && previous.historyRevision === snapshot.historyRevision;
+  const sameSearchQueries = previous !== undefined && previous.searchQueryRevision === snapshot.searchQueryRevision;
   const next: Snapshot = {
     ...snapshot,
     adBlock: snapshot.adBlock ?? initial.adBlock,
     privateAvailable: snapshot.privateAvailable === true,
-    searchQueries: Array.isArray(snapshot.searchQueries) ? snapshot.searchQueries : [],
+    bookmarks: Array.isArray(snapshot.bookmarks) ? snapshot.bookmarks : previous !== undefined && sameBookmarks ? previous.bookmarks : [],
+    history: Array.isArray(snapshot.history) ? snapshot.history : previous !== undefined && sameHistory ? previous.history : [],
+    searchQueries: Array.isArray(snapshot.searchQueries) ? snapshot.searchQueries : previous !== undefined && sameSearchQueries ? previous.searchQueries : [],
     searchQueryRevision: snapshot.searchQueryRevision ?? 0,
     credentials: Array.isArray(snapshot.credentials) ? snapshot.credentials : [],
     credentialRevision: snapshot.credentialRevision ?? 0,
@@ -124,9 +130,9 @@ function normalizeSnapshot(snapshot: Snapshot, previous?: Snapshot): Snapshot {
     settings: { ...initial.settings, ...snapshot.settings },
   };
   if (previous) {
-    if (previous.bookmarkRevision === next.bookmarkRevision) next.bookmarks = previous.bookmarks;
-    if (previous.historyRevision === next.historyRevision) next.history = previous.history;
-    if (previous.searchQueryRevision === next.searchQueryRevision) next.searchQueries = previous.searchQueries;
+    if (sameBookmarks) next.bookmarks = previous.bookmarks;
+    if (sameHistory) next.history = previous.history;
+    if (sameSearchQueries) next.searchQueries = previous.searchQueries;
   }
   return next;
 }

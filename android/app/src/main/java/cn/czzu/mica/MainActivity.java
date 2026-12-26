@@ -82,6 +82,8 @@ public final class MainActivity extends Activity {
     private static final String UPDATE_API = "https://api.github.com/repos/smcloudcat/mica/releases/latest";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService operations = Executors.newSingleThreadExecutor();
+    // 发往界面的消息按顺序在后台序列化：满资料库快照可达数百 KB，主线程只负责投递 JS。
+    private final ExecutorService sender = Executors.newSingleThreadExecutor();
     private final List<Tab> tabs = new ArrayList<>();
     private final TabWorkspace workspace = new TabWorkspace(tabs);
     private final PageTools.SiteZoom siteZoom = new PageTools.SiteZoom();
@@ -194,7 +196,10 @@ public final class MainActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return !request.getUrl().toString().equals(UI_URL); }
             @Override public void onPageStarted(WebView view, String url, Bitmap icon) { if (!url.equals(UI_URL)) view.stopLoading(); }
-            @Override public void onPageFinished(WebView view, String url) { if (UI_URL.equals(url)) { ready = true; changed(); positionPages(); } }
+            @Override public void onPageFinished(WebView view, String url) {
+                // 页面（重新）载入后界面没有任何快照：下一次推送必须带上完整的资料数组。
+                if (UI_URL.equals(url)) { ready = true; sentBookmarkRevision = sentHistoryRevision = sentSearchQueryRevision = -1; changed(); positionPages(); }
+            }
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) { handler.cancel(); }
         });
         ui.setWebChromeClient(new WebChromeClient() {
@@ -316,7 +321,11 @@ public final class MainActivity extends Activity {
                 // recreate a record the user already removed.
                 if (!tab.isPrivate && tab.lastVisit != null && tab.url.equals(tab.lastVisit.get("url"))
                         && !tab.title.equals(tab.lastVisit.get("title")) && history.stream().anyMatch(row -> row == tab.lastVisit)) {
-                    tab.lastVisit.put("title",tab.title); historyRevision++; saveLocal();
+                    // 行写入历史列表后不再原地改字段：快照会在后台线程序列化，这里用替换整行代替修改。
+                    Map<String,Object> updated = new LinkedHashMap<>(tab.lastVisit); updated.put("title",tab.title);
+                    for (int i = 0; i < history.size(); i++) if (history.get(i) == tab.lastVisit) { history.set(i,updated); break; }
+                    for (Tab open : tabs) if (open.lastVisit == tab.lastVisit) open.lastVisit = updated;
+                    historyRevision++; saveLocal();
                 }
                 saveSession(); changed();
             }
@@ -1087,10 +1096,25 @@ public final class MainActivity extends Activity {
     private void send(Object message) {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> send(message)); return; }
         if (destroyed || ui == null || !ready) return;
-        ui.evaluateJavascript("window.micaReceive&&window.micaReceive(" + SafeHttp.JSON.toJson(SafeHttp.JSON.toJson(message)) + ")", null);
+        try {
+            sender.execute(() -> {
+                final String call;
+                try {
+                    // 保持既有桥接格式：参数是一个 JSON 字符串，界面侧用 JSON.parse 读取（比内联对象字面量解析快得多）。
+                    call = "window.micaReceive&&window.micaReceive(" + SafeHttp.JSON.toJson(SafeHttp.JSON.toJson(message)) + ")";
+                } catch (Throwable failure) { return; }
+                main.post(() -> {
+                    if (destroyed || ui == null || !ready) return;
+                    ui.evaluateJavascript(call, null);
+                });
+            });
+        } catch (RuntimeException stopped) { /* Activity 正在销毁 */ }
     }
     void toast(String message) { send(Map.of("type","toast","message",message == null ? "操作未完成" : message)); }
-    private Map<String,Object> snapshot() {
+    // 推送快照只在对应修订号变化时才携带大数组；界面按修订号保留上一份（invoke("snapshot") 始终返回完整快照）。
+    private long sentBookmarkRevision = -1, sentHistoryRevision = -1, sentSearchQueryRevision = -1;
+    private Map<String,Object> snapshot() { return buildSnapshot(false); }
+    private Map<String,Object> buildSnapshot(boolean full) {
         Map<String,Object> result = new LinkedHashMap<>(); result.put("platform","android"); result.put("version",BuildConfig.VERSION_NAME);
         result.put("privateAvailable", privateSession.available()); result.put("adBlock",adFilter.snapshot());
         result.put("siteClearAvailable",siteClearAvailable());
@@ -1109,7 +1133,11 @@ public final class MainActivity extends Activity {
             values.add(value);
         }
         result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision); result.put("searchQueryRevision",searchQueryRevision); result.put("credentialRevision",credentialRevision); result.put("credentialsLocked",credentialsLocked); result.put("credentials",CredentialVault.publicList(credentials));
-        result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId); result.put("bookmarks",new ArrayList<>(bookmarks)); result.put("history",new ArrayList<>(history)); result.put("searchQueries",new ArrayList<>(searchQueries)); result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
+        result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId);
+        if (full || sentBookmarkRevision != bookmarkRevision) { result.put("bookmarks", new ArrayList<>(bookmarks)); sentBookmarkRevision = bookmarkRevision; }
+        if (full || sentHistoryRevision != historyRevision) { result.put("history", new ArrayList<>(history)); sentHistoryRevision = historyRevision; }
+        if (full || sentSearchQueryRevision != searchQueryRevision) { result.put("searchQueries", new ArrayList<>(searchQueries)); sentSearchQueryRevision = searchQueryRevision; }
+        result.put("downloads", downloads == null ? List.of() : downloads.snapshot()); result.put("scripts",userScripts == null ? List.of() : userScripts.snapshot());
         List<Map<String,Object>> summaries = new ArrayList<>(); for (MicaProxy.Profile profile : profiles) summaries.add(profile.summary()); result.put("profiles",summaries); result.put("proxy",proxy == null ? Map.of("enabled",false,"status","未连接","coreAvailable",false) : proxy.snapshot()); result.put("settings",new LinkedHashMap<>(settings)); return result;
     }
     private final class AndroidBridge {
@@ -1639,7 +1667,7 @@ public final class MainActivity extends Activity {
     }
     private Object dispatch(String action, JsonObject payload) throws Exception {
         switch (action) {
-            case "snapshot": return snapshot();
+            case "snapshot": return buildSnapshot(true);
             case "viewport": viewport(payload); return null;
             case "normalFrameReady": normalFrameReady(); return null;
             case "newTab":
@@ -2455,7 +2483,7 @@ public final class MainActivity extends Activity {
         pickerRequest = null; pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (externalDialog != null) externalDialog.dismiss();
         if (pageSave != null) pageSave.cancel();
-        destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> proxy.shutdown()); operations.shutdown();
+        destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> proxy.shutdown()); operations.shutdown(); sender.shutdown();
         for (Tab tab : tabs) disposePage(tab);
         tabs.clear(); workspace.clear(); siteZoom.clearPrivate(); privateSession.end();
         if (ui != null) { ui.removeJavascriptInterface("MicaAndroid"); ui.stopLoading(); root.removeView(ui); ui.destroy(); ui = null; } main.removeCallbacksAndMessages(null); super.onDestroy();
