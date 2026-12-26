@@ -32,9 +32,9 @@
 .tw-search input::placeholder { color: var(--color-text-muted); }
 .tw-search-clear { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--sub); }
 .tw-search-clear:hover { background: var(--tw-hover); color: var(--text); }
-.tw-empty { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px 8px; font-size: var(--font-size-xs); color: var(--sub); }
-.tw-empty p { margin: 0; overflow-wrap: anywhere; }
-.tw-empty button { min-height: 32px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--tw-blue); font-size: var(--font-size-xs); }
+.tw-empty { flex: 1 0 auto; min-height: min-content; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px 8px; font-size: var(--font-size-xs); color: var(--sub); }
+.tw-empty p { flex: none; margin: 0; overflow-wrap: anywhere; }
+.tw-empty button { flex: none; min-height: 32px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--tw-blue); font-size: var(--font-size-xs); }
 .tw-empty button:hover { background: var(--tw-hover); }
 .section-label.tw-header {
   flex-shrink: 0;

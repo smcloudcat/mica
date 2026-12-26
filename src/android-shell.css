@@ -331,6 +331,8 @@
   box-shadow: none;
   transition: none;
   backdrop-filter: blur(40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .app.platform-android.android-wide .drawer-home { display: none; }
 .app.platform-android.android-wide .brand .drawer-close { display: none; }
