@@ -2,6 +2,14 @@
 
 Mica 是一款从零开始构建的 Windows / Android 浏览器原型。它使用 React 19 与 Vite 实现统一界面，Windows 嵌入 Chromium，Android 嵌入 Android System WebView。
 
+## 文档导航
+
+- [CHANGELOG.md](CHANGELOG.md)：各正式标签版本（`v0.7.0` 起）的变更记录、`versionCode` 对应与版本号历史说明。
+- [docs/architecture.md](docs/architecture.md)：双端模块划分、线程与并发模型、mihomo 网络与自定义 DNS 路径、持久化布局、备份格式与安全边界。
+- [docs/bridge-protocol.md](docs/bridge-protocol.md)：原生桥调用与事件协议、Android `micaReceive` 字符串报文约定、快照增量契约、全部 81 个 action 双端支持矩阵（由 `npm test` 自动与代码核对）。
+- [docs/testing.md](docs/testing.md)：提交前门禁、Windows 打包版/安装版四模式离线验收、Android JVM 与真机仪器化测试参数、`perfTest` 性能基线及人工补测清单。
+- [docs/release-runbook.md](docs/release-runbook.md)：正式发布操作手册——切版本检查、CI 草稿流程、本地签名/未签名构建、15 项资产与校验和结构、`verification.json`、覆盖安装验收与故障排查。
+
 ## 运行环境
 
 - Node.js 22+
