@@ -36,7 +36,7 @@ if (window.MicaAndroid) {
 const previewPlatform: 'android' | 'preview' =
   typeof location !== 'undefined' && new URLSearchParams(location.search).get('platform') === 'android' ? 'android' : 'preview';
 const previewState: Snapshot = {
-  platform: previewPlatform, version: '0.8.1', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, credentialRevision: 0, credentialsLocked: false,
+  platform: previewPlatform, version: '0.8.2', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, credentialRevision: 0, credentialsLocked: false,
   tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },

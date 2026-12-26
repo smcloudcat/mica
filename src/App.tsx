@@ -81,7 +81,7 @@ type Panel =
   "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "credentials" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? previewPlatform : window.MicaAndroid ? "android" : "windows",
-  version: "0.8.1",
+  version: "0.8.2",
   bookmarkRevision: 0,
   historyRevision: 0,
   searchQueryRevision: 0,

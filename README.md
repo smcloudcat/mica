@@ -42,7 +42,7 @@ Windows 与 Android 启用 mihomo 后只在本应用浏览器分区设本地 127
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.8.1-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.8.2-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -53,7 +53,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.8.1` 对应 `versionCode=13`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.8.2` 对应 `versionCode=14`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk
@@ -70,6 +70,14 @@ node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-releas
 - **备份与恢复（Windows）**：备份导出、预览、恢复的整理、序列化、解析、解密与密钥派生移到工作线程，导出改为异步写盘并保留独占新建。恢复写入改为跨文件事务：先把所有要写入的文件写成同目录临时文件并落盘，再逐个换入；任一步失败会逆序回滚已换入的文件（原先不存在的目标会被删除），回执中对应类别记为「未能写入本机存储」并把计数退回未跳过，内存中的收藏、足迹、搜索记录、密码本与脚本保持导入前的状态。
 - **备份与恢复（Android）**：导出、预览与恢复的合并计算移到后台工作线程，主线程只取当前资料快照；恢复提交前回主线程校验收藏、足迹、搜索记录与密码本的修订号，期间资料有变化会拒绝并提示重新导入。用户脚本文件与设置偏好作为同一个事务提交：先原子替换脚本文件，再提交偏好；偏好提交失败会把脚本文件恢复为导入前的内容（原先不存在的文件会被删除），失败时不改写内存中的任何资料。
 - 备份文件格式仍为 `mica-backup-v2`，与 0.8.0 及更早版本互导；本版本不改变界面布局、数据目录与权限模型。
+
+## 侧栏修复与快照增量传输（0.8.2）
+
+- **修复**：平板宽屏常驻侧栏弹出软键盘后，若标签搜索没有匹配结果，「没有匹配结果／清除搜索」空态会被压到内容高度以下、压住下方「资料」分组。现在空态不再收缩，侧栏在键盘挤占高度时可整体滚动。
+- **快照增量推送（Android）**：收藏、足迹、搜索记录只在对应修订号变化时随推送快照下发，其余变化（新建或关闭标签、加载状态、标题更新等）只发标签等小字段；界面按修订号沿用上一份数组。`invoke("snapshot")` 始终返回完整资料，页面（重新）载入后的第一份快照也始终完整。
+- **后台序列化（Android）**：发往界面的消息在独立线程按顺序序列化，主线程只投递 JavaScript；桥接报文格式不变。历史标题更新改为替换整行而非原地改字段，后台序列化不会读到半更新状态。
+- 满资料库实测（2000 收藏／5000 历史／500 搜索词）：导入主线程最大停顿 704 ms → 3 ms，重导 182 ms → 1 ms，连开 40 个标签 210 ms → 9 ms（总耗时 1650 ms → 1028 ms），开标签期间的 9 次推送全部为增量；界面输入 P50／P95 保持约 7／13 ms。
+- 备份格式、数据目录、权限模型与界面布局不变，可与 0.8.1 直接覆盖安装。
 
 ## 界面改版、设置与无障碍（0.8.0）
 
@@ -176,7 +184,7 @@ npm run dist:win
 
 覆盖安装前请先正常退出 Mica。安装器会在调用旧版卸载程序前检查目标目录和已登记的旧安装目录，尝试打开主程序、两份 ASAR、内核及部分关键运行库，不会为此写文件或按进程名强制退出程序。如果出现「文件正被占用」，请按提示关闭正在使用该文件的应用，再点「重试」；不确定时可点「取消」。Win32 错误 `32` 表示共享冲突，即使文件还能读取，也可能不允许重命名。`5` 可能是权限或只读属性问题。静默安装预检失败时返回对应的非零错误码。预检不保证其他文件或后续步骤一定成功，不要手动删除安装目录或配置目录。Windows 构建工作流会在全新的托管运行器上实测首次安装、文件被占用时的安全退出、解除占用后的同版覆盖，以及测试配置文件是否保留。
 
-在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后工作流只创建**预发布草稿**（含 CI 开发包），正式版需要由维护者用持久 release 签名构建 `Mica-<version>-Android-arm64.apk`、核对校验和、完成覆盖安装与真机验收后再手动公开发布。`v0.7.0`、`v0.7.1`、`v0.8.0`、`v0.8.1` 已按此流程发布正式版；后续版本继续沿用同一流程（Windows 安装包未做代码签名，SmartScreen 提示按上文处理）。
+在 GitHub Actions 手动运行发行工作流只构建、验测并上传私有于任务的产物，不创建 Release。创建 `v*.*.*` tag 前必须使 tag 去掉 `v` 后与 `package.json` 和 Android `versionName` 一致，`npm run check:release` 会拒绝不一致；Android 开发 APK 名称随项目版本生成。tag 构建成功后工作流只创建**预发布草稿**（含 CI 开发包），正式版需要由维护者用持久 release 签名构建 `Mica-<version>-Android-arm64.apk`、核对校验和、完成覆盖安装与真机验收后再手动公开发布。`v0.7.0`、`v0.7.1`、`v0.8.0`、`v0.8.1`、`v0.8.2` 已按此流程发布正式版；后续版本继续沿用同一流程（Windows 安装包未做代码签名，SmartScreen 提示按上文处理）。
 
 应用内检查更新**只读取 GitHub `/releases/latest` 稳定通道**，不会发现草稿或预发布。更新元数据必须属于本仓库精确 tag 发布页，并具有该版本、该平台的有效已上传安装包；缺包不会提示「可以升级」。Android `.dev` 开发包与生产包隔离，仅匹配 `-dev-Android-arm64.apk`，不会宣传生产 APK 可直接覆盖开发应用；即使存在新开发包，签名连续性仍须另外验证。
 
