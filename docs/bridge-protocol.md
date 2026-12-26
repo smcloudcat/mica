@@ -120,7 +120,7 @@ call = "window.micaReceive&&window.micaReceive(" + SafeHttp.JSON.toJson(SafeHttp
 
 每次收到 `snapshot` 推送或初始 `invoke("snapshot")` 结果时执行 `normalizeSnapshot(snapshot, previous)`：
 
-1. 先算 `sameBookmarks = previous !== undefined && previous.bookmarkRevision === snapshot.bookmarkRevision`（`history`、`searchQueries` 同理）。
+1. 先算 `sameBookmarks = previous !== undefined && previous.bookmarkRevision === snapshot.bookmarkRevision`（`history`、`searchQueries` 同理）。`initial` 占位状态的这三个修订号固定为 **`-1`**（哨兵值，表示「尚未收到真实快照」），因为双端原生资料修订号恒为 `>=0`、进程冷启动均从 `0` 起算——若占位值写成 `0`，冷启动首份全量快照（`revision=0` 但磁盘已有持久化收藏/足迹/搜索词）会被 `sameXxx` 误判为未变化，经第 3 步引用复用覆盖回占位空数组，导致面板误显示为空（0.8.2 增量推送曾引入此回归，`tests/snapshot-normalize.test.cjs` 与双端冷启动 E2E 已覆盖）。
 2. 数组字段取值优先级：
    - `snapshot` 自带该数组（`Array.isArray(snapshot.xxx)`）→ 用新数组；
    - 缺省且 `previous` 存在且修订号相同 → 用 `previous.xxx`；

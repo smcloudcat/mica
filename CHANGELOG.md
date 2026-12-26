@@ -9,13 +9,15 @@
 以下改动已在 `main` 完成并推送，未切新版本号、未改动 `v0.8.2` 标签、未发布新 Release。
 
 ### 修复
+- **冷启动后收藏／浏览足迹／搜索记录面板误显示为空（重要，影响已发布的 0.8.2 正式包）**：0.8.2 快照增量复用（`0806f2f`）在 `src/App.tsx` 的 `initial` 占位状态把 `bookmarkRevision`／`historyRevision`／`searchQueryRevision` 设为 `0`，而 Windows 与 Android 原生进程冷启动时这三个修订号同样从 `0` 起算。冷启动首份全量快照（含磁盘已有资料、修订号 `0`）被 `normalizeSnapshot` 的 `sameXxx` 误判为「修订号未变化」，用 `previous` 占位空数组覆盖了快照中的真实数组——冷开后「我的收藏」等面板显示「还没有收藏／共 0 条」，直到本会话发生一次对应写入把修订号加 1 后才恢复（脚本测试此前都在开面板前先收藏或浏览，因此未暴露）。现将 `initial` 的三个资料修订号改为哨兵值 `-1`（原生真实修订号恒 `>=0`），首帧必按新数据落地，之后继续正常引用复用与增量省略。已用 `tests/snapshot-normalize.test.cjs`（先复现失败、修复后通过）及双端冷启动 E2E 验证（Android 新进程 `bookmarkRevision=0` 下 UI 显示 4 条持久化书签与 3 条足迹；Windows 第二进程 `bookmarkRevision=0` 下 UI 显示 3 条持久化书签）。**已公开的 `v0.8.2` 标签与 Release 包未重打包，仍含此问题；修复仅在 `main`（0.8.2 版本号未变）。**
 - **跨午夜或后台隔天回前台时历史日期筛选不刷新**（`src/library.ts`、`src/LibraryPanel.tsx`）：原先把 `now` 放在 `useMemo` 里、依赖 `rows` 等引用变化；退到后台跨午夜或停留在页面跨零点后若资料数组未变，「今天」筛选与「今天／昨天／更早」分组仍按旧日期计算。现改为定时器（下一零点 +100 ms 触发，平时最多 1 小时兜底唤醒）配合 `focus`／`pageshow`／`visibilitychange` 回前台即时校正，且仅在本地自然日变化时才更新 `now`（`localDayStart`、`nextDayRefreshDelay`），组件卸载时清理全部定时器与监听器。
 - **360×760 窄屏历史首屏仅完整露出 2 条记录**：把「访问／搜索记录」分段与「清空历史」合并到同一行（窄屏收紧内边距，按钮仍是单一文本节点并保留完整 `aria-label`），非只读历史不再显示冗余说明段落；批量摘要行只在历史面板非选择态（`.library-history .library-summary:not(.is-selecting)`）压缩为单行，收藏面板与选择态保持原可换行布局、不产生横向溢出，按钮触控高度保持 40–42 px。实测第 3 条记录底边由 750（被 Dock 顶部 692 截住）提升到 618，首屏完整露出 3 条。无关键词仅筛选无记录时的空态改为「筛选范围内没有记录」，与关键词无匹配区分开，「重置筛选」一次找回全部记录。
 
 ### 测试
 - 新增 `tests/midnight.test.cjs`（延时边界、定时器跨零点、后台恢复与卸载清理、三种空态与一次重置找回、紧凑样式作用域与触控高度守卫）。
 - 修正 `MicaInstrumentation.java`（`shellTest`）吸顶断言：原写死 `panelScrolled > 100` 在面板最大可滚动距离仅 ~86 px 的设置首屏恒假；现改为 `maxScroll <= 4 || scrolled > min(100, maxScroll - 4)` 且吸顶偏移 ≤2 px（`maxScroll >= 104` 时与原阈值完全等价）。
-- 验收：Node `npm test` 268/268，`npm run build`、对比度 23/23、`check:release` 通过；Windows Electron `--privacy-test`（含 395 px 收藏/历史面板无溢出检查）与 `--feature-test` 通过；Android Debug 与 Release JVM 各 143/143；API 36 x86_64 模拟器 `shellTest` 通过（该模拟器无可用 ARM mihomo 可执行内核，连接代理按 fail-safe 拒绝切换系统代理，未强切）。
+- 新增 `tests/snapshot-normalize.test.cjs` 回归用例（直接从 `src/App.tsx` 提取 `initial` 与 `normalizeSnapshot` 编译执行，覆盖冷启动 revision=0 全量落地、后续增量引用复用与异常缺数组兜底；修复前 3 项全失败，修复后全通过）。
+- 验收：Node `npm test` 271/271，`npm run build`、对比度 23/23、`check:release` 通过；Windows Electron `--privacy-test`（含 395 px 收藏/历史面板无溢出检查）与 `--feature-test` 通过；Android Debug 与 Release JVM 各 143/143；API 36 x86_64 模拟器 `shellTest` 通过（该模拟器无可用 ARM mihomo 可执行内核，连接代理按 fail-safe 拒绝切换系统代理，未强切）。
 - 修正 `docs/testing.md` 中把 Debug/Release JVM 任务合并在单次 Gradle 调用的命令：`build.gradle` 的 `testBuildType` 只注册单一测试变体，必须分两次调用；补充 Release JVM 临时密钥库与 `--rerun` 说明。
 
 ## [0.8.2] - 2026-12-26
