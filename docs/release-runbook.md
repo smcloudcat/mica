@@ -24,7 +24,8 @@
 | `v0.8.1` | 13 | `6dbb76c` | 性能与可靠性批次（2026-12-26 凌晨公开） |
 | `v0.8.2` | 14 | `c015d22` | 侧栏修复与快照增量/后台序列化（2026-12-26 公开，`releaseId 498075936`） |
 | `v0.8.3` | 15 | 待提交 | 本地候选，未打 tag／未发布。旧候选见 §8.3、§8.4，密码本与网页工具候选见 §8.5，实体平板调试包见 §8.7；Windows 安装器跨版直升待独立环境实测。 |
-| `v0.8.4` | 16 | 本标签对应提交 | 2027-01-02 发布批次，包含未单独发布的 0.8.3 候选；同版 local 与 stable 构建须按独立身份核对，最终结果见 Release `verification.json`。逐项交付状态见[执行台账](ux-upgrade-plan.md#6-执行台账)，不代表 A 批次全部完成。 |
+| `v0.8.4` | 16 | `1dfab16` | 未公开候选标签，发布前生产依赖审计发现 CSV 解析库告警，保留标签和本地验收，不发布该候选。 |
+| `v0.8.5` | 17 | 本标签对应提交 | 2027-01-02 发布批次，升级 CSV 依赖并整合未公开的 0.8.3 / 0.8.4；最终结果见 Release `verification.json`。逐项交付状态见[执行台账](ux-upgrade-plan.md#6-执行台账)，不代表 A 批次全部完成。 |
 
 `versionCode` 必须单调递增，即使跳号（如 10 → 12）也不能复用旧值。
 
@@ -58,14 +59,14 @@
 ### 3.1 `Mica source checks`（`.github/workflows/check.yml`）
 
 - 触发：push 到 `main`、pull request。
-- 步骤：`ubuntu-latest` + Node 22，`npm ci --ignore-scripts` → `npm test` → `npm audit --omit=dev --registry=https://registry.npmjs.org` → `npm run check:release` → `npm run build`。
+- 步骤：`ubuntu-latest` + Node 22，`npm ci --ignore-scripts` → `node scripts/build-subscription.cjs host` → `npm test` → `npm audit --omit=dev --registry=https://registry.npmjs.org` → `npm run check:release` → `npm run build`。宿主解码器须在并行测试前准备；单测的内核存在性由夹具提供，不依赖工作区残留二进制。
 - 非 tag ref 上 `check:release` 仍校验 `package.json`/`versionName` 相等、`versionCode` 范围及 debug `.dev`/`-dev` 身份；tag ref 还要求 tag 精确匹配 `v<version>`。
 
 ### 3.2 `Mica release`（`.github/workflows/release.yml`）
 
 触发：`push` tags `v*.*.*` 或 `workflow_dispatch`（可勾选 `signed_android`）。若在 `workflow_dispatch` 中手动选择 `v*.*.*` tag ref，`publish` 条件仍满足并会创建草稿 Release；选择分支 ref 的手动运行只构建、验测并上传 artifact，不创建 Release。
 
-Android 的 `android` 与 `android-signed` job 使用 Temurin 25、Android SDK platform 36 与 build-tools 36.0.0；Windows job 在 `npm ci` 后显式执行 `node node_modules/electron/install.js` 安装锁定的 Electron runtime。
+Android 的 `android` 与 `android-signed` job 使用 Temurin 25、Android SDK platform 36 与 build-tools 36.0.0；Windows job 在 `npm ci` 后显式执行 `node node_modules/electron/install.js` 安装锁定的 Electron runtime，并在并行 Node 测试前构建宿主订阅解码器。
 
 | Job | Runner 与条件 | 做什么 | 上传的 artifact / 产物 |
 | --- | --- | --- | --- |
@@ -714,6 +715,15 @@ node scripts/cold-start-verify.cjs "--seed-exe=$old" "--exe=$installed"
 - **Android 已备份覆盖**：先在 `%LOCALAPPDATA%\Mica-Backups\Android-recovery-patch-20270101-b001168152c14567b57919ab88da710b` 建当前用户私有目录及 DPAPI 保护的随机口令；真实系统保存框导出覆盖前七类加密备份 1908 B，本机解密/结构/数量/摘要核验后才 `adb install -r`。原证书覆盖成功，UID `10309`、首次安装 `2026-12-24 14:29:54` 保留；不卸载、清资料或向日用包部署造数夹具。首次手动改资料前冷启 PID `8662/9414`，均为 `COLD`、26 标签，收藏/足迹/搜索标题顺序核对通过，每次仅活动网页正常新增一次访问。
 - **Android 覆盖后比较**：再导出七类加密备份 1908 B；收藏、搜索、密码、脚本、界面及首页设置精确相等，历史数量/标题/网址/顺序和其他行不变，仅最新行时间前进、访问累计 +2。关于页构建/源码/包名/本地渠道一致；默认浏览器、旋转/输入法/休眠等偏好和原正式测试包不变。只移除两份本次设备暂存文件，本机前后备份、DPAPI 文件和私有验收记录保留；这不是 Cookie、完整会话或私人代理配置的全量备份，不输出备份正文或口令。
 - **最终封存与边界**：2027-01-02 再核对 Windows 5704 个资料文件和 96 个程序文件，均匹配备份/候选，应用保持关闭；回执 `.workbuddy/recovery-delivery-windows-installed-final-20270102.json`。`release/android-recovery-delivery-20270101/audit.json` 封存同构建双端产物、68 阶段及 Windows 回执、22/66 图、两套 JVM XML、文档/核验器及失败中断记录的逐文件摘要；目录按构建日命名，不收录私有备份/口令。没有私人订阅访问或真实远端出口测试，未动当前电脑输入桌面；完全异步首屏、长期内存/功耗及其余专用环境验收仍待办，不将 UX-06 或整批方案标记完成。
+
+### 8.43 公开前依赖门禁与候选保留
+
+2027-01-02（UTC+8）。用户要求提交 GitHub 并发布新版本。已推送 `main` 与候选附注标签 `v0.8.4`（`1dfab16`），尚未公开该候选 Release，也未变更 `v0.8.2` 的标签或资产。
+
+- 干净 CI 首先发现并行 Node 测试缺少宿主订阅解码器，以及代理生命周期夹具依赖本机残留内核文件；在主线补齐解码器前置构建，单测模拟内核存在性并补测缺少内核时保持阻断。未改写已经推送的候选标签。
+- CI 单测通过后，生产依赖审计报告 `csv-parse <7.0.2` 的 `GHSA-8cw4-87c7-c6xx` 中危告警，本机 `npm audit --omit=dev --registry=https://registry.npmjs.org` 复核一致。没有忽略公告、降低审计等级或关闭门禁。
+- 原 `0.8.4 / 16` stable 候选构建 `20270101T162437Z-dd4f300aa5ba-d42aab07770b` 的 Windows 解包/安装各六套后台验收、平板独立 `.dev` 68 阶段及签名包覆盖/两次冷启动分别留存，只证明该候选，不替代后续包的独立验收。电脑 GUI 均在私有 Win32 桌面，日用资料先备份后覆盖。
+- 正式发布改为 `0.8.5 / 17`，更新 CSV 依赖和第三方声明，重建双端产物并重新验收。`v0.8.4` 仅保留为未公开候选，不能作为应用内稳定更新；正式公开状态及精确资产以 `v0.8.5` Release 和 `verification.json` 为准。
 
 ## 9. 常见环境故障与排查（0.8.2 实操踩坑）
 

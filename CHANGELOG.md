@@ -4,7 +4,15 @@
 
 > 版本号说明：仓库最早的正式 tag 是 `v0.7.0`（`versionCode 9`），此前内部迭代（0.1.0–0.6.0）未单独打正式 tag；`0.7.2` 是开发期版本号（占用过 `versionCode 11`），未打 tag，其功能最终随 `v0.8.0`（`versionCode 12`）发布。
 
-## [0.8.4] - 2027-01-02
+## [0.8.5] - 2027-01-02
+
+Android `versionCode 17`。正式发布整合 0.8.3 / 0.8.4 未公开候选中的功能与修复；`v0.8.4` 标签保留，不公开含依赖审计告警的候选产物。
+
+- Windows CSV 解析依赖由 `csv-parse 6.1.0` 升级至 `7.0.3`，处理发布前生产依赖审计发现的 `GHSA-8cw4-87c7-c6xx`；继续逐行解析、严格校验 Chrome 表头，不启用对象列映射。
+- CI 在并行 Node 测试前生成宿主订阅解码器；代理生命周期单测隔离真实内核文件依赖，补测缺少内核时普通和无痕请求仍保持阻断，不放宽业务保护。
+- 同步双端版本与第三方声明，保留原数据目录、备份格式和 Android 持久签名身份。实际构建、覆盖安装、冷启动与公开资产核验以本版本 `verification.json` 为准。
+
+## [0.8.4] - 2027-01-02（候选，未公开）
 
 Android `versionCode 16`。包含未单独发布的 0.8.3 候选功能与后续可靠性改进；保留 `v0.8.2` 等历史标签和资产。升级方案按可独立验证的子项推进，日用覆盖与隔离测试分别记录，未完成的整项预算不提前放行。正式构建和本次发布结果以 Release 的 `verification.json` 为准。
 
@@ -29,7 +37,7 @@ Android `versionCode 16`。包含未单独发布的 0.8.3 候选功能与后续�
 
 ## [0.8.3] - 2026-12-28（本地候选，未发布）
 
-Android `versionCode 15`。本节保留开发期候选记录，未单独创建 `v0.8.3` 标签或 Release；这些功能随 0.8.4 发布。备份格式 `mica-backup-v2`、数据目录与权限模型不变；`v0.8.2` 标签与 Release 资产保持原样。Android 正式签名包已在独立模拟器上完成从 0.8.2 的直接升级；平板复核保留旧资料。Windows 安装版通过隔离冷启动测试，安装器跨版直升待独立 Windows 环境验证。[证据与限制](docs/release-runbook.md#83-083-候选验收记录)。
+Android `versionCode 15`。本节保留开发期候选记录，未单独创建 `v0.8.3` 标签或 Release；这些功能随 0.8.5 发布。备份格式 `mica-backup-v2`、数据目录与权限模型不变；`v0.8.2` 标签与 Release 资产保持原样。Android 正式签名包已在独立模拟器上完成从 0.8.2 的直接升级；平板复核保留旧资料。Windows 安装版通过隔离冷启动测试，安装器跨版直升待独立 Windows 环境验证。[证据与限制](docs/release-runbook.md#83-083-候选验收记录)。
 
 以下为自 `v0.8.2` 以来尚未发布的改动。[密码本与网页工具候选的摘要和验证范围](docs/release-runbook.md#85-密码本与网页工具候选)。
 
@@ -173,6 +181,7 @@ Android `versionCode 15`。本节保留开发期候选记录，未单独创建 `
 - **媒体、下载与页面保存**（0.7.0）：视频全屏/画中画与「继续观看」、下载中心批量控制与整体限速、长截图/可见区域截图/PDF、自定义搜索引擎模板与标签休眠。
 - **开发者模式与用户脚本**：轻量 `.user.js`（非 Chrome 扩展）安装确认、`@match`/`@grant` 受限 GM 子集与隔离存储、菜单命令、`document-start` 与受控 `@require`（SHA-256 固定）；修正在真机上 SnakeYAML 解析崩溃问题（`6c68fae`）。
 
+[0.8.5]: https://github.com/smcloudcat/mica/releases/tag/v0.8.5
 [0.8.4]: https://github.com/smcloudcat/mica/releases/tag/v0.8.4
 [0.8.3]: https://github.com/smcloudcat/mica/releases/tag/v0.8.3
 [0.8.2]: https://github.com/smcloudcat/mica/releases/tag/v0.8.2

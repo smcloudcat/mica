@@ -1,6 +1,6 @@
 {
   "name": "mica-browser",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "private": true,
   "description": "Mica — a calm, cross-platform browser with built-in Clash profiles and parallel downloads",
   "main": "desktop/main.cjs",
@@ -32,7 +32,7 @@
     "bench:suggest": "node scripts/suggest-bench.cjs"
   },
   "dependencies": {
-    "csv-parse": "6.1.0",
+    "csv-parse": "7.0.3",
     "js-yaml": "4.3.3",
     "lucide-react": "^0.577.0",
     "qrcode.react": "4.2.0",

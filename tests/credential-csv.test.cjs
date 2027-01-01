@@ -87,6 +87,20 @@ test('password CSV rejects malformed headers, quoting and oversized inputs with 
   assert.throws(() => plan(header + 'E,https://example.com/,u,p,\n'.repeat(MAX_CSV_ROWS + 1)), /10000/);
 });
 
+test('password CSV rejects object-property headers and treats matching field values as plain text', () => {
+  const original = plan().rows, before = JSON.stringify(original);
+  for (const name of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(() => plan(`name,url,username,password,${name}\nExample,https://example.com/,fixture,secret,value\n`, original),
+      error => error.code === 'INVALID_INPUT');
+    const imported = plan(header + `${name},https://example.net/,${name},secret,${name}\n`);
+    assert.equal(imported.rows[0].username, name);
+    assert.equal(imported.rows[0].note, name);
+    assert.equal(Object.getPrototypeOf(imported.rows[0]), Object.prototype);
+  }
+  assert.equal(JSON.stringify(original), before);
+  assert.equal(Object.getPrototypeOf({}), Object.prototype);
+});
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-csv-unit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

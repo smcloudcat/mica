@@ -13,7 +13,7 @@ function planCredentialCsv(text, current, options = {}) {
     throw new NativeActionError('CAPACITY_EXCEEDED', '密码 CSV 不能超过 2 MiB');
   let records;
   try {
-    records = parse(text, { bom: true, skip_empty_lines: true, relax_column_count: true, record_delimiter: ['\r\n', '\n', '\r'],
+    records = parse(text, { columns: false, bom: true, skip_empty_lines: true, relax_column_count: true, record_delimiter: ['\r\n', '\n', '\r'],
       max_record_size: 16384, to: MAX_CSV_ROWS + 2 });
   } catch { throw new NativeActionError('INVALID_INPUT', FORMAT_ERROR); }
   if (!records.length) throw new NativeActionError('INVALID_INPUT', HEADER_ERROR);

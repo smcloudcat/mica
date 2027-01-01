@@ -89,7 +89,7 @@ type Panel =
   "tabs" | "tools" | "translate" | "downloads" | "proxy" | "bookmarks" | "history" | "credentials" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? previewPlatform : window.MicaAndroid ? "android" : "windows",
-  version: "0.8.4",
+  version: "0.8.5",
   // -1 表示“尚未收到真实快照”的占位基线；原生 bookmarkRevision/historyRevision/searchQueryRevision 恒为 >=0（进程冷启动从 0 起算）。
   // 若占位值写 0，冷启动首份全量快照（修订号 0 但已有持久化资料）会被 sameXxx 误判为未变化，把真实数组覆盖回占位空数组。
   bookmarkRevision: -1,
