@@ -34,6 +34,8 @@ jobs:
         env:
           ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
         run: node node_modules/electron/install.js
+      - name: Build host subscription decoder before parallel Node tests
+        run: node scripts/build-subscription.cjs host
       - run: npm test
       - run: npm run check:release
       - name: Fetch verified runtime and corresponding source
