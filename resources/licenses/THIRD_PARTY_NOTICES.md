@@ -10,9 +10,9 @@ React, React DOM, Vite, TypeScript, js-yaml, lucide-react, AndroidX WebKit, OkHt
 
 ## Password CSV import
 
-Windows uses `csv-parse` 6.1.0 (MIT), Copyright (c) 2010 Adaltas.
+Windows uses `csv-parse` 7.0.3 (MIT), Copyright (c) 2010 Adaltas.
 The original MIT text is shipped as `licenses/csv-parse-LICENSE`.
-Source: https://github.com/adaltas/node-csv/tree/csv-parse%406.1.0/packages/csv-parse .
+Source: https://github.com/adaltas/node-csv/tree/csv-parse%407.0.3/packages/csv-parse .
 
 Android uses Apache Commons CSV 1.14.1, Commons IO 2.20.0 and Commons Codec
 1.19.0, all under the Apache License, Version 2.0. Copyright The Apache

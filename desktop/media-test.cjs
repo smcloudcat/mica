@@ -272,7 +272,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     await click('[data-testid="open-page-tools"]');
     await wait(`document.querySelector('[data-testid="save-png"]')`);
     await clickText('.tool-action', '视频画中画');
-    await wait(`document.querySelector('[data-testid="action-error"]')?.textContent.includes('未找到可用视频')`);
+    await wait(`document.querySelector('[data-testid="action-error-code"]')?.textContent==='INVALID_INPUT'`);
     await click('[aria-label="返回浏览"]');
     await wait(`!document.querySelector('.panel-page')`);
     console.log('MICA_MEDIA_VIDEO_OK sample=null pip=refused seek=validated');
@@ -337,7 +337,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.ok(liveEvents.downloads >= 2, 'download progress arrives as downloads events');
     assert.equal(liveEvents.snapshots, 0, 'download progress must not send full snapshots');
     assert.ok(snapshot().downloads.every(row => row.received > 0), 'downloads still streaming during event probe');
-    await click('input[aria-label="全选下载任务"]');
+    await click('input[aria-label="全选当前下载结果"]');
     await wait(`!document.querySelector('[data-testid="batch-pause"]').disabled`);
     await click('[data-testid="batch-pause"]');
     await waitState(() => snapshot().downloads.every(row => row.status === 'paused' || row.status === 'completed'), 'downloads paused');
@@ -348,6 +348,8 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     }
     window.setContentSize(940, 900);
     await wait('Math.abs(innerWidth-940)<=1');
+    await wait(`!document.querySelector('input[aria-label="全选当前下载结果"]').disabled && !document.querySelector('input[aria-label="全选当前下载结果"]').checked`);
+    await click('input[aria-label="全选当前下载结果"]');
     await click('[data-testid="batch-resume"]');
     await waitState(() => { const rows = snapshot().downloads; return rows.length === 2 && rows.every(row => row.status === 'completed'); }, 'downloads completed', 25000);
     const completed = snapshot().downloads;
@@ -362,6 +364,8 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     const persisted = fs.readFileSync(dataPath('downloads.json'), 'utf8');
     assert.doesNotMatch(persisted, /"samples"|"headers"/);
     await wait(`document.querySelectorAll('.download-chart').length >= 1`);
+    await wait(`!document.querySelector('input[aria-label="全选当前下载结果"]').disabled && !document.querySelector('input[aria-label="全选当前下载结果"]').checked`);
+    await click('input[aria-label="全选当前下载结果"]');
     await click('[data-testid="batch-remove-completed"]');
     await waitState(() => snapshot().downloads.length === 0, 'completed records removed');
     await wait(`document.querySelector('.download-item') === null`);
@@ -411,7 +415,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.ok(state.tabs.find(tab => tab.id === formTab).view, 'refused sleep kept the view');
     await evaluate('(() => { window.confirm = () => true; return true; })()');
     await click(`.tab-card[data-tab-id="${formTab}"] [data-testid="tab-sleep"]`);
-    await wait(`document.querySelector('[data-testid="action-error"]')?.textContent.includes('含表单')`);
+    await wait(`document.querySelector('[data-testid="action-error-code"]')?.textContent==='OPERATION_FAILED'`);
     assert.equal(snapshot().tabs.find(tab => tab.id === formTab)?.sleeping, false);
     await dispatch('closeTab', { id: formHome });
     await dispatch('closeTab', { id: formTab });

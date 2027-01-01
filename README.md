@@ -2,9 +2,9 @@
 
 Mica 是一款从零开始构建的 Windows / Android 浏览器原型。它使用 React 19 与 Vite 实现统一界面，Windows 嵌入 Chromium，Android 嵌入 Android System WebView。
 
-> **0.8.2 重启后收藏、足迹或搜索记录显示 0 条？** 先不要清数据或重装。请按[不改动资料的自查步骤](#冷启动后资料显示为空)核对备份，再升级至包含修复的 **0.8.5**。`v0.8.2` 原包不含修复，旧标签与资产不改写。
+> **0.8.2 重启后收藏、足迹或搜索记录显示 0 条？** 先不要清数据或重装。请按[不改动资料的自查步骤](#冷启动后资料显示为空)核对备份，再升级至包含修复的 **0.8.6**。`v0.8.2` 原包不含修复，旧标签与资产不改写。
 
-**0.8.5**（Android `versionCode 17`）包含内置翻译及自定义 AI 接口、加密订阅导入、Chrome 密码 CSV 导入、收藏栏、代理恢复与网络保护，以及收藏/备份/密码等操作的错误恢复和局部性能优化，并更新 CSV 解析依赖以处理发布前审计告警。正式安装包、签名 APK 与校验和见 [GitHub Releases](https://github.com/smcloudcat/mica/releases)。Windows 安装包未做代码签名；本项目不承诺完全匿名，整个升级方案也未全部完成，进度与边界见[执行台账](docs/ux-upgrade-plan.md#6-执行台账)。
+**0.8.6**（Android `versionCode 18`）包含内置翻译及自定义 AI 接口、加密订阅导入、Chrome 密码 CSV 导入、收藏栏、代理恢复与网络保护，以及收藏/备份/密码等操作的错误恢复和局部性能优化，并更新 CSV 解析依赖以处理发布前审计告警。正式安装包、签名 APK 与校验和见 [GitHub Releases](https://github.com/smcloudcat/mica/releases)。`v0.8.4`、`v0.8.5` 仅保留为未公开候选。Windows 安装包未做代码签名；本项目不承诺完全匿名，整个升级方案也未全部完成，进度与边界见[执行台账](docs/ux-upgrade-plan.md#6-执行台账)。
 
 ## 文档导航
 
@@ -61,7 +61,7 @@ Windows 与 Android 启用 mihomo 后只在本应用内设置本地 127.0.0.1 �
 
 处于拦截状态，或连接时启用了任一保护，订阅只允许粘贴导入，避免订阅地址请求绕开代理。要用 URL 导入，请在连接前完成。
 
-### 导入订阅（0.8.5）
+### 导入订阅（0.8.6）
 
 **提示「该订阅返回 Base64 格式；暂时只支持原始 Clash YAML」？** 早期和后续的本地构建都显示 0.8.3。打开导入表单，如果没有「订阅格式」下拉框，就是旧界面。先备份资料，正常退出 Mica，再用包含订阅解码器的完整安装包更新，不要单独替换 `app.asar`。更新后，Base64 封装的 AES 订阅应选「AES」或「自动识别」并填写密码，不要选「Base64」。
 
@@ -81,7 +81,7 @@ Windows 与 Android 启用 mihomo 后只在本应用内设置本地 127.0.0.1 �
 npm run android:build
 ```
 
-成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.8.5-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
+成功后开发 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk`，版本为 `0.8.6-dev`、应用 ID 为 `cn.czzu.mica.dev`，与发布身份隔离。CI 的开发构建仍用临时 debug key，不同 CI APK 可能无法互相覆盖；它不是发布签名 APK。连接 Android ARM64 测试机后：
 
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -92,7 +92,7 @@ adb shell monkey -p cn.czzu.mica.dev 1
 
 ## Android 发布签名（无需购买证书）
 
-发布 APK 的身份为 `cn.czzu.mica`，`0.8.5` 对应 `versionCode=17`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
+发布 APK 的身份为 `cn.czzu.mica`，`0.8.6` 对应 `versionCode=18`，并明确 `debuggable=false`。它可以和 `.dev` 版本共存，不会迁移或覆盖开发版的数据。`assembleRelease` 缺少签名输入时会失败，绝不降级为 debug-key 或无签名包。使用环境变量 `MICA_KEYSTORE_PATH`、`MICA_KEYSTORE_PASSWORD`、`MICA_KEY_ALIAS`、`MICA_KEY_PASSWORD`；不要通过命令行参数或仓库 Gradle 属性明文传密码。`npm run android:release` 构建，随后执行：
 
 ```bash
 node scripts/verify-android.cjs android/app/build/outputs/apk/release/app-release.apk

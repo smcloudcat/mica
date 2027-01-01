@@ -396,7 +396,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       })()`);
       await wait(`document.querySelectorAll('.backup-categories input:checked').length===1 && document.querySelector('.backup-categories input:checked').closest('label').textContent.includes('我的收藏')`);
       await backupClick('apply');
-      await wait(`!document.querySelector('[data-testid="backup-preview-result"]') && /导入完成.*重复/.test(document.querySelector('[data-testid="backup-message"]')?.textContent)`);
+      await wait(`!document.querySelector('[data-testid="backup-preview-result"]') && document.querySelector('[data-testid="backup-receipt-title"]')?.textContent==='导入完成' && document.querySelector('[data-testid="backup-receipt-bookmarks"]')?.dataset.ok==='true' && /新增 0.*重复 2/.test(document.querySelector('[data-testid="backup-receipt-bookmarks"]')?.textContent)`);
       await backupClick('done');
       assert.ok(JSON.stringify(snapshot().bookmarks)===beforeBackup,'duplicate merge changed bookmarks');
     } finally {
@@ -771,7 +771,8 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await click('[data-testid="open-privacy"]');
     await typeDraft('[aria-label="自定义拦截"]','draft.example');
     await click('.new-tab:not(.private-new)');
-    await wait(`document.querySelector('[data-testid="action-error"]')?.textContent.includes('40')`);
+    await wait(`document.querySelector('[data-testid="action-error-code"]')?.textContent==='CAPACITY_EXCEEDED'`);
+    assert.equal(snapshot().tabs.length,40,'refused new tab preserves the capacity boundary');
     assert.equal(await evaluate(`document.querySelector('[aria-label="自定义拦截"]')?.value`),'draft.example');
     await click('[aria-label="返回浏览"]');
     for (const id of extra.reverse()) await dispatch('closeTab',{id});

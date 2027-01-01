@@ -70,6 +70,7 @@ async function showPageSource(owner, page, checkPage) {
     checkPage();
     if (win.isDestroyed() || wc.getURL() !== address) throw new Error('Source changed');
     win.show();
+    if (!win.isVisible()) win.showInactive();
   } catch (error) {
     close();
     throw error;

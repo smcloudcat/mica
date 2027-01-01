@@ -102,10 +102,10 @@ async function main() {
     const initial=await snapshot();assert.equal(initial.version,require('../package.json').version);
     for(const key of ['bookmarks','history','searchQueries'])assert.deepEqual(initial[key],library[key],`Initial library missing ${key}`);
     const expected=JSON.parse(fs.readFileSync(path.join(root,'dist/build-info.json'),'utf8'));
-    assert.deepEqual(initial.build,expected);assert.equal(initial.build.channel,'local');
+    assert.deepEqual(initial.build,expected);
     assert.equal(initial.downloadCapabilities.maxBatch,100);
     await section(page,'settings');await page.getByTestId('settings-group-advanced').click();await page.getByTestId('settings-open-about').click();
-    assert.equal(await page.getByTestId('about-channel').innerText(),'本地构建');
+    assert.equal(await page.getByTestId('about-channel').innerText(),{local:'本地构建',stable:'稳定',dev:'开发'}[expected.channel]);
     assert.equal(await page.getByTestId('about-build-id').innerText(),initial.build.id);
     await page.getByTestId('copy-diagnostics').click();
     const diagnostic=await app.evaluate(()=>globalThis.micaUXDiagnostics);
@@ -239,7 +239,7 @@ async function main() {
       globalThis.micaUXTranslationTests=0;
       session.fromPartition('persist:mica-browser-v1').fetch=async url=>{
         if(url!==ENDPOINT)throw new Error('Unexpected synthetic endpoint');
-        if(++globalThis.micaUXTranslationTests===1)throw new Error('timeout PRIVATE_PATH fixture-secret');
+        if(++globalThis.micaUXTranslationTests===1)throw Object.assign(new Error('timeout PRIVATE_PATH fixture-secret'),{name:'TimeoutError'});
         return new Response(JSON.stringify([[['你好','Hello world.']]]),{headers:{'Content-Type':'application/json'}});
       };
     });
