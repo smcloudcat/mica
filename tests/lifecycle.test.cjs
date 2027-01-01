@@ -11,7 +11,7 @@ const mainFile = path.resolve(__dirname, '../desktop/main.cjs');
 const mainRequire = createRequire(mainFile);
 
 // Run production lifecycle functions without Electron, real profiles or network.
-function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTimeout }, logger = console, https, onView, spawn, fetch, net, scriptStorageLimit } = {}) {
+function desktopHarness(t, { ownsProfile = true, coreAvailable = true, timers = { setTimeout, clearTimeout }, logger = console, https, onView, spawn, fetch, net, scriptStorageLimit } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-lifecycle-unit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   let startup, createdViews = 0;
@@ -84,6 +84,10 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
   };
   const context = {
     require(name) {
+      if (name === 'node:fs') return { ...fs, existsSync(file) {
+        if (file === path.resolve(path.dirname(mainFile), '../resources/mihomo/windows/mihomo.exe')) return coreAvailable;
+        return fs.existsSync(file);
+      } };
       if (name === 'node:https' && https) return https;
       if (name === 'node:child_process' && spawn) return { ...mainRequire(name), spawn };
       if (name === 'node:net' && net) return net;
@@ -378,6 +382,20 @@ async function addProxyFixture(api) {
   return api.dispatch('importProfile', { yaml: 'proxies:\n' + ['First', 'Second'].map(name =>
     `  - {name: ${name}, type: trojan, server: 1.1.1.1, port: 443, password: fixture-only}`).join('\n') });
 }
+
+test('a missing packaged core refuses connection and keeps normal and private requests blocked', async t => {
+  const { api, sessions } = desktopHarness(t, { coreAvailable: false });
+  api.initializeState(); await api.initializePartition();
+  const { id } = await addProxyFixture(api);
+  await assert.rejects(api.dispatch('connectProxy', { id }), error => error.code === 'BRIDGE_UNAVAILABLE');
+  assert.equal(api.snapshot().proxy.blocked, true);
+  assert.equal(api.snapshot().proxy.enabled, false);
+  for (const ses of sessions) {
+    let response;
+    ses.webRequest.handle({ resourceType: 'mainFrame' }, value => { response = value; });
+    assert.equal(response.cancel, true);
+  }
+});
 
 test('connected exit remembers the last successful node and restores before loading saved tabs', async t => {
   const first = proxyHarness(t);
