@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlignLeft, ArrowLeft, ArrowUp, BookOpen, Languages, Maximize, Minus, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { webAddress } from './library';
+import { translationAllowed } from './translation-policy';
 import type { Snapshot, Tab } from './types';
 import './reading.css';
 
@@ -65,22 +66,12 @@ export function Reader({data, host, back}: {data:Article;host:string;back:()=>vo
   </div>;
 }
 
-function translationSource(raw:string) {
-  const url = webAddress(raw), source = raw.split(/[?#]/,1)[0];
-  const host = url?.hostname ?? '';
-  if (!url || url.protocol!=='https:' || !host.includes('.') || host.endsWith('.') || host.includes(':') || source.length>1600 ||
-      /(?:^|\.)(?:\d+|0x[a-f\d]+|localhost|internal|local|home|lan|test|invalid|example|localdomain|onion|arpa|corp|private|intranet|alt)$/i.test(host)) return '';
-  return source;
-}
 type Props = {
   state:Snapshot; tab:Tab; busy:boolean;
   change:(action:string, payload?:Record<string,unknown>)=>Promise<void>;
   message:string;
 };
-export function ReadingTools({state,tab,busy,change,message}:Props) {
-  const [translate,setTranslate] = useState(false);
-  const [target,setTarget] = useState('zh-CN');
-  const source = translationSource(tab.url);
+export function ReadingTools({state,tab,busy,change,message,openTranslation}:Props & {openTranslation:()=>void}) {
   return <>
     <button className="tool-action" data-testid="open-reader" disabled={busy} onClick={()=>void change('readArticle')}><BookOpen size={17}/>阅读模式</button>
     {message && <p role="status" data-testid="reader-message">{message}</p>}
@@ -88,17 +79,9 @@ export function ReadingTools({state,tab,busy,change,message}:Props) {
       <button className="tool-action" data-testid="enter-immersive" disabled={busy} onClick={()=>void change('immersive',{enabled:true})}><Maximize size={17}/>全屏浏览</button>
       <p>收起浏览器工具栏。按系统返回键退出全屏。</p>
     </>}
-    <button className="tool-action" data-testid="open-translate" aria-expanded={translate} disabled={busy||!source} onClick={()=>setTranslate(v=>!v)}>
-      <Languages size={17}/>{translate?'收起翻译':'翻译网页'}</button>
-    {!source && <p>仅支持公开的 HTTPS 网页，不转交本地网址或 IP 地址。</p>}
-    {translate && source && <section className="translate-review">
-      <label>目标语言<select aria-label="目标语言" value={target} onChange={e=>setTarget(e.target.value)}>
-        <option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ja">日本語</option>
-      </select></label>
-      <p>确认后将在新标签页打开 Google 翻译，并向其提供以下网址。已移除查询参数和片段，译文可能与原页不同。路径也可能含私人信息，请先核对。</p>
-      <div className="tool-link" data-testid="translation-source" dir="ltr">{source}</div>
-      <button className="primary" disabled={busy} data-testid="confirm-translate" onClick={()=>void change('translatePage',{target,source})}>确认并打开 Google 翻译</button>
-    </section>}
+    <button className="tool-action" data-testid="open-translate" disabled={busy || !translationAllowed(tab)} onClick={openTranslation}
+      title={!translationAllowed(tab) ? '仅支持普通的公开 HTTPS 网页' : undefined}>
+      <Languages size={17}/>翻译网页</button>
   </>;
 }
 export function SiteControls({state,tab,busy,change,message}:Props) {

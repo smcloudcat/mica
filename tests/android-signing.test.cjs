@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseVerification } = require("../scripts/verify-android.cjs");
+const { parseVerification, checkWebAssets } = require("../scripts/verify-android.cjs");
 const digest = "ab".repeat(32);
 const expected = { version: "0.2.0", versionCode: 2, certificateSha256: digest };
 function badge(dev = false) { return `package: name='cn.czzu.mica${dev ? ".dev" : ""}' versionCode='2' versionName='0.2.0${dev ? "-dev" : ""}'\n${dev ? "application-debuggable\n" : ""}`; }
@@ -34,4 +34,21 @@ test("development package is explicitly separate and never passes release verifi
   assert.equal(result.debuggable, true);
   assert.throws(() => parseVerification(badge(), signatures(), expected, true));
   assert.throws(() => parseVerification(badge(true), signatures(), expected, false));
+});
+test('APK must contain the exact shared UI, including filenames and bytes', async () => {
+  const index = 'assets/web/index.html', js = 'assets/web/assets/index-new.js';
+  const expected = new Map([[index, Buffer.from('html')], [js, Buffer.from('new')]]);
+  const entry = (path, bytes) => ({ path, uncompressedSize: bytes.length, buffer: async () => Buffer.from(bytes) });
+  const files = [entry('classes.dex', 'native'), entry(index, 'html'), entry(js, 'new')];
+  assert.equal(await checkWebAssets(files, expected), 2);
+  await assert.rejects(checkWebAssets(files.slice(0, 2), expected), /Missing/);
+  await assert.rejects(checkWebAssets([...files, files[2]], expected), /duplicate/);
+  await assert.rejects(checkWebAssets([...files, entry('assets/web/assets/old.js', 'old')], expected), /Unexpected/);
+  await assert.rejects(checkWebAssets([entry(js, 'old'), files[1]], expected), /differs/);
+  await assert.rejects(checkWebAssets([], new Map()), /Build the shared UI/);
+  const license='assets/web/licenses/commons-csv-LICENSE.txt';
+  const licensed=new Map([...expected,[license,Buffer.from('license fixture')]]);
+  assert.equal(await checkWebAssets([...files,entry(license,'license fixture')],licensed),3);
+  await assert.rejects(checkWebAssets(files,licensed),/Missing/);
+  await assert.rejects(checkWebAssets([...files,entry(license,'altered license')],licensed),/differs/);
 });

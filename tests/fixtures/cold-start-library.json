@@ -1,0 +1,19 @@
+{
+  "format": "mica-backup-v2",
+  "version": "0.8.2",
+  "exported": 1798178400000,
+  "bookmarks": [
+    { "url": "https://notes.mica.example/book#chapter-1", "title": "读书笔记 · 第1章", "time": 1798178399000, "folder": "阅读清单" },
+    { "url": "https://notes.mica.example/book#chapter-2", "title": "读书笔记 · 第2章", "time": 1798178398000, "folder": "阅读清单" }
+  ],
+  "history": [
+    { "url": "https://library.mica.example/0", "title": "图书目录", "time": 1798178400000, "visits": 1 },
+    { "url": "https://library.mica.example/1", "title": "阅读进度", "time": 1798178397000, "visits": 2 },
+    { "url": "https://library.mica.example/2", "title": "本周书单", "time": 1798178394000, "visits": 3 }
+  ],
+  "searchQueries": [{ "text": "跨设备阅读", "time": 1798178400000 }],
+  "credentials": [],
+  "scripts": [],
+  "settings": {},
+  "startSettings": null
+}

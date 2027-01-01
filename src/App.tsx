@@ -8,6 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import { Button } from "./ui/Button";
+import { SubscriptionForm } from "./SubscriptionForm";
+import NetworkPrivacyPanel from "./NetworkPrivacyPanel";
 import { Notice } from "./ui/Notice";
 import { EmptyState, ErrorState, OfflineBanner, SlowLoadProgress, classifyConnectionCause } from "./ui/State";
 import {
@@ -59,18 +61,24 @@ import {
   Zap,
 } from "lucide-react";
 import { bridge, isPreview, previewPlatform } from "./bridge";
+import { actionError as describeActionError, successfulAction, type ActionFailure } from './action-errors';
+import { proxyErrorMessage, useProxyActions } from './proxy-actions';
 import UserScriptsPanel from "./UserScriptsPanel";
 import PrivacyPanel from "./PrivacyPanel";
 import AddressBar from "./AddressBar";
 import { MoreMenu, type MoreMenuItem } from "./MoreMenu";
+import BookmarkBar from './BookmarkBar';
 import { AndroidDrawer, PanelHeader, useMediaQuery, ANDROID_WIDE_QUERY } from "./AndroidShell";
 import LibraryPanel from "./LibraryPanel";
 import CredentialsPanel from "./CredentialsPanel";
+import CredentialPrompt, { credentialOrigin } from "./CredentialPrompt";
 import SettingsPanel, { SETTINGS_GROUP_TITLES, type SettingsRoute } from "./SettingsPanel";
 import MicaMark from "./MicaMark";
 import { DOWNLOAD_LIMITS, limitLabel } from "./download-limits";
+import { downloadEligible, downloadBatchLimit, processDownloadBatches, type DownloadCommand, type BatchProgress } from './download-batch';
 import { TabSidebar, TabOverview } from "./TabWorkspace";
 import { FindBar, PageTools, pageBinding, pageKey } from "./PageTools";
+import { TranslationBar, TranslationPanel, useTranslation } from './Translation';
 import { StartPage } from './StartPage';
 import { WatchPanel, useWatch } from './WatchPanel';
 import { useSiteIcons } from './icons';
@@ -78,16 +86,16 @@ import { SidebarToggle, SidebarWidth, useSidebar, usePageBars, MobileSettings } 
 import type { Snapshot } from "./types";
 
 type Panel =
-  "tabs" | "tools" | "downloads" | "proxy" | "bookmarks" | "history" | "credentials" | "scripts" | "privacy" | "settings" | null;
+  "tabs" | "tools" | "translate" | "downloads" | "proxy" | "bookmarks" | "history" | "credentials" | "scripts" | "privacy" | "settings" | null;
 const initial: Snapshot = {
   platform: isPreview ? previewPlatform : window.MicaAndroid ? "android" : "windows",
-  version: "0.8.2",
+  version: "0.8.4",
   // -1 表示“尚未收到真实快照”的占位基线；原生 bookmarkRevision/historyRevision/searchQueryRevision 恒为 >=0（进程冷启动从 0 起算）。
   // 若占位值写 0，冷启动首份全量快照（修订号 0 但已有持久化资料）会被 sameXxx 误判为未变化，把真实数组覆盖回占位空数组。
   bookmarkRevision: -1,
   historyRevision: -1,
   searchQueryRevision: -1,
-  credentialRevision: 0,
+  credentialRevision: -1,
   credentialsLocked: false,
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
@@ -106,6 +114,7 @@ const initial: Snapshot = {
     connections: 8,
     searchEngine: "bing",
     restoreSession: true,
+    bookmarkBar: true,
     developerMode: false,
     webDebugging: false,
   },
@@ -125,7 +134,8 @@ function normalizeSnapshot(snapshot: Snapshot, previous?: Snapshot): Snapshot {
     history: Array.isArray(snapshot.history) ? snapshot.history : previous !== undefined && sameHistory ? previous.history : [],
     searchQueries: Array.isArray(snapshot.searchQueries) ? snapshot.searchQueries : previous !== undefined && sameSearchQueries ? previous.searchQueries : [],
     searchQueryRevision: snapshot.searchQueryRevision ?? 0,
-    credentials: Array.isArray(snapshot.credentials) ? snapshot.credentials : [],
+    credentials: snapshot.credentialsLocked ? [] : Array.isArray(snapshot.credentials) ? snapshot.credentials :
+      previous && !previous.credentialsLocked && previous.credentialRevision === snapshot.credentialRevision ? previous.credentials : [],
     credentialRevision: snapshot.credentialRevision ?? 0,
     credentialsLocked: snapshot.credentialsLocked === true,
     scripts: Array.isArray(snapshot.scripts) ? snapshot.scripts : [],
@@ -135,6 +145,8 @@ function normalizeSnapshot(snapshot: Snapshot, previous?: Snapshot): Snapshot {
     if (sameBookmarks) next.bookmarks = previous.bookmarks;
     if (sameHistory) next.history = previous.history;
     if (sameSearchQueries) next.searchQueries = previous.searchQueries;
+    if (!next.credentialsLocked && !previous.credentialsLocked && previous.credentialRevision === next.credentialRevision)
+      next.credentials = previous.credentials;
   }
   return next;
 }
@@ -343,8 +355,10 @@ export default function App() {
     return () => desktop.removeEventListener('change', close);
   }, [drawer, state.platform]);
   const [toast, setToast] = useState<{ message: string; tabId: string | null } | null>(null);
-  // 需要重试或处理的失败不用 toast 承载：就地持久显示，直到关闭或下一次操作成功。
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<ActionFailure | null>(null);
+  const actionSequence = useRef(0);
+  const actionAttempts = useRef(new Map<string, number>());
+  const actionContext = useRef('');
   // 在线状态供「断」横幅区分网络原因：离线事件比错误文案更早、更可靠。
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
   useEffect(() => {
@@ -361,30 +375,35 @@ export default function App() {
   const currentTabId = useRef("");
   const [matchesOpen, setMatchesOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [bookmarkMenuOpen, setBookmarkMenuOpen] = useState(false);
   const [findPage, setFindPage] = useState("");
   const findRef = useRef<HTMLInputElement>(null);
   const sidebar = useSidebar();
   const [startEditing, setStartEditing] = useState(false);
-  const overlay = sidebar.resizing ? 'resize' : drawer && !androidWide ? 'drawer' : matchesOpen ? 'address' : moreOpen ? 'more' : panel ? 'panel' : startEditing ? 'start' : '';
+  const overlay = sidebar.resizing ? 'resize' : drawer && !androidWide ? 'drawer' : matchesOpen ? 'address' : moreOpen ? 'more' : bookmarkMenuOpen ? 'bookmarks' : panel ? 'panel' : startEditing ? 'start' : '';
   const overlayRef = useRef(overlay);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState("");
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
-  const [profileName, setProfileName] = useState("我的订阅");
-  const [profileUrl, setProfileUrl] = useState("");
-  const [profileYaml, setProfileYaml] = useState("");
   const [downloadUrl, setDownloadUrl] = useState("");
   const [proxyFormOpen, setProxyFormOpen] = useState(false);
   const [selectedDownloads, setSelectedDownloads] = useState<string[]>([]);
+  const [downloadSearch, setDownloadSearch] = useState('');
+  const [downloadStatus, setDownloadStatus] = useState('all');
+  const [downloadProgress, setDownloadProgress] = useState<BatchProgress | null>(null);
+  const [downloadBatchBusy, setDownloadBatchBusy] = useState(false);
+  const downloadBatchLock = useRef(false);
+  const downloadContext = useRef(0);
+  useLayoutEffect(() => { downloadContext.current++; return () => { downloadContext.current++; }; }, [panel, state.activeId]);
   const viewport = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const busyLock = useRef(false);
   const active = state.tabs.find((t) => t.id === state.activeId);
   const home = !active || active.url === "mica://newtab";
   const pageErrorCause = !home && !panel && active?.error
-    ? classifyConnectionCause(active.error, { proxyEnabled: state.proxy.enabled, online })
+    ? classifyConnectionCause(active.error, { proxyEnabled: state.proxy.enabled || state.proxy.blocked, online })
     : null;
   const pageLoading = !home && !panel && !!active?.loading;
   const resolvedTheme = state.settings.theme === "system"
@@ -392,19 +411,32 @@ export default function App() {
     : state.settings.theme;
   const privateMode = active?.isPrivate === true;
   const documentKey = active && !home && !active.error ? pageKey(state, active) : "";
+  useLayoutEffect(() => {
+    actionContext.current = JSON.stringify([state.activeId, active?.documentRevision ?? 0, active?.url, panel, settingsRoute]);
+    actionAttempts.current.clear();
+    setActionError(null);
+  }, [state.activeId, active?.documentRevision, active?.url, panel, settingsRoute]);
+  const reportActionError = useCallback((reason: unknown, action: string) => {
+    setActionError({ error: describeActionError(reason, action), action, context: actionContext.current,
+      sequence: ++actionSequence.current });
+  }, []);
+  const translation = useTranslation(state, active, documentKey, !overlay && !home && !active?.error, panel === 'translate');
+  const proxyActions = useProxyActions(panel === 'proxy' ? state.activeId : '', state.profiles, state.proxy);
+  const [translationScope, setTranslationScope] = useState<'page' | 'selection'>('page');
   const finding = !!findPage && findPage === documentKey;
   const {icons, clearIcon} = useSiteIcons(state);
   const barClass = usePageBars(state, active, documentKey, overlay, finding);
   const notify = useCallback((message: string, tabId: string | null = currentTabId.current) => {
     if (tabId === null || tabId === currentTabId.current) setToast({ message, tabId });
   }, []);
-  // 关闭面板后把焦点还给触发它的按钮；Android 从抽屉进入时触发按钮已卸载，回落到顶栏菜单键（平板回落到侧栏开关）。
+  // 窄窗抽屉关闭后，原入口可能仍在 DOM 里但已不可见；按当前窗宽选择可见的导航键。
   const restorePanelFocus = useCallback(() => {
     const trigger = panelTrigger.current;
     panelTrigger.current = null;
     requestAnimationFrame(() => {
-      if (trigger && trigger.isConnected && trigger.offsetParent !== null) trigger.focus({ preventScroll: true });
-      else if (android) {
+      if (trigger?.isConnected && trigger.offsetParent !== null && getComputedStyle(trigger).visibility === 'visible') {
+        trigger.focus({ preventScroll: true });
+      } else if (android || trigger?.closest('.sidebar')) {
         const menu = document.querySelector<HTMLElement>('[data-testid="mobile-menu"]');
         const fallback = menu && menu.offsetParent !== null ? menu : document.querySelector<HTMLElement>('[data-testid="sidebar-toggle"]');
         fallback?.focus({ preventScroll: true });
@@ -477,20 +509,22 @@ export default function App() {
   const activeDownloads = state.downloads.filter(
     (d) => d.status === "downloading",
   ).length;
-  const chosenDownloads = state.downloads.filter((item) =>
-    selectedDownloads.includes(item.id),
-  );
+  const visibleDownloads = state.downloads.filter(item => item.name.toLocaleLowerCase().includes(downloadSearch.trim().toLocaleLowerCase()) &&
+    (downloadStatus === 'all' || item.status === downloadStatus));
+  const chosenDownloads = visibleDownloads.filter(item => selectedDownloads.includes(item.id));
   const downloadLimit = state.settings.downloadLimit ?? 0;
   const invoke = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
-      const origin = currentTabId.current;
+      const attempt = { action, context: actionContext.current, sequence: ++actionSequence.current };
+      actionAttempts.current.set(action, attempt.sequence);
       try {
         const result = await bridge.invoke(action, payload);
-        if (currentTabId.current === origin) setActionError(null);
+        if (actionContext.current === attempt.context)
+          setActionError(previous => successfulAction(previous, attempt));
         return result;
       } catch (error) {
-        if (currentTabId.current === origin)
-          setActionError(error instanceof Error ? error.message : "操作未完成，请重试");
+        if (actionContext.current === attempt.context && actionAttempts.current.get(action) === attempt.sequence)
+          setActionError({ ...attempt, error: describeActionError(error, action) });
         return undefined;
       }
     },
@@ -505,7 +539,7 @@ export default function App() {
         if (alive && !receivedSnapshot && data && typeof data === "object" && "tabs" in data)
           setState((previous) => normalizeSnapshot(data as Snapshot, previous));
       })
-      .catch((error) => { if (alive && !receivedSnapshot) setActionError(String(error)); });
+      .catch((error) => { if (alive && !receivedSnapshot) reportActionError(error, 'snapshot'); });
     const unsubscribe = bridge.onEvent((event) => {
       if (!alive) return;
       if (event.type === "snapshot") {
@@ -526,8 +560,13 @@ export default function App() {
           if (overlayRef.current === 'address') addressRef.current?.blur();
           else if (overlayRef.current === 'drawer') setDrawer(false);
           else if (overlayRef.current === 'more') setMoreOpen(false);
+          else if (overlayRef.current === 'bookmarks') setBookmarkMenuOpen(false);
           else if (overlayRef.current === 'panel') goBackFromPanel();
           else setFindPage("");
+        } else if (event.command === 'translate' || event.command === 'translateSelection') {
+          addressRef.current?.blur();
+          setTranslationScope(event.command === 'translateSelection' ? 'selection' : 'page');
+          setPanel('translate'); setDrawer(false); setFindPage('');
         } else if (event.command === "downloads" || event.command === "scripts" || event.command === "history" || event.command === "bookmarks") {
           addressRef.current?.blur();
           setPanel(event.command);
@@ -544,7 +583,7 @@ export default function App() {
       alive = false;
       unsubscribe();
     };
-  }, [notify, goBackFromPanel]);
+  }, [notify, goBackFromPanel, reportActionError]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 4200);
@@ -558,12 +597,6 @@ export default function App() {
     setSearch("");
     setDownloadUrl("");
   }, [state.activeId]);
-  useLayoutEffect(() => {
-    // These drafts live above the panels, which can be closed during a tab switch.
-    setProfileName("我的订阅");
-    setProfileUrl("");
-    setProfileYaml("");
-  }, [privateDraftId]);
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => setSystemDark(mq.matches);
@@ -626,6 +659,7 @@ export default function App() {
         event.preventDefault();
         if (overlayRef.current === 'drawer') setDrawer(false);
         else if (overlayRef.current === 'more') setMoreOpen(false);
+        else if (overlayRef.current === 'bookmarks') setBookmarkMenuOpen(false);
         else if (overlayRef.current === 'address') addressRef.current?.blur();
         else goBackFromPanel();
         return;
@@ -635,6 +669,11 @@ export default function App() {
       }
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const key = event.key.toLowerCase();
+      if (key === 'b' && event.shiftKey) {
+        event.preventDefault();
+        if (!event.repeat) void invoke('settings', { bookmarkBar: state.settings.bookmarkBar === false });
+        return;
+      }
       if (key === 'f' && !event.shiftKey) {
         event.preventDefault(); openFind(); return;
       }
@@ -743,41 +782,32 @@ export default function App() {
     setSelectedDownloads((list) =>
       list.includes(id) ? list.filter((value) => value !== id) : [...list, id],
     );
-  const batchDownloads = async (
-    command: "pause" | "resume" | "retry" | "removeCompleted",
-  ) => {
-    const eligible = chosenDownloads.filter((item) =>
-      command === "pause"
-        ? ["queued", "downloading"].includes(item.status)
-        : command === "resume"
-          ? item.status === "paused"
-          : command === "retry"
-            ? item.status === "failed"
-            : item.status === "completed",
-    );
+  const batchDownloads = async (command: DownloadCommand) => {
+    if (downloadBatchLock.current || busyLock.current) return;
+    const eligible = chosenDownloads.filter(item => downloadEligible(item, command));
     if (!eligible.length) {
       notify("所选任务中没有可执行该操作的项目");
       return;
     }
-    const result = await invoke("downloadBatch", {
-      ids: eligible.map((item) => item.id),
-      command,
-    });
-    if (result && typeof result === "object") {
-      const { changed = 0, skipped = 0 } = result as {
-        changed?: number;
-        skipped?: number;
-      };
-      notify(
-        changed || skipped
-          ? `已处理 ${changed} 个任务${skipped ? `，跳过 ${skipped} 个` : ""}`
-          : "没有需要处理的下载任务",
-      );
-    }
+    downloadBatchLock.current = true; setDownloadBatchBusy(true);
+    const context = downloadContext.current;
+    const current = () => downloadContext.current === context;
+    try {
+      const result = await processDownloadBatches(eligible.map(item => item.id), downloadBatchLimit(state.downloadCapabilities),
+        ids => bridge.invoke('downloadBatch', { ids, command }), current, setDownloadProgress);
+      setDownloadProgress(result);
+      const acknowledged = new Set(eligible.map(item => item.id).filter(id => !result.remaining.includes(id)));
+      setSelectedDownloads(previous => previous.filter(id => !acknowledged.has(id)));
+      if (current()) {
+        if (result.error) reportActionError(result.error, 'downloadBatch');
+        else setActionError(previous => previous?.action === 'downloadBatch' ? null : previous);
+      }
+    } finally { downloadBatchLock.current = false; setDownloadBatchBusy(false); }
   };
   const titles: Record<NonNullable<Panel>, string> = {
     tabs: "标签概览",
     tools: "页面工具",
+    translate: "网页翻译",
     downloads: "下载中心",
     proxy: "连接与订阅",
     bookmarks: "我的收藏",
@@ -893,7 +923,7 @@ export default function App() {
         <button className="side-item drawer-home" data-testid="drawer-home" onClick={() => { if (home) showTab(); else { setDrawer(false); navigate('mica://newtab'); } }}>
           <Home size={17} /><span className="nav-label">主页</span>
         </button>
-        <TabSidebar state={state} icons={icons} panelOpen={!!panel} invoke={invoke} onShowTab={showTab}
+        <TabSidebar state={state} icons={icons} panelOpen={!!panel} rail={sidebar.collapsed && !drawer} invoke={invoke} onShowTab={showTab}
           onPrivate={requestPrivate} onOverview={() => openPanel("tabs")} />
         <div className="sidebar-bottom-group">
           <div className="sidebar-collections">
@@ -974,11 +1004,11 @@ export default function App() {
           </div>
           <button
             type="button"
-            className={`connection-line${state.proxy.enabled ? " connected" : ""}`}
+            className={`connection-line${state.proxy.enabled ? " connected" : state.proxy.blocked ? " blocked" : ""}`}
             data-testid="sidebar-connection"
             title={state.proxy.enabled
               ? `连接与订阅 · ${state.proxy.node || "浏览器专属代理"}`
-              : "连接与订阅 · 未连接"}
+              : `连接与订阅 · ${state.proxy.status}`}
             onClick={() => openPanel("proxy")}
           >
             <i className={state.proxy.enabled ? "online" : ""} aria-hidden="true" />
@@ -986,7 +1016,7 @@ export default function App() {
               <span className="sr-only">连接与订阅：</span>
               {state.proxy.enabled
                 ? `已连接 · ${state.proxy.node || "浏览器专属代理"}`
-                : "未连接 · Clash 订阅"}
+                : state.proxy.blocked ? "代理中断 · 已阻止直连" : state.proxy.connecting ? state.proxy.status : "未连接 · Clash 订阅"}
             </span>
             <ChevronRight size={13} aria-hidden="true" />
           </button>
@@ -1064,7 +1094,9 @@ export default function App() {
             <MoreMenu open={moreOpen} onOpenChange={(next) => {
               if (next) addressRef.current?.blur();
               setMoreOpen(next);
-            }} items={moreItems} />
+            }} items={moreItems} nativePopup={!isPreview && !home && !panel ? (items, x, y) =>
+              bridge.invoke('showMoreMenu', {tabId: state.activeId, viewportRevision: state.viewportRevision, items, x, y}) : undefined}
+              onError={() => reportActionError(null, 'showMoreMenu')} />
           </div>
           {android && (
             <div
@@ -1098,6 +1130,26 @@ export default function App() {
           )}
         </header>
 
+        {state.settings.bookmarkBar !== false && <BookmarkBar state={state} icons={icons} open={bookmarkMenuOpen}
+          onOpenChange={setBookmarkMenuOpen} dismissKey={`${state.activeId}:${state.bookmarkRevision}:${panel}:${drawer}:${matchesOpen}:${moreOpen}`}
+          navigate={navigate} openNew={url => {
+            const origin = state.activeId;
+            void invoke('newTab', { tabId: origin }).then(async result => {
+              if (typeof result !== 'string') return;
+              showTab();
+              await invoke('navigate', { input: url, tabId: result });
+            });
+          }} manage={() => openPanel('bookmarks')} hide={() => void invoke('settings', { bookmarkBar: false })}
+          nativePopup={!isPreview ? (items, x, y) => bridge.invoke('showMoreMenu', {
+            tabId: state.activeId, viewportRevision: state.viewportRevision, bookmarkRevision: state.bookmarkRevision, items, x, y,
+          }) : undefined} onError={() => reportActionError(null, 'showMoreMenu')} />}
+
+        {state.proxy.blocked && !panel && <div className="action-error" data-testid="proxy-lock-banner">
+          <Notice tone="error" title="代理中断，已阻止直连"
+            actions={<Button variant="ghost" onClick={() => openPanel('proxy')}>管理连接</Button>}>
+            {state.proxy.status}，网页请求已拦截，下载已暂停。
+          </Notice>
+        </div>}
         {actionError && (
           <div className="action-error" data-testid="action-error">
             <Notice
@@ -1105,12 +1157,18 @@ export default function App() {
               title="操作未完成"
               actions={<Button variant="ghost" onClick={() => setActionError(null)}>关闭</Button>}
             >
-              {actionError}
+              {actionError.error.message}
+              <small className="action-error-code" data-testid="action-error-code">{actionError.error.code}</small>
             </Notice>
           </div>
         )}
         {finding && active && <FindBar key={documentKey} page={pageBinding(state, active)} inputRef={findRef}
           close={() => setFindPage("")} />}
+        {!overlay && !privateMode && !home && !active?.loading && barClass !== ' immersive-page' &&
+          <TranslationBar key={`translation:${documentKey}`} model={translation} open={() => { setTranslationScope(translation.value.scope ?? 'page'); openPanel('translate'); }} />}
+        {!isPreview && !privateMode && !state.credentialsLocked && !overlay && !finding && !pageLoading &&
+          documentKey && active && credentialOrigin(active.url) && barClass !== ' immersive-page' &&
+          <CredentialPrompt key={documentKey} page={pageBinding(state, active)} state={state} />}
         <div className="page-area">
           {matchesOpen && <button type="button" aria-label="收起地址栏建议" tabIndex={-1} className="address-dismiss" onClick={() => addressRef.current?.blur()} />}
           <div
@@ -1142,7 +1200,7 @@ export default function App() {
               openPanel={openPanel} invoke={invoke} greeting={greeting} landscape={<Landscape />}
               icons={icons} onEditing={setStartEditing} openCustomize={startAutoEdit} onCustomizeOpened={() => setStartAutoEdit(false)} />
           )}
-          {!home && !panel && active?.error && pageErrorCause && (
+          {!home && !panel && active?.error && pageErrorCause && !state.proxy.blocked && (
             <OfflineBanner
               cause={pageErrorCause}
               onRetry={() => void invoke("reload")}
@@ -1178,18 +1236,22 @@ export default function App() {
               />
               {panel === "tabs" && <TabOverview state={state} icons={icons} invoke={invoke} onShowTab={showTab} onPrivate={requestPrivate} />}
               {panel === "tools" && active && <PageTools key={documentKey} state={state} tab={active} invoke={invoke}
-                openFind={openFind} back={showTab} clearIcon={clearIcon} />}
+                openFind={openFind} openTranslation={() => { setTranslationScope('page'); openPanel('translate'); }} back={showTab} clearIcon={clearIcon} />}
+              {panel === 'translate' && active && !home && <TranslationPanel key={`${documentKey}:${translationScope}`} tab={active}
+                model={translation} back={showTab} initialScope={translationScope} />}
+              {panel === 'translate' && home && <p className="panel-description">当前页面不可翻译。</p>}
               {panel === "privacy" && (
                 <PrivacyPanel key={state.activeId} state={state} host={site} openPrivate={openPrivate} invoke={invoke} back={dismissPanel} />
               )}
               {panel === "downloads" && (() => {
-                const running = state.downloads.filter((item) => item.status !== "completed");
-                const finished = state.downloads.filter((item) => item.status === "completed");
+                const running = visibleDownloads.filter((item) => item.status !== "completed");
+                const finished = visibleDownloads.filter((item) => item.status === "completed");
                 const form = (
                   <form
                     className="input-card"
                     onSubmit={(event) => {
                       event.preventDefault();
+                      if (downloadBatchLock.current) return;
                       void run("download", async () => {
                         const result = await invoke("download", { url: downloadUrl, tabId: state.activeId });
                         if (result !== undefined && currentTabId.current === state.activeId)
@@ -1200,13 +1262,13 @@ export default function App() {
                     <div className="input-icon"><Link2 size={19} /></div>
                     <input type="url" required placeholder="粘贴下载链接（https://…）" aria-label="下载链接" value={downloadUrl}
                       onChange={(event) => setDownloadUrl(event.target.value)} />
-                    <button className="primary" disabled={!!busy} type="submit"><Plus size={16} /><span>新建下载</span></button>
+                    <button className="primary" disabled={!!busy || downloadBatchBusy} type="submit"><Plus size={16} /><span>新建下载</span></button>
                   </form>
                 );
                 const itemRow = (item: Snapshot["downloads"][number]) => (
                   <article className={`download-item${selectedDownloads.includes(item.id) ? " selected" : ""}`} key={item.id}>
                     <label className="download-check">
-                      <input type="checkbox" aria-label={`选择 ${item.name}`} checked={selectedDownloads.includes(item.id)} onChange={() => toggleDownload(item.id)} />
+                      <input type="checkbox" aria-label={`选择 ${item.name}`} disabled={downloadBatchBusy} checked={selectedDownloads.includes(item.id)} onChange={() => toggleDownload(item.id)} />
                     </label>
                     <div className="file-icon"><DownloadIcon size={23} /></div>
                     <div className="download-info">
@@ -1227,7 +1289,7 @@ export default function App() {
                         <span>{item.connections} 个连接{item.error ? ` · ${item.error}` : ""}</span>
                       </div>
                     </div>
-                    <div className="download-actions">
+                    <fieldset className="download-actions" disabled={downloadBatchBusy}>
                       {item.status === "completed" ? (
                         <IconButton label="打开文件" onClick={() => void invoke("openDownload", { id: item.id })}><FolderOpen size={18} /></IconButton>
                       ) : item.status === "failed" ? (
@@ -1239,7 +1301,7 @@ export default function App() {
                       )}
                       <IconButton label={item.status === "completed" ? "移除任务（保留已完成文件）" : "取消任务"}
                         onClick={() => void invoke("downloadAction", { id: item.id, command: "remove" })}><X size={16} /></IconButton>
-                    </div>
+                    </fieldset>
                   </article>
                 );
                 if (!state.downloads.length) return (
@@ -1259,6 +1321,14 @@ export default function App() {
                       <span className="pill">{state.settings.connections} 连接／任务 · {limitLabel(downloadLimit)}</span>
                     </div>
                     {privateMode ? <p className="panel-description">无痕页不能新建下载，请切换到普通标签页。下方是普通下载记录。</p> : form}
+                    <div className="download-filters">
+                      <label><Search size={16}/><input type="search" aria-label="搜索下载文件名" placeholder="搜索文件名" value={downloadSearch} disabled={downloadBatchBusy}
+                        onChange={event => { setDownloadSearch(event.target.value); setSelectedDownloads([]); }}/></label>
+                      <select aria-label="下载状态" value={downloadStatus} disabled={downloadBatchBusy} onChange={event => {setDownloadStatus(event.target.value); setSelectedDownloads([]);}}>
+                        <option value="all">全部状态</option><option value="queued">等待中</option><option value="downloading">下载中</option>
+                        <option value="paused">已暂停</option><option value="failed">失败</option><option value="completed">已完成</option>
+                      </select>
+                    </div>
                     <div className="section-heading">
                       <h2>进行中 <span>{running.length.toString().padStart(2, "0")}</span></h2>
                       <button onClick={() => void invoke("openFolder")}><FolderOpen size={15} />下载文件夹</button>
@@ -1267,23 +1337,30 @@ export default function App() {
                       <label className="download-select-all">
                         <input
                           type="checkbox"
-                          aria-label="全选下载任务"
-                          checked={chosenDownloads.length === state.downloads.length}
+                          aria-label="全选当前下载结果"
+                          disabled={downloadBatchBusy || !visibleDownloads.length}
+                          checked={visibleDownloads.length > 0 && chosenDownloads.length === visibleDownloads.length}
                           ref={(element) => {
                             if (element)
-                              element.indeterminate = chosenDownloads.length > 0 && chosenDownloads.length < state.downloads.length;
+                              element.indeterminate = chosenDownloads.length > 0 && chosenDownloads.length < visibleDownloads.length;
                           }}
-                          onChange={(event) => setSelectedDownloads(event.target.checked ? state.downloads.map((item) => item.id) : [])}
+                          onChange={(event) => setSelectedDownloads(event.target.checked ? visibleDownloads.map((item) => item.id) : [])}
                         />
-                        <span>{chosenDownloads.length ? `已选 ${chosenDownloads.length} / ${state.downloads.length}` : "全选"}</span>
+                        <span>{chosenDownloads.length ? `已选 ${chosenDownloads.length} / ${visibleDownloads.length}` : "全选当前结果"}</span>
                       </label>
                       <div className="download-batch" role="group" aria-label="批量操作">
-                        <button type="button" className="subtle" data-testid="batch-pause" disabled={!chosenDownloads.some((item) => ["queued", "downloading"].includes(item.status))} onClick={() => void batchDownloads("pause")}><Pause size={14} />暂停</button>
-                        <button type="button" className="subtle" data-testid="batch-resume" disabled={!chosenDownloads.some((item) => item.status === "paused")} onClick={() => void batchDownloads("resume")}><Play size={14} />继续</button>
-                        <button type="button" className="subtle" data-testid="batch-retry" disabled={!chosenDownloads.some((item) => item.status === "failed")} onClick={() => void batchDownloads("retry")}><RefreshCw size={14} />重试</button>
-                        <button type="button" className="subtle" data-testid="batch-remove-completed" disabled={!chosenDownloads.some((item) => item.status === "completed")} onClick={() => void batchDownloads("removeCompleted")}><Trash2 size={14} />清理已完成</button>
+                        <button type="button" className="subtle" data-testid="batch-pause" disabled={downloadBatchBusy || !chosenDownloads.some(item => downloadEligible(item, 'pause'))} onClick={() => void batchDownloads("pause")}><Pause size={14} />暂停</button>
+                        <button type="button" className="subtle" data-testid="batch-resume" disabled={downloadBatchBusy || !chosenDownloads.some(item => downloadEligible(item, 'resume'))} onClick={() => void batchDownloads("resume")}><Play size={14} />继续</button>
+                        <button type="button" className="subtle" data-testid="batch-retry" disabled={downloadBatchBusy || !chosenDownloads.some(item => downloadEligible(item, 'retry'))} onClick={() => void batchDownloads("retry")}><RefreshCw size={14} />重试</button>
+                        <button type="button" className="subtle" data-testid="batch-remove-completed" disabled={downloadBatchBusy || !chosenDownloads.some(item => downloadEligible(item, 'removeCompleted'))} onClick={() => void batchDownloads("removeCompleted")}><Trash2 size={14} />清理已完成</button>
                       </div>
                     </div>
+                    {downloadProgress && <div className="download-batch-progress" role="status" data-testid="download-batch-progress">
+                      <span>{downloadBatchBusy ? `正在处理 ${downloadProgress.processed} / ${downloadProgress.total}` : `已处理 ${downloadProgress.changed}，跳过 ${downloadProgress.skipped}`}
+                        {!downloadBatchBusy && downloadProgress.remaining.length > 0 ? `；未确认 ${downloadProgress.unconfirmed}，未执行 ${downloadProgress.remaining.length - downloadProgress.unconfirmed}` : ''}</span>
+                      {downloadBatchBusy && <progress aria-label="批量下载处理进度" max={downloadProgress.total || 1} value={downloadProgress.processed}/>}
+                    </div>}
+                    {!visibleDownloads.length && <p role="status">没有匹配的下载任务</p>}
                     {running.length > 0 && <div className="download-list download-list-running" data-testid="download-running">{running.map(itemRow)}</div>}
                     {finished.length > 0 && <>
                       <h3 className="download-group-title" data-testid="download-finished">已完成 <span>{finished.length.toString().padStart(2, "0")}</span></h3>
@@ -1309,87 +1386,86 @@ export default function App() {
               })()}
               {panel === "proxy" && (() => {
                 const connected = state.proxy.enabled;
+                const restrictedRtc = state.proxy.webRtcPolicy === "disable_non_proxied_udp";
+                const { blocked, connecting, killSwitch, dnsProtection } = state.proxy;
+                const pending = proxyActions.pending;
+                const proxyBusy = !!busy || !!pending || !!connecting;
+                const protectedImport = !!(blocked || connecting || (connected && (killSwitch || dnsProtection)));
                 const profiles = state.profiles;
                 const activeProfile = profiles.find((profile) => profile.id === state.proxy.profileId);
                 const targetProfile = activeProfile ?? profiles[0];
                 const form = (
-                  <form
-                    key={privateDraftId || "normal-profile"}
-                    autoComplete="off" spellCheck={false}
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void run("profile", async () => {
-                        const result = await invoke("importProfile", {
-                          tabId: state.activeId,
-                          name: profileName,
-                          url: profileUrl,
-                          yaml: profileYaml,
-                        });
+                  <SubscriptionForm key={`${state.activeId}:${protectedImport}`} pasteOnly={protectedImport} busy={busy || (proxyBusy ? 'proxy' : '')} submit={async draft => {
+                      let imported = false;
+                      await run("profile", async () => {
+                        const result = await invoke("importProfile", { tabId: state.activeId, ...draft });
                         if (result !== undefined && currentTabId.current === state.activeId) {
-                          setProfileUrl(current => current === profileUrl ? "" : current);
-                          setProfileYaml(current => current === profileYaml ? "" : current);
+                          imported = true;
+                          setProxyFormOpen(false);
                           const excluded = Number((result as { excludedUnsafeTls?: number })?.excludedUnsafeTls || 0);
                           notify(excluded > 0 ? `订阅已导入；已排除 ${excluded} 个要求关闭证书校验的节点` : "订阅已导入");
                         }
                       });
-                    }}
-                  >
-                    <label>
-                      订阅名称
-                      <input required maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} />
-                    </label>
-                    <label>
-                      订阅地址
-                      <input type="url" autoComplete="off" placeholder="https://…（仅保存在本机，不上传）" value={profileUrl}
-                        onChange={(event) => setProfileUrl(event.target.value)} />
-                    </label>
-                    <details>
-                      <summary>或者，粘贴 Clash YAML</summary>
-                      <textarea aria-label="Clash YAML 配置" rows={5} placeholder={"proxies:\n  - name: 我的节点\n    type: …"}
-                        value={profileYaml} onChange={(event) => setProfileYaml(event.target.value)} />
-                    </details>
-                    <div className="form-actions">
-                      <span><LockKeyhole size={13} />不读取订阅中的脚本、DNS、TUN 与外部规则</span>
-                      <button className="primary" disabled={!!busy || (!profileUrl.trim() && !profileYaml.trim())}>
-                        {busy === "profile" ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}
-                        导入订阅
-                      </button>
-                    </div>
-                  </form>
+                      return imported;
+                    }} />
                 );
                 return (
                   <>
-                    <div className={`proxy-status ${connected ? "is-connected" : ""}`} data-testid="proxy-status">
+                    <div className={`proxy-status ${connected ? "is-connected" : blocked ? "is-blocked" : ""}`} data-testid="proxy-status">
                       <div className="proxy-mark"><Globe2 size={32} /></div>
                       <div>
-                        <h2>{connected ? "已连接" : "未连接"}</h2>
+                        <h2>{connected ? "已连接" : blocked ? "已阻止直连" : connecting ? "正在切换网络" : "未连接"}</h2>
                         <p>{connected ? `当前节点：${state.proxy.node || "Mica"}`
-                          : profiles.length ? `已有 ${profiles.length} 个订阅，点击下方订阅的「连接」即可启用浏览器内代理。`
-                          : "导入 Clash YAML 订阅，即可启用浏览器内代理。"}</p>
-                        <span><i className={connected ? "online" : ""} />{state.proxy.status} · {state.proxy.coreAvailable ? "mihomo 内核就绪" : "当前构建未包含内核"}</span>
+                          : blocked ? "网页请求已拦截，下载已暂停。" : connecting ? "暂时阻止网页和下载请求。"
+                          : profiles.length ? `已有 ${profiles.length} 个订阅`
+                          : "尚未添加订阅"}</p>
+                        <span><i className={connected ? "online" : ""} />{state.proxy.status}{!blocked && !connecting && !connected && (state.proxy.coreAvailable ? " · mihomo 内核可用" : " · 当前构建未包含内核")}</span>
                       </div>
-                      {connected ? (
-                        <button className="primary" data-testid="proxy-disconnect" disabled={!!busy}
-                          onClick={() => void run("disconnect", async () => { await invoke("disconnectProxy"); })}>断开连接</button>
+                      {connecting || pending && ['connect', 'switch', 'cancel'].includes(pending.action) ? (
+                        <Button data-testid="proxy-cancel" icon={<X size={15} />} loading={pending?.action === 'cancel'}
+                          onClick={() => void proxyActions.perform({ action: 'cancel' })}>取消连接</Button>
+                      ) : connected ? (
+                        <button className="primary" data-testid="proxy-disconnect" disabled={proxyBusy}
+                          onClick={() => void proxyActions.perform({ action: 'disconnect' })}>断开连接</button>
                       ) : profiles.length > 0 && targetProfile ? (
-                        <button className="primary" data-testid="proxy-connect" disabled={!!busy}
-                          onClick={() => void run("connect", async () => { await invoke("connectProxy", { id: targetProfile.id }); })}>
-                          {busy === "connect" ? <LoaderCircle size={15} className="spin" /> : <Zap size={15} />}连接
+                        <button className="primary" data-testid="proxy-connect" disabled={proxyBusy}
+                          onClick={() => void proxyActions.perform({ action: 'connect', id: targetProfile.id, node: targetProfile.selected })}>
+                          <Zap size={15} />{blocked ? '重新连接' : '连接'}
                         </button>
                       ) : (
                         <button className="primary" data-testid="proxy-import-toggle" aria-expanded={proxyFormOpen}
                           onClick={() => setProxyFormOpen(v => !v)}><Plus size={16} />{proxyFormOpen ? "收起导入" : "导入订阅"}</button>
                       )}
+                      {blocked && <Button data-testid="proxy-unlock" disabled={proxyBusy} onClick={() => {
+                        if (confirm('恢复直连后，网页将不经过 Mica 代理，网站可能看到你的真实 IP。继续吗？'))
+                          void proxyActions.perform({ action: 'disconnect' });
+                      }}>恢复直连</Button>}
                     </div>
+                    {proxyActions.failure && <Notice tone="error" title={proxyActions.failure.intent.action === 'switch' ? '节点切换未完成' : '连接操作未完成'}
+                      actions={<><Button data-testid="proxy-retry" icon={<RefreshCw size={15} />} disabled={proxyBusy || !proxyActions.failure.error.retryable}
+                        onClick={() => void proxyActions.retry()}>重试</Button>
+                        <IconButton label="关闭连接错误" onClick={proxyActions.dismiss}><X size={15} /></IconButton></>}>
+                      <div data-testid="proxy-action-error">
+                        <p>{proxyErrorMessage(proxyActions.failure.error)}</p>
+                        {proxyActions.failure.intent.node && <p className="proxy-error-target">目标节点：{proxyActions.failure.intent.node}</p>}
+                        <small className="action-error-code" data-testid="proxy-error-code">{proxyActions.failure.error.code}</small>
+                      </div>
+                    </Notice>}
                     {connected && activeProfile && activeProfile.nodes.length > 0 && (
                       <div className="proxy-node-bar">
                         <label className="node-select">当前节点
-                          <select aria-label="切换节点" value={state.proxy.node} onChange={(event) => void invoke("selectNode", { node: event.target.value })}>
+                          <select aria-label="切换节点" disabled={proxyBusy} value={state.proxy.node} onChange={event => {
+                            const node = event.target.value;
+                            void proxyActions.perform({ action: 'switch', id: activeProfile.id, node });
+                          }}>
                             {activeProfile.nodes.map((node) => <option key={node}>{node}</option>)}
                           </select>
                         </label>
                       </div>
                     )}
+                    {(android || restrictedRtc) && typeof killSwitch === 'boolean' && <NetworkPrivacyPanel
+                      key={JSON.stringify([state.proxy.status, state.proxy.node, killSwitch, dnsProtection, state.settings.dns, state.tabs.some(t => t.isPrivate)])}
+                      android={android} proxy={state.proxy} busy={proxyBusy} invoke={invoke} />}
                     {profiles.length === 0 ? (
                       proxyFormOpen ? <div className="settings-card proxy-form-card">{form}</div> : null
                     ) : (
@@ -1409,27 +1485,31 @@ export default function App() {
                                 </p>
                               </div>
                               <div className="profile-actions">
-                                <button className="primary" disabled={!!busy || (state.proxy.profileId === profile.id && state.proxy.enabled)}
-                                  onClick={() => void run("connect", async () => { await invoke("connectProxy", { id: profile.id }); })}>
-                                  {busy === "connect" ? <LoaderCircle size={15} className="spin" /> : <Zap size={15} />}
+                                <button className="primary" disabled={proxyBusy || (state.proxy.profileId === profile.id && state.proxy.enabled)}
+                                  onClick={() => void proxyActions.perform({ action: 'connect', id: profile.id, node: profile.selected })}>
+                                  {pending?.id === profile.id ? <LoaderCircle size={15} className="spin" /> : <Zap size={15} />}
                                   {state.proxy.profileId === profile.id && state.proxy.enabled ? "已连接" : "连接"}
                                 </button>
-                                <IconButton label="删除订阅" onClick={() => { if (confirm("删除此订阅？")) void invoke("removeProfile", { id: profile.id }); }}>
+                                <IconButton label="删除订阅" disabled={proxyBusy || (!!killSwitch && state.proxy.profileId === profile.id)} onClick={() => { if (confirm("删除此订阅？")) void invoke("removeProfile", { id: profile.id }); }}>
                                   <Trash2 size={16} />
                                 </IconButton>
                               </div>
                             </div>
                           </div>
                         ))}
-                        <details className="settings-card proxy-add" data-testid="proxy-add">
-                          <summary>添加订阅<span className="muted">HTTPS Clash 订阅，或粘贴 YAML</span></summary>
-                          {form}
+                        <details className="settings-card proxy-add" data-testid="proxy-add" open={proxyFormOpen}
+                          onToggle={event => setProxyFormOpen(event.currentTarget.open)}>
+                          <summary>添加订阅<span className="muted">{protectedImport ? '保护期间仅限粘贴' : 'HTTPS 或粘贴内容'}</span></summary>
+                          {proxyFormOpen && form}
                         </details>
                       </>
                     )}
-                    <div className="info-note">
-                      <Info size={16} />
-                      <span>不修改系统代理，不接管其他 App。不保证 WebRTC／UDP 匿名性；这不是 VPN，也不是匿名浏览器。</span>
+                    <div className="info-note proxy-privacy" data-testid={killSwitch === undefined ? 'proxy-privacy' : undefined}>
+                      {restrictedRtc ? <ShieldCheck size={17} aria-hidden="true" /> : <Info size={17} aria-hidden="true" />}
+                      <div>
+                        {killSwitch === undefined && <span>{restrictedRtc ? 'WebRTC 已限制非代理 UDP' : '当前环境未启用 WebRTC 直连保护。'}</span>}
+                        <span>代理仅限本浏览器，不是 VPN，也不保证匿名。</span>
+                      </div>
                     </div>
                   </>
                 );
@@ -1449,7 +1529,7 @@ export default function App() {
                   onBookmarkCurrent={() => { if (active && !home) void invoke("bookmark", { url: active.url, tabId: state.activeId }); }} />
               )}
               {panel === "credentials" && (
-                <CredentialsPanel state={state} readOnly={privateMode} invoke={invoke}
+                <CredentialsPanel key={state.activeId} state={state} readOnly={privateMode} invoke={invoke}
                   close={showTab} notify={m => notify(m, null)} />
               )}
               {panel === "scripts" && (

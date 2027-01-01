@@ -91,10 +91,14 @@ final class MicaDownloads {
             }
         } catch (Exception ignored) { /* Corrupt metadata cannot create paths or restore a running job. */ }
     }
-    synchronized String add(String raw) throws Exception {
-        if (items.size() >= 200) throw new IllegalStateException("下载任务已达上限，请清理旧任务");
+    String add(String raw) throws Exception {
         HttpUrl url = SafeHttp.url(raw, false);
         SafeHttp.publicHost(url);
+        return enqueue(url);
+    }
+    private synchronized String enqueue(HttpUrl url) {
+        SafeHttp.requireNetwork();
+        if (items.size() >= 200) throw new IllegalStateException("下载任务已达上限，请清理旧任务");
         Item item = new Item(); item.url = url.toString(); item.name = SafeHttp.filename(url.pathSegments().get(url.pathSegments().size() - 1));
         item.bytes = new AtomicLong(); item.calls = new CopyOnWriteArrayList<>(); items.add(0, item); schedule(item); save(); owner.downloadsChanged(); return item.id;
     }
@@ -105,6 +109,7 @@ final class MicaDownloads {
     private final DownloadGate gate=new DownloadGate();
     void setRateLimit(int kib) { gate.set(kib); }
     synchronized Map<String,Integer> batch(List<String> ids, String command) {
+        if ("resume".equals(command) || "retry".equals(command)) SafeHttp.requireNetwork();
         if (queue.isShutdown() || !DownloadGate.supports(command) || ids==null || ids.isEmpty() || ids.size()>100
                 || ids.stream().anyMatch(id->id==null || id.isBlank() || id.length()>64) || new java.util.HashSet<>(ids).size()!=ids.size())
             throw new IllegalArgumentException("请选择 1 至 100 个不同的下载任务");
@@ -129,6 +134,7 @@ final class MicaDownloads {
             pause(item); items.remove(item); partial(item).delete(); save(); owner.downloadsChanged(); return;
         }
         if (command.equals("resume") || command.equals("retry")) {
+            SafeHttp.requireNetwork();
             if ("completed".equals(item.status) || running.containsKey(id)) return;
             item.cancelled = false; item.error = null; item.status = "queued"; schedule(item); save(); owner.downloadsChanged(); return;
         }
@@ -152,10 +158,10 @@ final class MicaDownloads {
                 if (!hasSchemeProxy && address.getAddress() != null && !SafeHttp.isPublic(address.getAddress())) call.cancel();
             }
         };
-        return new OkHttpClient.Builder().proxy(proxy).dns(SafeHttp.PUBLIC_DNS).eventListener(guard).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        return new OkHttpClient.Builder().proxy(proxy).dns(SafeHttp.downloadDns()).eventListener(guard).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build();
     }
-    private Response request(Item item, OkHttpClient client, String raw, String range, String ifRange) throws Exception {
+    private static Response request(Item item, OkHttpClient client, String raw, String range, String ifRange) throws Exception {
         HttpUrl url = SafeHttp.url(raw, false);
         for (int redirects = 0; redirects <= 5; redirects++) {
             if (item.cancelled || Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("下载已暂停");
@@ -163,6 +169,7 @@ final class MicaDownloads {
             Request.Builder request = new Request.Builder().url(url).header("Accept-Encoding", "identity").header("User-Agent", "Mica/0.1.0 Android");
             if (range != null) request.header("Range", range); if (ifRange != null) request.header("If-Range", ifRange);
             Call call = client.newCall(request.build()); item.calls.add(call);
+            if (item.cancelled) { call.cancel(); throw new java.io.InterruptedIOException("下载已暂停"); }
             Response response;
             try { response = call.execute(); } catch (Exception error) { item.calls.remove(call); throw error; }
             if (SafeHttp.redirect(response.code())) {
@@ -175,7 +182,7 @@ final class MicaDownloads {
         throw new java.io.IOException("下载重定向次数过多");
     }
     private void execute(Item item) {
-        ExecutorService workers = null; OkHttpClient client = null; boolean acquired = false;
+        ExecutorService workers = null; OkHttpClient client = null; boolean acquired = false; Response probe = null;
         try {
             if (item.cancelled) return;
             item.status = "downloading"; item.started = System.currentTimeMillis(); item.lastSample = item.started; item.lastBytes = item.bytes.get();
@@ -183,21 +190,20 @@ final class MicaDownloads {
             wakeLock.acquire(2 * 60 * 60 * 1000L); acquired = true; owner.downloadsChanged();
             client = client(owner.proxyForDownloads());
             long size = 0; String validator = null, target, filename = item.name; boolean canRange = false;
-            try (Response probe = request(item, client, item.url, "bytes=0-0", null)) {
-                target = probe.request().url().toString();
-                if (probe.body() == null) throw new java.io.IOException("下载响应没有内容");
-                if (probe.code() == 206) {
-                    long[] range = parseRange(probe.header("Content-Range"));
-                    if (range[0] != 0 || range[1] != 0 || probe.body().contentLength() > 1) throw new java.io.IOException("服务器返回了错误的 Range 响应");
-                    size = range[2];
-                    byte[] one = SafeHttp.limited(probe.body().byteStream(), 1); if (one.length != 1) throw new java.io.IOException("Range 探测响应不完整");
-                    validator = strongValidator(probe); canRange = validator != null && size >= 2 * 1024 * 1024;
-                } else if (probe.code() == 200) size = Math.max(0, probe.body().contentLength());
-                else throw new java.io.IOException("下载请求失败（HTTP " + probe.code() + "）");
-                String encoding = probe.header("Content-Encoding", "identity"); if (!encoding.equalsIgnoreCase("identity")) throw new java.io.IOException("下载服务器未遵守 identity 编码要求");
-                String disposition = probe.header("Content-Disposition", ""); Matcher title = Pattern.compile("filename\\*=UTF-8''([^;]+)|filename=\"?([^\";]+)", Pattern.CASE_INSENSITIVE).matcher(disposition);
-                if (title.find()) { try { filename = SafeHttp.filename(java.net.URLDecoder.decode(title.group(1) != null ? title.group(1) : title.group(2), "UTF-8")); } catch (Exception ignored) {} }
-            }
+            probe = request(item, client, item.url, "bytes=0-0", null);
+            target = probe.request().url().toString();
+            if (probe.body() == null) throw new java.io.IOException("下载响应没有内容");
+            if (probe.code() == 206) {
+                long[] range = parseRange(probe.header("Content-Range"));
+                if (range[0] != 0 || range[1] != 0 || probe.body().contentLength() > 1) throw new java.io.IOException("服务器返回了错误的 Range 响应");
+                size = range[2];
+                byte[] one = SafeHttp.limited(probe.body().byteStream(), 1); if (one.length != 1) throw new java.io.IOException("Range 探测响应不完整");
+                validator = strongValidator(probe); canRange = validator != null && size >= 2 * 1024 * 1024;
+            } else if (probe.code() == 200) size = Math.max(0, probe.body().contentLength());
+            else throw new java.io.IOException("下载请求失败（HTTP " + probe.code() + "）");
+            String encoding = probe.header("Content-Encoding", "identity"); if (!encoding.equalsIgnoreCase("identity")) throw new java.io.IOException("下载服务器未遵守 identity 编码要求");
+            String disposition = probe.header("Content-Disposition", ""); Matcher title = Pattern.compile("filename\\*=UTF-8''([^;]+)|filename=\"?([^\";]+)", Pattern.CASE_INSENSITIVE).matcher(disposition);
+            if (title.find()) { try { filename = SafeHttp.filename(java.net.URLDecoder.decode(title.group(1) != null ? title.group(1) : title.group(2), "UTF-8")); } catch (Exception ignored) {} }
             if (size > MAX_FILE || size > 0 && size > directory.getUsableSpace() - 32L * 1024 * 1024) throw new java.io.IOException("文件过大或存储空间不足");
             boolean resume = canRange && item.ranged && validator.equals(item.validator) && target.equals(item.finalUrl) && size == item.total && partial(item).isFile() && validSegments(item, size);
             if (!resume) {
@@ -214,7 +220,7 @@ final class MicaDownloads {
             final OkHttpClient actualClient = client; final String actualTarget = target, actualValidator = validator;
             if (item.ranged) {
                 workers = Executors.newFixedThreadPool(Math.min(16, item.segments.size())); List<Future<?>> futures = new ArrayList<>();
-                for (Segment segment : item.segments) futures.add(workers.submit(() -> { try { if (segment.done <= segment.end - segment.start) transfer(item, segment, actualClient, actualTarget, actualValidator, true); } catch (Exception error) { throw new java.util.concurrent.CompletionException(error); } }));
+                for (Segment segment : item.segments) futures.add(workers.submit(() -> { try { if (segment.done <= segment.end - segment.start) transfer(item, segment, actualClient, actualTarget, actualValidator, null); } catch (Exception error) { throw new java.util.concurrent.CompletionException(error); } }));
                 try { for (Future<?> future : futures) future.get(); }
                 catch (Exception failure) {
                     Throwable cause = failure; while (cause.getCause() != null) cause = cause.getCause();
@@ -225,9 +231,9 @@ final class MicaDownloads {
                     item.ranged = false; item.connections = 1; item.validator = null; item.bytes.set(0); item.received = 0;
                     item.segments = new ArrayList<>(); item.segments.add(new Segment(0,size > 0 ? size - 1 : -1));
                     try (RandomAccessFile out = new RandomAccessFile(partial(item),"rw")) { out.setLength(size); }
-                    owner.downloadsChanged(); transfer(item,item.segments.get(0),client,target,null,false);
+                    owner.downloadsChanged(); transfer(item,item.segments.get(0),client,target,null,null);
                 }
-            } else transfer(item, item.segments.get(0), client, target, null, false);
+            } else transfer(item, item.segments.get(0), client, target, null, probe);
             if (item.cancelled) return;
             item.received = item.bytes.get();
             if (item.total > 0 && item.received != item.total) throw new java.io.IOException("接收字节数与服务器声明不符，未生成完成文件");
@@ -237,6 +243,7 @@ final class MicaDownloads {
         } catch (Exception error) {
             if (!item.cancelled) { item.status = "failed"; item.error = SafeHttp.error(error); }
         } finally {
+            if (probe != null) probe.close();
             for (Call call : item.calls) call.cancel(); item.calls.clear(); if (workers != null) workers.shutdownNow();
             if (client != null) { client.dispatcher().cancelAll(); client.connectionPool().evictAll(); client.dispatcher().executorService().shutdown(); }
             if (acquired && wakeLock.isHeld()) wakeLock.release();
@@ -254,10 +261,17 @@ final class MicaDownloads {
         if (item.segments == null || item.segments.isEmpty() || item.segments.size() > 16) return false;
         long position = 0; for (Segment segment : item.segments) { if (segment.start != position || segment.end < segment.start || segment.done < 0 || segment.done > segment.end - segment.start + 1) return false; position = segment.end + 1; } return position == size;
     }
-    private void transfer(Item item, Segment segment, OkHttpClient client, String target, String validator, boolean ranged) throws Exception {
+    static Response singleResponse(Item item, OkHttpClient client, String target, Response probe) throws Exception {
+        // A server ignoring Range already sent the whole file. A second GET can
+        // consume a one-time URL or return a different version of dynamic data.
+        if (probe != null && probe.code() == 200) return probe;
+        return request(item, client, target, null, null);
+    }
+    private void transfer(Item item, Segment segment, OkHttpClient client, String target, String validator, Response probe) throws Exception {
         if (item.cancelled) return;
+        boolean ranged = validator != null;
         long offset = segment.start + segment.done;
-        try (Response response = request(item, client, target, ranged ? "bytes=" + offset + "-" + segment.end : null, ranged ? validator : null)) {
+        try (Response response = ranged ? request(item, client, target, "bytes=" + offset + "-" + segment.end, validator) : singleResponse(item, client, target, probe)) {
             if (response.body() == null) throw new java.io.IOException("下载响应为空");
             if (!response.request().url().toString().equals(target)) throw new java.io.IOException("下载目标发生变化，请重新开始");
             if (ranged) {

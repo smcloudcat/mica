@@ -36,6 +36,9 @@ function loadTsx(file, modules, host) {
     if (name === 'react') return host.react;
     if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment };
     if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
+    if (name === './action-errors' || name === './backup-receipt' || name === './library-actions') return loadTsx(name.slice(2) + '.ts', modules, host);
+    if (name === './bridge') return { bridge: { invoke: async () => null } };
+    if (name === './ui/Notice') return { Notice: props => jsx('div', props) };
     return modules[name] || require(name);
   };
   new Function('exports', 'require', js)(exports, req);
@@ -86,7 +89,7 @@ test('history reset restores date range and finds older records from the empty s
   const state = {
     platform: 'windows', activeId: 't1', historyRevision: 1, bookmarkRevision: 1, searchQueryRevision: 0,
     history: [{ url: 'https://example.org/old', title: '四天前的讲义', time: fourDaysAgo, visits: 1 }],
-    bookmarks: [], searchQueries: [], settings: { theme: 'light' },
+    tabs: [{id:'t1',url:'mica://newtab',documentRevision:0}], bookmarks: [], searchQueries: [], settings: { theme: 'light' },
   };
   const props = { kind: 'history', state, readOnly: false, navigate() {}, invoke: async () => null };
   const render = () => { host.begin(); return Panel(props); };
@@ -182,5 +185,6 @@ test('backup settings surfaces capacity overflow, duplicate counts and persisten
   await findBy(tree, n => n.props?.['data-testid'] === 'backup-apply')[0].props.onClick(); await flush();
   tree = render();
   const alerts = findBy(tree, n => n.props?.role === 'alert');
-  assert.ok(alerts.some(a => textOf(a).includes('备份口令错误或文件已损坏')), 'failure stays inline with exact reason');
+  assert.ok(alerts.some(a => textOf(a).includes('解密未完成，请检查口令与文件格式后重试。')), 'failure stays inline with safe recovery text');
+  assert.equal(textOf(findBy(tree,n=>n.props?.['data-testid']==='backup-error-code')[0]),'DECRYPT_FAILED');
 });

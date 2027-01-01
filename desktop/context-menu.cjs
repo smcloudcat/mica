@@ -2,7 +2,6 @@ const { userScriptUrl } = require("../shared/userscripts.cjs");
 const { selectionQuery } = require("../shared/selection.cjs");
 
 const MAX_COPY = 8192;
-const MAX_TRANSLATE = 500;
 
 function safeUrl(value) {
   if (typeof value !== "string" || value.length > 8192) return "";
@@ -46,7 +45,8 @@ function contextMenuTemplate(params = {}, ctx = {}) {
 
   if (selected && !params.isEditable) {
     items.push({ label: `搜索“${label(selected, 24)}”`, click: () => ctx.searchSelection?.(selected) });
-    items.push({ label: "翻译选中文本", click: () => ctx.translateSelection?.(selected) });
+    if (!ctx.isPrivate && ctx.pageToolsAvailable && mainFrame)
+      items.push({ label: "翻译选中文本", click: () => ctx.translateSelection?.() });
   }
 
   if (link) {
@@ -79,9 +79,15 @@ function contextMenuTemplate(params = {}, ctx = {}) {
       items.push({ label: "收藏此页", click: () => ctx.bookmarkLink?.(page, ctx.title) });
     }
     if (page) items.push({ label: "复制页面地址", click: () => ctx.copy?.(page) });
-    if (ctx.developerMode) items.push({ label: "检查元素", click: () => ctx.devTools?.() });
+    if (!ctx.isPrivate && ctx.pageToolsAvailable) {
+      items.push({ type: "separator" });
+      items.push({ label: "翻译此页", click: () => ctx.translatePage?.() });
+      items.push({ label: "查看网页源代码", accelerator: "CmdOrCtrl+U", click: () => ctx.viewSource() });
+      items.push({ label: ctx.developerMode ? "检查元素" : "开启开发者模式并检查…",
+        accelerator: "F12", click: () => ctx.devTools(params.x, params.y) });
+    }
   }
   return cleanTemplate(items);
 }
 
-module.exports = { contextMenuTemplate, safeUrl, MAX_COPY, MAX_TRANSLATE };
+module.exports = { contextMenuTemplate, safeUrl, MAX_COPY };

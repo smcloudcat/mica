@@ -58,21 +58,6 @@ final class PageTools {
         return domain;
     }
 
-    private static final Set<String> LOCAL_SUFFIXES = Set.of("localhost","local","internal","lan","home","test","example",
-        "invalid","localdomain","onion","arpa","corp","private","intranet","alt");
-    static String translation(Tab tab, String target, String source) {
-        okhttp3.HttpUrl url = regularUrl(tab);
-        String host = url.host(), suffix = host.substring(host.lastIndexOf('.') + 1);
-        if (!url.isHttps() || !host.contains(".") || host.contains(":") || suffix.isEmpty() || LOCAL_SUFFIXES.contains(suffix)
-                || suffix.matches("[0-9]+|0x[0-9a-f]*")) throw new IllegalArgumentException("只能翻译公开的 HTTPS 网页");
-        if (!List.of("zh-CN","zh-TW","en","ja").contains(target)) throw new IllegalArgumentException("不支持该翻译语言");
-        // Compare the exact address the user previewed, not a decoded or re-encoded equivalent.
-        if (source.length() > 1600 || !tab.url.split("[?#]",2)[0].equals(source))
-            throw new IllegalArgumentException("翻译地址已变化或过长，请重新确认");
-        return SafeHttp.url("https://translate.google.com/translate",true).newBuilder()
-            .addQueryParameter("sl","auto").addQueryParameter("tl",target).addQueryParameter("u",source).build().toString();
-    }
-
     // The expression executes in an untrusted page. Read only the allow-listed fields, enforcing
     // types and size during parsing instead of materialising arbitrary JSON trees or forwarding JS.
     static Map<String,Object> article(String raw) {

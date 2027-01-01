@@ -27,7 +27,15 @@ function loadBridgeWithFailingAndroidPostMessage() {
     Map: TrackingMap,
     module,
     exports: module.exports,
-    require,
+    require(name) {
+      if (name !== './action-errors') return require(name);
+      const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/action-errors.ts'), 'utf8'), {
+        compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
+      }).outputText;
+      const exports = {};
+      new Function('exports', compiled)(exports);
+      return exports;
+    },
     window: {
       MicaAndroid: {
         postMessage() {
@@ -67,27 +75,52 @@ test('Android picker cancellation, empty article and denied clear remain disting
   respond(0, {result:'late'});
   respond(1, {result:null});
   respond(3, {error:'已切换网页'});
-  await assert.rejects(failed, /已切换网页/);
+  await assert.rejects(failed, {code:'STALE_DOCUMENT'});
   assert.deepEqual(await Promise.all([pick, read, clear]), [null, null, false]);
   assert.deepEqual(cleared, [timers[2], timers[0], timers[1], timers[3]]);
   assert.deepEqual(maps.map(map => map.size), [0]);
 });
 
-test('both Android backup document operations allow the five minute picker window', async () => {
+test('Android backup and password CSV document operations allow the five minute picker window', async () => {
   const { bridge, host, timers, maps } = loadBridgeWithFailingAndroidPostMessage();
   const requests = [];
   host.MicaAndroid.postMessage = raw => requests.push(JSON.parse(raw));
-  const pending = ['pickBackupFile','exportBackup'].map(action => bridge.invoke(action));
-  assert.deepEqual(timers.map(t => t.delay), [300000,300000]);
+  const pending = ['pickBackupFile','exportBackup','importCredentialCsv'].map(action => bridge.invoke(action));
+  assert.deepEqual(timers.map(t => t.delay), [300000,300000,300000]);
   for (const request of requests) host.micaReceive({requestId:request.requestId,result:null});
-  assert.deepEqual(await Promise.all(pending), [null,null]);
+  assert.deepEqual(await Promise.all(pending), [null,null,null]);
+  assert.equal(maps[0].size,0);
+});
+
+test('Android typed failures retain the originating action, ignore wire diagnostics and settle once', async () => {
+  const { bridge, host, timers, cleared, maps } = loadBridgeWithFailingAndroidPostMessage();
+  const requests = [];
+  host.MicaAndroid.postMessage = raw => requests.push(JSON.parse(raw));
+  const failed = bridge.invoke('previewBackup');
+  const invalid = bridge.invoke('saveCredential');
+  host.micaReceive({requestId:requests[0].requestId,error:{version:1,code:'DECRYPT_FAILED',message:'SECRET https://private.example/'}});
+  host.micaReceive({requestId:requests[0].requestId,result:'late'});
+  host.micaReceive({requestId:requests[1].requestId,error:{version:2,code:'DECRYPT_FAILED',message:'ENOSPC SECRET'}});
+  await assert.rejects(failed, error => error.code === 'DECRYPT_FAILED' && error.action === 'previewBackup' && !/SECRET|private/.test(error.message));
+  await assert.rejects(invalid, {code:'OPERATION_FAILED',action:'saveCredential'});
+  assert.deepEqual(cleared,timers); assert.equal(maps[0].size,0);
+});
+
+test('Android timeout is typed and a late success cannot replay or resurrect the request', async () => {
+  const { bridge, host, timers, maps } = loadBridgeWithFailingAndroidPostMessage();
+  let sent;
+  host.MicaAndroid.postMessage = raw => { sent = JSON.parse(raw); };
+  const pending = bridge.invoke('saveCredential');
+  timers[0].callback();
+  host.micaReceive({requestId:sent.requestId,result:{id:'late'}});
+  await assert.rejects(pending,{code:'TIMEOUT',action:'saveCredential'});
   assert.equal(maps[0].size,0);
 });
 
 test('Android postMessage synchronous failure clears its timer and rejects invoke', async () => {
   const { bridge, timers, cleared, maps } = loadBridgeWithFailingAndroidPostMessage();
 
-  await assert.rejects(bridge.invoke('snapshot'), /Android bridge unavailable/);
+  await assert.rejects(bridge.invoke('snapshot'), {code:'BRIDGE_UNAVAILABLE'});
   assert.equal(timers.length, 1);
   assert.deepEqual(cleared, timers);
   assert.deepEqual(maps.map(map => map.size), [0]);
@@ -141,12 +174,27 @@ test('desktop preload exposes management, backup and page actions and rejects an
   assert.equal(exposed.name, 'mica');
   const actions = ['videoControl', 'savePage', 'sleepTab', 'downloadBatch', 'pickWallpaper', 'readArticle', 'translatePage', 'setSiteMedia', 'clearSiteData',
     'removeSearchQuery', 'removeSearchQueries', 'clearSearchQueries', 'removeBookmarks',
-    'fillCredential', 'captureCredential', 'saveCredential', 'removeCredential', 'copyCredential',
-    'exportBackup', 'pickBackupFile', 'previewBackup', 'applyBackup', 'cancelBackup'];
+    'credentialHint', 'fillCredential', 'captureCredential', 'saveCredential', 'removeCredential', 'copyCredential', 'importCredentialCsv',
+    'exportBackup', 'pickBackupFile', 'previewBackup', 'applyBackup', 'cancelBackup', 'checkNetworkPrivacy'];
   for (const action of actions) {
     assert.equal(await exposed.api.invoke(action, { sample: action }), 'ok');
   }
   assert.deepEqual(invoked, actions.map(action => ['mica:invoke', action, { sample: action }]));
   await assert.rejects(exposed.api.invoke('executeJavaScript'), /Unknown action/);
   assert.equal(invoked.length, actions.length);
+});
+
+test('desktop preload unwraps only reserved native failures without leaking diagnostics or changing cancellation', async () => {
+  let api, response;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../desktop/preload.cjs'),'utf8'), {
+    require: () => ({contextBridge:{exposeInMainWorld(_name,value) {api=value;}},
+      ipcRenderer:{invoke:async()=>response,on(){},removeListener(){}}}),
+  });
+  for (response of [null,false,0,{error:'ordinary result'}, {code:'ENOSPC'}])
+    assert.equal(await api.invoke('snapshot'),response);
+  response={micaError:{version:1,code:'DISK_FULL',message:'SECRET',stack:'PRIVATE_PATH'}};
+  await assert.rejects(api.invoke('exportBackup'),/^Error: MICA_ACTION_ERROR_V1:DISK_FULL$/);
+  for (response of [{micaError:null},{micaError:{version:2,code:'DISK_FULL'}},
+    {micaError:{version:1,code:'SECRET https://private.example/'}}])
+    await assert.rejects(api.invoke('exportBackup'),/^Error: MICA_ACTION_ERROR_V1:OPERATION_FAILED$/);
 });

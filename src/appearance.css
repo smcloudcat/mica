@@ -1,10 +1,12 @@
 .app .sidebar-toggle, .app .sidebar-resize { display: none; }
 .drawer-close, .sidebar > .side-item.drawer-home { display: none; }
 .app .sidebar:not(.open) { visibility: hidden; }
-.app:not(.platform-android) > .sidebar { visibility: visible; }
 .app:not(.platform-android) .mobile-bottom { display: none !important; }
 @media (min-width: 821px) {
-  .app:not(.platform-android) > .sidebar { width: min(var(--sidebar-size, 244px), max(180px, calc(100vw - 580px))); }
+  .app:not(.platform-android) > .sidebar {
+    visibility: visible;
+    width: min(var(--sidebar-size, 244px), max(180px, calc(100vw - 580px)));
+  }
   .app:not(.platform-android) .toolbar .sidebar-toggle { display: inline-flex; }
   .app.sidebar-off > .sidebar-resize { display: none; }
   /* 收起后是 64px 窄轨：只留图标与提示，文字仍留在无障碍树里（Windows 与 Android 平板共用） */

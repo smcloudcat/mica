@@ -16,6 +16,7 @@ final class PrivateSession {
     private static final String PREFIX = "mica_private_";
     private ProfileStore store;
     private String name;
+    private boolean workersBlocked;
 
     void initialize() {
         try {
@@ -39,9 +40,16 @@ final class PrivateSession {
         if (!available() || !owned(name)) throw new IllegalStateException("无痕会话已结束");
         // First call on the new WebView, before settings, navigation or attachment.
         WebViewCompat.setProfile(view, name);
+        if (workersBlocked) blockWorkers(true);
         view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         view.setSaveEnabled(false);
         view.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+    }
+    void blockWorkers(boolean block) {
+        workersBlocked = block;
+        if (store == null || name == null) return;
+        Profile profile = store.getProfile(name);
+        if (profile != null) profile.getServiceWorkerController().getServiceWorkerWebSettings().setBlockNetworkLoads(block);
     }
     boolean end() {
         String retired = name;

@@ -1288,6 +1288,13 @@ button:active:not(:disabled) {
   font-size: 9px;
   color: var(--sub);
 }
+.download-filters { display: flex; gap: 10px; flex-wrap: wrap; margin-block: 18px; }
+.download-filters label { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; min-width: 0; border: 1px solid var(--color-line); border-radius: 6px; padding-inline: 10px; color: var(--muted); }
+.download-filters input { min-width: 0; width: 100%; min-height: var(--control-height); border: 0; background: transparent; color: var(--text); font: inherit; }
+.download-filters select { max-width: 100%; min-height: var(--control-height); border: 1px solid var(--color-line); border-radius: 6px; background: var(--surface); color: var(--text); padding: 6px 10px; font: inherit; }
+.download-batch-progress { display: grid; gap: 8px; font-size: 13px; margin-block: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.download-batch-progress progress { width: 100%; accent-color: var(--accent); }
+fieldset.download-actions { margin: 0; padding: 0; border: 0; min-width: 0; }
 .download-select-all,
 .download-check {
   display: inline-flex;
@@ -3223,6 +3230,40 @@ select {
 .start-hero .hero-menu .address-manage { min-height: 40px; background: transparent; }
 .start-hero .hero-menu .address-manage:hover { background: var(--accent-soft); }
 .library-quick-search { margin-top: 10px; }
+.credential-prompt {
+  flex: none;
+  min-width: 0;
+  padding: 4px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  container-type: inline-size;
+}
+.credential-line, .credential-caption { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.credential-line { max-width: 880px; margin: auto; }
+.credential-line > svg { flex: none; color: var(--accent); }
+.credential-line > strong, .credential-line > bdi, .credential-line > select, .credential-caption { flex: 1; }
+.credential-line bdi, .credential-line select { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.credential-line select { color: var(--text); background: var(--solid); border: 1px solid var(--line); padding-inline: 6px; border-radius: 6px; height: 36px; }
+.credential-caption strong { flex: none; }
+.credential-caption bdi:last-child { color: var(--sub); }
+.credential-line button { flex: none; white-space: nowrap; }
+.credential-line .primary, .credential-line .subtle { min-height: 36px; gap: 4px; padding: 6px 12px; font-size: 13px; border-radius: 6px; }
+.credential-alert { font-size: 12px; color: var(--color-danger); overflow-wrap: anywhere; max-width: 880px; margin: 4px auto; }
+.credentials-panel .credential-switch { display: flex; align-items: center; gap: 12px; padding-block: 10px; font-size: 13px; }
+@container (max-width: 550px) {
+  .credential-line { gap: 5px; font-size: 12px; }
+  .credential-caption { display: grid; gap: 1px; }
+  .credential-line .primary, .credential-line .subtle { font-size: 12px; padding: 5px 8px; }
+  .credential-line .primary svg { display: none; }
+}
+@container (max-width: 310px) {
+  .credential-line > svg { display: none; }
+}
+@media (pointer: coarse) {
+  .credential-line button, .credential-line select { min-height: 44px; }
+  .credential-line .ui-icon-btn { min-width: 44px; }
+}
 .credential-editor { margin-top: 14px; }
 .credential-password-row { display: flex; align-items: center; gap: 6px; }
 .credential-password-row input { flex: 1; min-width: 0; }

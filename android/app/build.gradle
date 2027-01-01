@@ -30,8 +30,8 @@ android {
         applicationId 'cn.czzu.mica'
         minSdk 28
         targetSdk 34
-        versionCode 14
-        versionName '0.8.2'
+        versionCode 16
+        versionName '0.8.4'
         testInstrumentationRunner 'cn.czzu.mica.MicaInstrumentation'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -62,7 +62,7 @@ android {
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17; coreLibraryDesugaringEnabled true }
     buildFeatures { buildConfig true }
-    packaging { jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libmihomo.so'] } }
+    packaging { jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libmihomo.so', '**/libsubscription.so'] } }
     sourceSets.main.assets.srcDir 'src/main/assets'
     // Package the same small offline ruleset used by Electron, outside trusted UI assets.
     sourceSets.main.assets.srcDir '../../shared/rules'
@@ -74,7 +74,9 @@ android {
 dependencies {
     implementation 'androidx.webkit:webkit:1.14.0'
     implementation 'com.squareup.okhttp3:okhttp:5.2.0'
+    implementation 'com.squareup.okhttp3:okhttp-dnsoverhttps:5.2.0'
     implementation 'com.google.code.gson:gson:2.13.2'
+    implementation 'org.apache.commons:commons-csv:1.14.1'
     implementation 'org.yaml:snakeyaml:2.5'
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
     testImplementation 'junit:junit:4.13.2'

@@ -11,13 +11,19 @@ const {
   safeStorage,
   nativeTheme,
   Menu,
-  net,
   powerSaveBlocker,
 } = require("electron");
 const fs = require("node:fs");
 const fsp = fs.promises;
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { NativeActionError, encodeActionError, decodeActionError } = require('../shared/action-errors.cjs');
+const { parseBuildInfo, diagnosticText } = require('../shared/build-info.cjs');
+const { WEBRTC_POLICY, WEBRTC_ERROR, NETWORK_BLOCKED, PROXY_PORT, BLOCKED_ROUTE,
+  localProxyConfig, protectWebRTC, proxyDns, resolverOptions, lookupProxyHost, routeMatches, inspectWebRTC } = require("./network-privacy.cjs");
+// Chromium's HTTP/3 transport is independent of the WebRTC ICE policy.
+app.commandLine?.appendSwitch("disable-quic");
+app.commandLine?.appendSwitch("dns-prefetch-disable");
 // Explicit local CLI profiles are isolated before the single-instance lock.
 // No renderer IPC can choose a profile or filesystem path.
 const explicitProfile = typeof app.commandLine?.getSwitchValue === "function"
@@ -32,23 +38,29 @@ const privacyTestEnabled = process.argv.includes("--privacy-test");
 const featureTestEnabled = process.argv.includes("--feature-test");
 const mediaTestEnabled = process.argv.includes("--media-test");
 let liveSubscription = liveProxyTest ? process.env.MICA_TEST_SUBSCRIPTION : null;
-if (liveProxyTest) delete process.env.MICA_TEST_SUBSCRIPTION;
+let livePassword = liveProxyTest ? process.env.MICA_TEST_SUBSCRIPTION_PASSWORD : null;
+if (liveProxyTest) {
+  delete process.env.MICA_TEST_SUBSCRIPTION;
+  delete process.env.MICA_TEST_SUBSCRIPTION_PASSWORD;
+}
 if (process.argv.includes("--smoke-test") || liveProxyTest || featureTestEnabled || privacyTestEnabled || mediaTestEnabled)
   app.setPath(
     "userData",
     path.join(app.getPath("temp"), `mica-smoke-${crypto.randomUUID()}`),
   );
-// The media acceptance test downloads into its disposable profile, never the
-// user's real Downloads folder. Normal runs keep the platform download path.
-if (mediaTestEnabled) {
+// Test downloads never enter the user's real Downloads directory.
+if (mediaTestEnabled || liveProxyTest) {
   const downloads = path.join(app.getPath("userData"), "downloads");
   fs.mkdirSync(downloads, { recursive: true });
   app.setPath("downloads", downloads);
 }
 // Own the profile before any settings, partition or download state is loaded.
-// The second process only asks the owner to focus; its arguments are never executed.
+// Only validated HTTP(S) URLs are accepted from another process.
 const ownsProfile = typeof app.requestSingleInstanceLock !== "function" || app.requestSingleInstanceLock();
 let shutdownPhase = "running", shutdownPromise = null, focusWhenReady = false;
+const { commandLineUrls } = require("./external-links.cjs");
+let externalLinksReady = false;
+const pendingExternalLinks = ownsProfile ? commandLineUrls(process.argv) : [];
 if (!ownsProfile) app.quit();
 function focusExistingWindow() {
   if (shutdownPhase !== "running") return;
@@ -58,7 +70,16 @@ function focusExistingWindow() {
   mainWindow.focus();
   focusWhenReady = false;
 }
-app.on("second-instance", () => { if (ownsProfile) focusExistingWindow(); });
+function flushExternalLinks() {
+  if (!externalLinksReady || shutdownPhase !== "running" || !mainWindow || mainWindow.isDestroyed()) return;
+  for (const url of pendingExternalLinks.splice(0)) requestNewTab(url, false);
+}
+app.on("second-instance", (_event, argv) => {
+  if (!ownsProfile || shutdownPhase !== "running") return;
+  pendingExternalLinks.push(...commandLineUrls(argv).slice(0, Math.max(0, 16 - pendingExternalLinks.length)));
+  focusExistingWindow();
+  flushExternalLinks();
+});
 const {
   normalizeUrl,
   searchUrl,
@@ -104,14 +125,21 @@ const { dueForAutoSleep, allowList: autoSleepAllowList, AUTO_SLEEP_MINUTES } = r
 const { selectionQuery, selectionSearchUrl } = require("../shared/selection.cjs");
 const browserHistory = require("../shared/history.cjs");
 const credentialStoreLib = require("../shared/credentials.cjs");
+const { CredentialCsvImport } = require('./credential-csv.cjs');
+const credentialCsvImport = new CredentialCsvImport();
 const backupFormat = require("../shared/backup.cjs");
 const backupIO = require("./backup.cjs");
 const { commitFiles } = require("./fs-txn.cjs");
 const { Worker } = require("node:worker_threads");
 const { VaultStore } = require("./vault.cjs");
 const credentialForm = fs.readFileSync(path.join(__dirname, "../shared/credential-form.js"), "utf8");
+const credentialRequests = new WeakSet();
+const { CredentialSubmissions } = require('./credential-submissions.cjs');
+const credentialSubmissions = new CredentialSubmissions();
+const credentialMonitor = fs.readFileSync(path.join(__dirname, '../shared/credential-monitor.js'), 'utf8');
 const { SiteZoom, PageFind, currentPage } = require("./page-tools.cjs");
-const { contextMenuTemplate, MAX_COPY, MAX_TRANSLATE } = require("./context-menu.cjs");
+const { contextMenuTemplate, MAX_COPY } = require("./context-menu.cjs");
+const { showPageSource } = require("./page-source.cjs");
 const pageFind = new PageFind(send);
 let normalZoom = new SiteZoom();
 const zoomFor = tab => tab?.isPrivate ? privateGroup?.zoom : normalZoom;
@@ -148,6 +176,7 @@ let mainWindow = null,
       searchTemplate: "",
       downloadLimit: 0,
       restoreSession: true,
+      bookmarkBar: true,
       developerMode: false,
       webDebugging: false,
     },
@@ -160,12 +189,16 @@ const DEFAULT_SETTINGS = {
   searchTemplate: "",
   downloadLimit: 0,
   dns: "",
+  proxyKillSwitch: true,
+  proxyDnsProtection: true,
   restoreSession: true,
   developerMode: false,
   webDebugging: false,
   autoSleep: false,
   autoSleepMinutes: 30,
   sleepAllow: [],
+  credentialHints: true,
+  bookmarkBar: true,
 };
 const { limits: DOWNLOAD_LIMITS } = require("./rate.cjs");
 // Code is kept separately from the public state/snapshot and from browser settings.
@@ -181,12 +214,24 @@ const userScriptPolling = new Set();
 let lastBackgroundUserScriptPoll = 0;
 const {videoControl,sleepTab} = require('./playback.cjs');
 const { SiteControls } = require('./sites.cjs');
-const { readArticle, requestIcon, pickWallpaper, translationUrl } = require('./comfort.cjs');
-const sites = new SiteControls({ activeTab, getWindow: () => mainWindow, dialog, changed: emitSnapshot, getRevision: () => viewportRevision });
+const { PageFullscreen } = require('./fullscreen.cjs');
+const { readArticle, requestIcon, pickWallpaper } = require('./comfort.cjs');
+const { Translations, request: requestTranslation, options: translationOptions } = require('./translation.cjs');
+const { TranslationSettings } = require('./translation-settings.cjs');
+let translationSettings;
+const translations = new Translations((text, target, signal, service) => {
+  if (!partition || networkBlocked()) throw new Error(NETWORK_BLOCKED);
+  return requestTranslation(partition, text, target, signal, service);
+});
+const pageFullscreen = new PageFullscreen({ activeTab, getWindow: () => mainWindow,
+  running: () => shutdownPhase === 'running', changed: positionViews });
+const sites = new SiteControls({ activeTab, getWindow: () => mainWindow, dialog, changed: emitSnapshot, getRevision: () => viewportRevision,
+  fullscreen: (wc, details, origin) => pageFullscreen.permit(wc, details, origin, partition) });
 let coreProcess = null,
   coreController = null,
   coreSecret = null;
 let coreCfgFile = null;
+let proxyPort = PROXY_PORT;
 let lastTelemetry = Date.now();
 let historiesByUrl = new Map();
 let historyWriteTimer = null;
@@ -232,12 +277,40 @@ async function requestExternalOpen(url, tab) {
     externalPromptOpen = false;
   }
 }
-function snapshot() {
-  return {
+let buildIdentity;
+function softwareVersion() { return app.getVersion() + (isDev ? '-dev' : ''); }
+function buildInfo() {
+  if (isDev) return null; // Vite serves live sources, not the identity of an older dist directory.
+  if (buildIdentity === undefined) buildIdentity = loadJson(path.join(__dirname, '../dist/build-info.json'), null,
+    value => parseBuildInfo(value, app.getVersion()));
+  return buildIdentity;
+}
+function runtimeInfo() {
+  return { applicationId: 'cn.czzu.mica', engine: 'Chromium', engineVersion: process.versions.chrome || 'unknown',
+    electron: process.versions.electron || 'unknown' };
+}
+let credentialSummary = { revision: -1, locked: false, rows: [] };
+let sentBookmarkRevision = -1, sentHistoryRevision = -1, sentSearchQueryRevision = -1;
+let sentCredentialRevision = -1, sentCredentialLocked;
+function resetSnapshotDeltas() {
+  sentBookmarkRevision = sentHistoryRevision = sentSearchQueryRevision = sentCredentialRevision = -1;
+  sentCredentialLocked = undefined;
+}
+function snapshot(full = true) {
+  const { bookmarks, history, searchQueries, credentials, ...metadata } = state;
+  if (credentialSummary.revision !== state.credentialRevision || credentialSummary.locked !== state.credentialsLocked)
+    credentialSummary = { revision: state.credentialRevision, locked: state.credentialsLocked,
+      rows: state.credentialsLocked ? [] : credentialStoreLib.publicList(credentials) };
+  const result = {
     platform: "windows",
-    version: app.getVersion(),
+    version: softwareVersion(),
+    build: buildInfo(),
+    runtime: runtimeInfo(),
+    downloadCapabilities: { maxItems: 100, maxBatch: 100, commands: ['pause', 'resume', 'retry', 'removeCompleted'] },
     viewportRevision,
-    ...state,
+    ...metadata,
+    proxy: { ...state.proxy, webRtcPolicy: WEBRTC_POLICY, secureDns: strictResolver,
+      killSwitch: state.settings.proxyKillSwitch !== false, dnsProtection: state.settings.proxyDnsProtection !== false },
     privateAvailable: true,
     canReopen: !!closedTabs.length && state.tabs.length < MAX_SESSION_TABS && !activeTab()?.isPrivate,
     adBlock: { ...adFilter.settings, builtIn: adFilter.builtIn },
@@ -248,6 +321,7 @@ function snapshot() {
       count: p.nodes.length,
       updated: p.updated,
       nodes: p.nodes.map((n) => n.name),
+      selected: p.selected,
       excludedUnsafeTls: p.excludedUnsafeTls || 0,
     })),
     downloads: downloadManager ? downloadManager.snapshot() : [],
@@ -267,14 +341,22 @@ function snapshot() {
         view?.webContents?.navigationHistory?.canGoForward() || false,
       scriptCommands: userScriptCommands.get(tab.id) || [],
     })),
-    bookmarks: state.bookmarks.slice(0, 2000),
-    history: state.history.slice(0, browserHistory.MAX_HISTORY),
-    searchQueries: state.searchQueries.slice(0, browserHistory.MAX_SEARCH_QUERIES),
-    credentials: state.credentialsLocked ? [] : credentialStoreLib.publicList(state.credentials),
   };
+  if (full || sentBookmarkRevision !== state.bookmarkRevision) result.bookmarks = bookmarks.slice(0, 2000);
+  if (full || sentHistoryRevision !== state.historyRevision) result.history = history.slice(0, browserHistory.MAX_HISTORY);
+  if (full || sentSearchQueryRevision !== state.searchQueryRevision) result.searchQueries = searchQueries.slice(0, browserHistory.MAX_SEARCH_QUERIES);
+  if (full || sentCredentialRevision !== state.credentialRevision || sentCredentialLocked !== state.credentialsLocked) result.credentials = credentialSummary.rows;
+  // A queried snapshot can arrive after a push. Only pushes establish the delta baseline.
+  if (!full) {
+    sentBookmarkRevision = state.bookmarkRevision; sentHistoryRevision = state.historyRevision;
+    sentSearchQueryRevision = state.searchQueryRevision;
+    sentCredentialRevision = state.credentialRevision; sentCredentialLocked = state.credentialsLocked;
+  }
+  return result;
 }
 function emitSnapshot() {
-  send({ type: "snapshot", data: snapshot() });
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+  send({ type: "snapshot", data: snapshot(false) });
 }
 function dataPath(...p) {
   return path.join(app.getPath("userData"), ...p);
@@ -720,7 +802,7 @@ function replaceSearchQueries(next) {
 function persistCredentials(next) {
   if (!passwordVault) passwordVault = new VaultStore({ safeStorage, file: dataPath("passwords.enc") });
   if (state.credentialsLocked)
-    throw new Error("密码本已锁定或文件无法解密，未修改任何记录");
+    throw new NativeActionError('VAULT_LOCKED', "密码本已锁定或文件无法解密，未修改任何记录");
   return passwordVault.save(next);
 }
 function saveBrowserState(bookmarks = state.bookmarks) {
@@ -782,7 +864,9 @@ async function readBodyLimited(response, limit, timeout = 15000) {
 }
 let dnsResolver = null, dnsCore = null, dnsCorePort = 0, dnsCoreController = 0, dnsCoreSecret = "", dnsCoreCfg = "";
 let activeProxyProfile = null, activeProxyNode = "";
-async function publicLookup(host) {
+let strictResolver = false;
+const subscriptionRequests = new Set();
+async function publicLookup(host, secure = false) {
   host = host.replace(/^\[|\]$/g, "");
   if (!publicHostname(host))
     throw new Error("订阅或节点地址不能指向本机或私有网络");
@@ -790,6 +874,8 @@ async function publicLookup(host) {
   const nodeNet = require("node:net");
   if (nodeNet.isIP(host)) {
     addresses = [{ address: host, family: nodeNet.isIP(host) }];
+  } else if (secure) {
+    addresses = await lookupProxyHost(partition, host);
   } else if (dnsResolver) {
     const [v4, v6] = await Promise.all([
       dnsResolver.resolve4(host).catch(() => []),
@@ -810,8 +896,17 @@ async function publicLookup(host) {
   return addresses[0];
 }
 async function publicSubscriptionFetch(raw, headers, timeout, maxBytes) {
+  // This pinned HTTPS client is not a Chromium session: never let it silently
+  // bypass the protected route. Pasted subscriptions still work offline.
+  function checkRoute() {
+    if (networkBlocked()) throw new Error(NETWORK_BLOCKED);
+    if (state.proxy.enabled && (state.settings.proxyKillSwitch || strictResolver))
+      throw new NativeActionError('NETWORK_BLOCKED', "代理保护期间不可直连订阅地址，请粘贴订阅内容或先断开代理");
+  }
+  checkRoute();
   const url = new URL(httpUrl(raw, true));
   const pinned = await publicLookup(url.hostname);
+  checkRoute();
   return new Promise((resolve, reject) => {
     const request = require("node:https").get(
       url,
@@ -824,42 +919,43 @@ async function publicSubscriptionFetch(raw, headers, timeout, maxBytes) {
             : callback(null, pinned.address, pinned.family),
       },
       (res) => {
-        const responseHeaders = new Headers();
-        for (const [key, value] of Object.entries(res.headers))
-          if (value !== undefined)
-            responseHeaders.set(
-              key,
-              Array.isArray(value) ? value.join(",") : value,
-            );
+        // Keep ciphertext as bytes. A Response constructed with even a zero-byte
+        // body throws on 204, 205 and 304 outside the original Promise executor.
+        res.once("error", () => reject(new Error("订阅响应读取失败")));
         if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
+          const location = res.headers.location;
           res.destroy();
-          resolve({
-            status: res.statusCode,
-            ok: false,
-            headers: responseHeaders,
-            body: null,
-          });
+          if (!location) reject(new Error("重定向缺少目标"));
+          else resolve({ location });
+          return;
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300 || [204, 205, 206].includes(res.statusCode)) {
+          res.destroy();
+          reject(new Error(`订阅未返回完整内容（HTTP ${res.statusCode}）`));
+          return;
+        }
+        if (Number(res.headers["content-length"]) > maxBytes) {
+          res.destroy();
+          reject(new Error("订阅响应超过大小限制"));
           return;
         }
         let length = 0;
         const chunks = [];
         res.on("data", (chunk) => {
           length += chunk.length;
-          if (length > maxBytes)
-            request.destroy(new Error("订阅响应超过大小限制"));
-          else chunks.push(chunk);
+          if (length > maxBytes) {
+            reject(new Error("订阅响应超过大小限制"));
+            res.destroy();
+          } else chunks.push(chunk);
         });
-        res.once("error", reject);
-        res.once("end", () =>
-          resolve(
-            new Response(Buffer.concat(chunks), {
-              status: res.statusCode,
-              headers: responseHeaders,
-            }),
-          ),
-        );
+        res.once("end", () => {
+          if (!length) reject(new Error("服务器未返回订阅内容"));
+          else resolve({ body: Buffer.concat(chunks, length) });
+        });
       },
     );
+    subscriptionRequests.add(request);
+    request.once("close", () => subscriptionRequests.delete(request));
     request.once("timeout", () => request.destroy(new Error("订阅请求超时")));
     request.once("error", reject);
   });
@@ -868,41 +964,13 @@ async function safeFetchExternal(
   raw,
   { maxBytes = 4 * 1024 * 1024, headers = {}, timeout = 20000 } = {},
 ) {
-  let url = httpUrl(raw, true),
-    response;
+  let url = httpUrl(raw, true);
   for (let i = 0; i < 6; i++) {
-    response = await publicSubscriptionFetch(url, headers, timeout, maxBytes);
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      const location = response.headers.get("location");
-      await response.body?.cancel();
-      if (!location) throw new Error("重定向缺少目标");
-      const next = new URL(location, url);
-      if (
-        next.protocol !== "https:" ||
-        next.username ||
-        next.password ||
-        ["localhost", "127.0.0.1", "::1"].includes(
-          next.hostname.toLowerCase(),
-        ) ||
-        /^127\./.test(next.hostname) ||
-        /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(
-          next.hostname,
-        )
-      )
-        throw new Error("订阅重定向至不安全地址");
-      url = next.href;
-      continue;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`请求失败（HTTP ${response.status}）`);
-    }
-    const size = Number(response.headers.get("content-length") || 0);
-    if (size > maxBytes) {
-      await response.body?.cancel();
-      throw new Error("服务器响应过大");
-    }
-    return { response, body: await readBodyLimited(response, maxBytes) };
+    const response = await publicSubscriptionFetch(url, headers, timeout, maxBytes);
+    if (response.body) return response.body;
+    // Every hop goes through the same public hostname, DNS and address checks.
+    try { url = httpUrl(new URL(response.location, url).href, true); }
+    catch { throw new Error("订阅重定向至不安全地址"); }
   }
   throw new Error("订阅重定向次数过多");
 }
@@ -955,16 +1023,17 @@ function applyTheme() {
 function webpageDevToolsTarget() {
   const tab = activeTab();
   const wc = tab?.view?.webContents;
-  if (!tab || tab.isPrivate || tab.url === "mica://newtab" || tab.error || !wc ||
+  if (!tab || tab.isPrivate || tab.error || !wc ||
       wc === mainWindow?.webContents || wc.isDestroyed() ||
-      !validTabUrl(tab.url) || !validTabUrl(wc.getURL())) return null;
+      !validTabUrl(tab.url) || wc.getURL() !== tab.url || wc.isLoadingMainFrame?.()) return null;
   return wc;
 }
-function openPageDevTools() {
+function openPageDevTools(point) {
   if (!state.settings.developerMode) throw new Error("请先在设置中开启开发者模式");
   const wc = webpageDevToolsTarget();
   if (!wc) throw new Error("只能检查当前已打开的普通网页，不能检查首页或浏览器界面");
   wc.openDevTools({ mode: "detach" });
+  if (Number.isInteger(point?.x) && Number.isInteger(point.y)) wc.inspectElement(point.x, point.y);
   return null;
 }
 function closePageDevTools() {
@@ -973,11 +1042,55 @@ function closePageDevTools() {
     if (wc && !wc.isDestroyed() && wc.isDevToolsOpened()) wc.closeDevTools();
   }
 }
+// Bind at menu creation, before a confirmation dialog or a source request can outlive the page.
+function pageToolTarget() {
+  const wc = webpageDevToolsTarget();
+  if (!wc) return null;
+  const tab = activeTab();
+  const binding = { tabId: tab.id, expectedUrl: tab.url, documentRevision: tab.documentRevision ?? 0, viewportRevision };
+  return () => {
+    if (shutdownPhase !== "running" || !mainWindow || mainWindow.isDestroyed() || wc !== webpageDevToolsTarget() ||
+        wc !== currentPage(activeTab(), viewportRevision, binding)) throw new Error("网页已变化，请重新操作");
+    return wc;
+  };
+}
+let developerPromptOpen = false;
+async function requestPageTool(tool, target = pageToolTarget(), point) {
+  if (!target) return notify("请先打开一个普通 HTTP(S) 网页");
+  try {
+    const wc = target();
+    if (tool === "source") {
+      await showPageSource(mainWindow, wc, target);
+      return;
+    }
+    if (!state.settings.developerMode) {
+      if (developerPromptOpen) return;
+      developerPromptOpen = true;
+      try {
+        const choice = await dialog.showMessageBox(mainWindow, {
+          type: "warning", title: "开启开发者模式？", message: `开启开发者模式并检查 ${new URL(wc.getURL()).host}？`,
+          detail: "开发者工具可以读取和修改网页内容，包括登录信息。请勿粘贴或运行陌生人提供的代码。\n\n开启后将保留此设置，可在「设置 → 高级与关于」中关闭。",
+          buttons: ["取消", "开启并检查"], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        if (choice.response !== 1) return;
+        target();
+        await dispatch("settings", { developerMode: true });
+        target();
+      } finally { developerPromptOpen = false; }
+    }
+    openPageDevTools(point);
+  } catch {
+    notify(tool === "source" ? "无法查看网页源代码，请确认网页已加载且未发生跳转" : "无法检查当前网页，请重新操作");
+  }
+}
 function developerShortcut(event, input) {
+  if (input.alt || input.isComposing) return false;
   const key = input.key.toLowerCase();
-  if (key !== "f12" && !((input.control || input.meta) && input.shift && !input.alt && key === "i")) return false;
+  const modifier = input.control || input.meta;
+  const source = modifier && !input.shift && key === "u";
+  if (!source && !(key === "f12" && !modifier && !input.shift) && !(modifier && input.shift && key === "i")) return false;
   event.preventDefault();
-  try { openPageDevTools(); } catch (error) { notify(error.message); }
+  if (!input.isAutoRepeat) void requestPageTool(source ? "source" : "inspect");
   return true;
 }
 let snapshotTimer;
@@ -998,6 +1111,13 @@ function pageShortcut(event, input) {
   if (!(input.control || input.meta) || input.alt || input.isComposing) return false;
   const key = input.key.toLowerCase();
   const tab = activeTab();
+  if (key === 'b' && input.shift) {
+    event.preventDefault();
+    if (!input.isAutoRepeat) {
+      void dispatch('settings', { bookmarkBar: state.settings.bookmarkBar === false }).catch(error => notify(error.message));
+    }
+    return true;
+  }
   if (key === 't' && input.shift) {
     event.preventDefault();
     if (!input.isAutoRepeat) {
@@ -1108,12 +1228,11 @@ function createMicaMenu() {
       submenu: [
         { role: "togglefullscreen" },
         { type: "separator" },
+        { label: "查看网页源代码", accelerator: "CmdOrCtrl+U", click: () => void requestPageTool("source") },
         {
-          label: "当前网页开发者工具",
-          enabled: state.settings.developerMode,
-          click: () => {
-            try { openPageDevTools(); } catch (error) { notify(error.message); }
-          },
+          label: state.settings.developerMode ? "当前网页开发者工具" : "开启开发者模式并检查…",
+          accelerator: "CmdOrCtrl+Shift+I",
+          click: () => void requestPageTool("inspect"),
         },
       ],
     },
@@ -1139,8 +1258,13 @@ function configurePermissions(ses) {
 }
 let privateGroup = null, lastNormalId = "";
 let proxyConfig = { mode: "system" };
+let networkChange = null;
+let proxyConnection = null, proxyCancellation = null;
+let startupProxyTarget = null;
+function networkBlocked() { return !!(state.proxy.blocked || state.proxy.connecting); }
 function installFilter(ses) {
-  ses.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, respond) => {
+  ses.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, (request, respond) => {
+    if (networkBlocked()) return respond({ cancel: true });
     const id = request.webContentsId ?? request.webContents?.id;
     const tab = id == null ? null : state.tabs.find(t => t.view?.webContents.id === id);
     // Do not filter updates, the download service, the trusted UI, or main navigations.
@@ -1166,15 +1290,87 @@ function configurePrivateProxy(group) {
   return group.ready;
 }
 async function setBrowserProxy(config) {
+  translations.cancelAll();
   proxyConfig = config;
-  await Promise.all([partition?.setProxy(config), privateGroup && configurePrivateProxy(privateGroup)]);
+  const results = await Promise.allSettled([partition?.setProxy(config), privateGroup && configurePrivateProxy(privateGroup)]);
+  const failed = results.find(row => row.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
+function configureResolver(strict) {
+  if (strictResolver === strict) return;
+  app.configureHostResolver(resolverOptions(strict));
+  strictResolver = strict;
+}
+async function resetNetworkPools() {
+  await Promise.all([partition, privateGroup?.session].filter(Boolean).flatMap(ses =>
+    [ses.closeAllConnections(), ses.clearHostResolverCache()]));
+}
+function pauseNetworkJobs() {
+  translations.cancelAll();
+  for (const request of subscriptionRequests) request.destroy(new Error(NETWORK_BLOCKED));
+  const ids = downloadManager?.items.filter(item => ['downloading', 'queued'].includes(item.status)).map(item => item.id);
+  if (ids?.length) return downloadManager.batch(ids, 'pause');
+}
+function lockFile() { return dataPath('proxy-lock.json'); }
+function proxyResumeFile() { return dataPath('proxy-resume.json'); }
+function lockNetwork(profileId, status, connecting = false) {
+  state.proxy = { enabled: false, status, coreAvailable: fs.existsSync(coreExecutable()),
+    profileId, blocked: !connecting, connecting };
+  emitSnapshot();
+}
+async function isolateNetwork() {
+  const results = await Promise.allSettled([pauseNetworkJobs(), setBrowserProxy(BLOCKED_ROUTE), resetNetworkPools()]);
+  if (results.some(r => r.status === 'rejected')) throw new Error('无法隔离现有网络连接，已停止加载');
+}
+async function restoreSystemProxy(status) {
+  await setBrowserProxy({ mode: 'system' });
+  configureResolver(false);
+  await resetNetworkPools();
+  fs.rmSync(lockFile(), { force: true });
+  state.proxy = { enabled: false, status, coreAvailable: fs.existsSync(coreExecutable()) };
+  activeProxyProfile = null;
+  activeProxyNode = '';
+  emitSnapshot();
+}
+async function handleProxyLoss(status) {
+  lockNetwork(state.proxy.profileId, status);
+  await isolateNetwork();
+  if (state.settings.proxyKillSwitch === false) {
+    await restoreSystemProxy(status);
+    notify(`${status}，已恢复系统网络设置。`, true);
+  }
+}
+async function checkNetworkPrivacy() {
+  const proxy = state.proxy, group = privateGroup;
+  const blocked = networkBlocked();
+  // Only resolve synthetic URLs against a fixed rule. A system PAC script can
+  // initiate DNS, so never evaluate it on behalf of a local self-check.
+  const inspectRoute = async ses => {
+    if (!ses) return 'idle';
+    if (proxyConfig.mode !== 'fixed_servers') return blocked || proxy.enabled ? 'failed' : 'system';
+    if (!blocked && !proxy.enabled) return 'dnsOnly';
+    if (!await routeMatches(ses, blocked ? 1 : proxyPort)) return 'failed';
+    return blocked ? 'blocked' : 'proxy';
+  };
+  const [normal, privateRoute, core] = await Promise.all([
+    inspectRoute(partition), inspectRoute(group?.session),
+    proxy.enabled ? sendController('GET', '/proxies/Mica').then(row => row?.now === proxy.node, () => false) : null,
+  ]);
+  if (proxy !== state.proxy || group !== privateGroup) throw new Error('连接状态已变化，请重新自检');
+  return { normal, private: privateRoute, core, rtc: inspectWebRTC(state.tabs),
+    quicOff: app.commandLine.hasSwitch('disable-quic'),
+    secureDns: strictResolver && app.commandLine.hasSwitch('dns-prefetch-disable'),
+    armed: fs.existsSync(lockFile()), checkedAt: Date.now() };
 }
 function beginPrivateGroup() {
   if (privateGroup) return;
   const ses = session.fromPartition(`mica-private-${crypto.randomUUID()}`, { cache: false });
   if (ses.isPersistent() || ses === partition) throw new Error("无法建立独立内存会话");
-  ses.setPermissionCheckHandler((_wc, permission) => isClipboardWritePermission(permission));
-  ses.setPermissionRequestHandler((_wc, permission, reply) => reply(isClipboardWritePermission(permission)));
+  ses.setPermissionCheckHandler((wc, permission, origin, details) => isClipboardWritePermission(permission) ||
+    permission === 'fullscreen' && pageFullscreen.permit(wc, details, origin, ses));
+  ses.setPermissionRequestHandler((wc, permission, reply, details) => reply(isClipboardWritePermission(permission) ||
+    permission === 'fullscreen' && pageFullscreen.permit(wc, details, undefined, ses)));
   ses.on("will-download", (event) => {
     event.preventDefault();
     notify("无痕页不保存下载记录，请切换到普通标签页再下载");
@@ -1208,7 +1404,10 @@ function retirePrivateGroup() {
   void cleanup.then(done, done);
 }
 function disposeTabView(tab) {
+  pageFullscreen.exit(tab);
+  credentialSubmissions.clear(tab);
   pageFind.stop(tab);
+  translations.cancel(tab, true);
   userScriptNonces.delete(tab.id);
   userScriptCommands.delete(tab.id);
   userScriptPolling.delete(tab.id);
@@ -1249,7 +1448,32 @@ async function initializePartition() {
   partition = session.fromPartition(WEB_PARTITION, { cache: true });
   configurePermissions(partition);
   installFilter(partition);
-  await setBrowserProxy(proxyConfig).catch(() => {});
+  const guarded = fs.existsSync(lockFile());
+  const saved = guarded ? loadJson(lockFile(), null) : null;
+  const resume = require('./proxy-resume.cjs').readProxyResume(proxyResumeFile(), state.profiles, saved);
+  startupProxyTarget = resume.target;
+  // Establish isolation before any restored tab or external link can load.
+  if (guarded || resume.requested) {
+    const profile = startupProxyTarget?.profile || state.profiles.find(p => p.id === saved?.profileId);
+    if (guarded || !startupProxyTarget) state.settings.proxyKillSwitch = true;
+    lockNetwork(profile?.id, startupProxyTarget ? '准备恢复上次代理连接' : '上次代理连接已结束', !!startupProxyTarget);
+    configureResolver(state.settings.proxyDnsProtection);
+    await isolateNetwork();
+  } else await setBrowserProxy(proxyConfig);
+}
+async function restoreProxyConnection() {
+  const target = startupProxyTarget;
+  startupProxyTarget = null;
+  if (!target || shutdownPhase !== 'running') return;
+  const change = startCore(target.profile, target.node, undefined, true);
+  networkChange = change;
+  try { await change; }
+  catch {
+    if (shutdownPhase === 'running' && networkBlocked())
+      lockNetwork(target.profile.id, '自动重连失败，请检查网络后重新连接');
+  } finally {
+    if (networkChange === change) networkChange = null;
+  }
 }
 function attachView(tab) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -1265,12 +1489,15 @@ function attachView(tab) {
       experimentalFeatures: false,
       webgl: true,
       backgroundThrottling: false,
+      disableHtmlFullscreenWindowResize: true,
       spellcheck: !tab.isPrivate,
     },
   });
+  const wc = wv.webContents;
+  // Existing peer connections can outlive a proxy switch. Protect every view from creation.
+  protectWebRTC(wc);
   tab.view = wv;
   wv.setBackgroundColor(resolvedAppearance() === "dark" ? "#202630" : "#ffffff");
-  const wc = wv.webContents;
   let lastVisit, iconRevision;
   function updateVisitTitle() {
     // did-navigate often fires before the document has a title. Only update
@@ -1285,10 +1512,14 @@ function attachView(tab) {
   // Only ordinary pages can opt into debugging. Private views disable it at creation.
   // Ignore callbacks held by a retired view after a background page is put to sleep.
   const onPage = (event,fn)=>wc.on(event,(...args)=>{ if (tab.view===wv) return fn(...args); });
+  onPage('enter-html-full-screen', () => pageFullscreen.enter(tab, wv));
+  onPage('leave-html-full-screen', () => pageFullscreen.leave(tab, wv));
   onPage("did-start-navigation", details => {
     if (!details.isMainFrame) return;
     pageFind.stop(tab);
+    translations.cancel(tab, !details.isSameDocument);
     if (!details.isSameDocument) {
+      pageFullscreen.exit(tab);
       tab.documentRevision = (tab.documentRevision ?? 0) + 1;
       tab.blockedCount = 0;
       userScriptCommands.delete(tab.id);
@@ -1303,6 +1534,7 @@ function attachView(tab) {
   });
   onPage("context-menu", (_event, params) => {
     if (tab !== activeTab() || !validTabUrl(tab.url) || wc.getURL() !== tab.url) return;
+    const target = pageToolTarget();
     const openSafe = (value, isPrivate) => {
       try { if (value) requestNewTab(value, isPrivate); }
       catch { notify("无法打开该地址"); }
@@ -1311,6 +1543,7 @@ function attachView(tab) {
       isPrivate: !!tab.isPrivate,
       privateAvailable: state.privateAvailable,
       developerMode: state.settings.developerMode,
+      pageToolsAvailable: !!target,
       canGoBack: !!wc.navigationHistory?.canGoBack(),
       canGoForward: !!wc.navigationHistory?.canGoForward(),
       title: tab.title,
@@ -1321,12 +1554,8 @@ function attachView(tab) {
           openSafe(url, !!tab.isPrivate);
         } catch { notify("无法搜索所选文字"); }
       },
-      translateSelection: (text) => {
-        try {
-          const url = `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(text.slice(0, MAX_TRANSLATE))}`;
-          openSafe(url, !!tab.isPrivate);
-        } catch { notify("无法翻译所选文字"); }
-      },
+      translateSelection: () => { if (target && !tab.isPrivate) send({ type: 'ui', command: 'translateSelection' }); },
+      translatePage: () => { if (target && !tab.isPrivate) send({ type: 'ui', command: 'translate' }); },
       openLink: (url, isPrivate) => openSafe(url, isPrivate),
       copy: (text) => {
         try { clipboard.writeText(String(text).slice(0, MAX_COPY)); }
@@ -1352,7 +1581,8 @@ function attachView(tab) {
           documentRevision: tab.documentRevision ?? 0, format,
         }).catch((error) => notify(error.message || "保存未完成"));
       },
-      devTools: () => { if (state.settings.developerMode && !wc.isDestroyed()) wc.openDevTools({ mode: "detach" }); },
+      viewSource: () => requestPageTool("source", target),
+      devTools: (x, y) => requestPageTool("inspect", target, { x, y }),
     });
     if (template.length) Menu.buildFromTemplate(template).popup({ window: mainWindow });
   });
@@ -1428,8 +1658,9 @@ function attachView(tab) {
   });
   onPage("did-fail-load", (_e, errorCode, description, url, isMainFrame) => {
     if (!isMainFrame || errorCode === -3 || tab.url==='mica://newtab') return;
+    pageFullscreen.exit(tab);
     tab.loading = false;
-    tab.error =
+    tab.error = networkBlocked() ? NETWORK_BLOCKED :
       errorCode === -105
         ? "无法解析此网站地址，请检查网络或代理设置。"
         : errorCode === -106
@@ -1440,6 +1671,7 @@ function attachView(tab) {
     if (tab.id === state.activeId) publishSnapshotSoon();
   });
   onPage("render-process-gone", (_e, details) => {
+    pageFullscreen.exit(tab);
     tab.loading = false;
     tab.error =
       details.reason === "crashed"
@@ -1452,6 +1684,10 @@ function attachView(tab) {
   });
   onPage("before-input-event", (event, input) => {
     if (input.type !== "keyDown" || activeTab() !== tab) return;
+    if (input.key === 'Escape' && pageFullscreen.exit(tab)) { event.preventDefault(); return; }
+    const key = input.key.toLowerCase();
+    if (input.key === 'F12' || (input.control || input.meta) && !input.alt &&
+        ((!input.shift && ['l','f','h','j','u'].includes(key)) || input.shift && ['o','i','j','t'].includes(key))) pageFullscreen.exit(tab);
     if (developerShortcut(event, input) || pageShortcut(event, input)) return;
     if ((input.control || input.meta) && !input.alt) {
       const key = input.key.toLowerCase();
@@ -1493,7 +1729,7 @@ function attachView(tab) {
       wc.navigationHistory.goForward();
     }
   });
-  onPage("destroyed", () => windowViews.delete(tab.id));
+  onPage("destroyed", () => { pageFullscreen.exit(tab); windowViews.delete(tab.id); });
   onPage("did-finish-load", () => {
     if (tab.id === state.activeId) positionViews();
     // Chromium can still report isLoadingMainFrame() during did-finish-load;
@@ -1515,6 +1751,30 @@ function hostLabel(value) {
 function activeTab() {
   return state.tabs.find((t) => t.id === state.activeId);
 }
+function checkCredentialPage(tab, focused, recordUrl) {
+  if (state.credentialsLocked) throw new Error('密码本已锁定');
+  const origin = credentialStoreLib.credentialOrigin(tab.url);
+  if (!origin || (recordUrl !== undefined && credentialStoreLib.credentialOrigin(recordUrl) !== origin))
+    throw new NativeActionError('PERMISSION_DENIED', '只能在完全匹配的 HTTPS 网站或 HTTP 本机回环地址使用密码本');
+  if (focused && (!tab.visible || !mainWindow?.isFocused() || mainWindow.isMinimized()))
+    throw new Error('请先切换到当前网页');
+}
+async function runCredentialForm(tab, wc, isCurrent, action, focused, row) {
+  checkCredentialPage(tab, focused, row?.url);
+  if (credentialRequests.has(wc)) throw new Error('正在处理另一个表单操作');
+  const data = row ? { username: row.username, password: row.password } : null;
+  const code = `${credentialForm}(${JSON.stringify(action)},${JSON.stringify(tab.url)},${focused},${JSON.stringify(data)})`;
+  if (action !== 'hint') credentialRequests.add(wc);
+  try {
+    const result = await wc.executeJavaScriptInIsolatedWorld(618, [{ code }]);
+    if (!isCurrent()) throw new Error();
+    return result;
+  } catch {
+    throw new Error('网页已变化或表单不可用，请重试');
+  } finally {
+    if (action !== 'hint') credentialRequests.delete(wc);
+  }
+}
 function positionViews() {
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.contentView)
     return;
@@ -1531,8 +1791,9 @@ function positionViews() {
       if (!windowViews.has(tab.id))
         mainWindow.contentView.addChildView(tab.view);
       windowViews.set(tab.id, true);
-      const b = tab.bounds;
-      if (b && b.width > 0 && b.height > 0)
+      const b = pageFullscreen.bounds(tab) || tab.bounds;
+      const old = tab.view.getBounds();
+      if (b && b.width > 0 && b.height > 0 && ['x','y','width','height'].some(key => old[key] !== b[key]))
         tab.view.setBounds({
           x: b.x,
           y: b.y,
@@ -1566,6 +1827,7 @@ function attachViewForCapture(tab) {
 }
 async function navigateTab(tab, input) {
   if (!tab) throw new Error("没有活动标签页");
+  pageFullscreen.exit(tab);
   if (!tab.isPrivate && tab.view && tab.url !== "mica://newtab" && userScriptNonces.get(tab.id)?.size) {
     try { await flushUserScriptTab(tab); } catch {}
   }
@@ -1600,16 +1862,19 @@ async function navigateTab(tab, input) {
     } catch { throw new Error("无痕会话的网络配置失败，已停止导航"); }
     if (group !== privateGroup || !state.tabs.includes(tab) || shutdownPhase !== "running") return;
   }
-  if (!tab.view) attachView(tab);
   tab.url = url;
   tab.loading = true;
-  positionViews();
   try {
+    if (networkBlocked()) throw new Error(NETWORK_BLOCKED);
+    if (!tab.view) attachView(tab);
+    if (!tab.view) return;
+    positionViews();
     await tab.view.webContents.loadURL(url);
   } catch (error) {
     if (!state.tabs.includes(tab) || tab.url !== url || error?.errno === -3 || error?.code === "ERR_ABORTED") return;
     tab.loading = false;
-    tab.error = tab.isPrivate ? "无痕网页加载失败，请检查连接后重试" : String(error.message || "加载失败").slice(0, 180);
+    tab.error = networkBlocked() || error.message === NETWORK_BLOCKED ? NETWORK_BLOCKED : error.message === WEBRTC_ERROR ? WEBRTC_ERROR :
+      tab.isPrivate ? "无痕网页加载失败，请检查连接后重试" : String(error.message || "加载失败").slice(0, 180);
     publishSnapshotSoon();
   }
 }
@@ -1633,7 +1898,9 @@ async function newTab(url, isPrivate = false) {
     lastActiveAt: Date.now(),
   };
   pageFind.stop(activeTab());
+  translations.cancel(activeTab());
   const previous = activeTab();
+  pageFullscreen.exit(previous);
   if (previous) previous.lastActiveAt = Date.now();
   state.tabs.push(tab);
   state.activeId = tab.id;
@@ -1652,8 +1919,11 @@ function switchTab(id) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) throw new Error("标签页不存在");
   pageFind.stop(activeTab());
+  translations.cancel(activeTab());
   const previous = activeTab();
+  if (previous !== tab) pageFullscreen.exit(previous);
   if (previous && previous.id !== id) {
+    credentialSubmissions.clear(previous);
     previous.lastActiveAt = Date.now();
     void flushUserScriptTab(previous);
   }
@@ -1794,6 +2064,8 @@ function navigation(command) {
     tab.view?.webContents.navigationHistory.canGoForward()
   )
     tab.view.webContents.navigationHistory.goForward();
+  else if (command === "reload" && (tab.error === NETWORK_BLOCKED || (!tab.view && tab.error === WEBRTC_ERROR)) && validTabUrl(tab.url))
+    return navigateTab(tab, tab.url).then(() => null);
   else if (command === "reload") tab.view?.webContents.reload();
   return null;
 }
@@ -1810,11 +2082,12 @@ function coreExecutable() {
         process.platform === "win32" ? "mihomo.exe" : "mihomo",
       );
 }
-async function waitCore(timeout = 15000) {
+async function waitCore(timeout = 15000, connection) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
-    if (coreProcess?.exitCode != null)
-      throw new Error("mihomo 未能启动，请检查安全软件是否拦截程序。");
+    requireProxyConnection(connection);
+    if (!coreProcess || coreProcess.exitCode != null)
+      throw new NativeActionError('NETWORK_FAILED', "mihomo 未能启动，请检查安全软件是否拦截程序。");
     try {
       const response = await fetch(
         `http://127.0.0.1:${coreController}/version`,
@@ -1825,24 +2098,80 @@ async function waitCore(timeout = 15000) {
       );
       if (response.ok) return true;
     } catch {}
+    requireProxyConnection(connection);
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error("本地代理启动超时，请查看 mihomo 内核配置。");
+  throw new NativeActionError('TIMEOUT', "本地代理启动超时，请查看 mihomo 内核配置。");
 }
-async function startCore(profile, selected, dnsOverride) {
+function requireProxyConnection(connection) {
+  if (connection && (connection.cancelled || proxyConnection !== connection))
+    throw new NativeActionError('STALE_DOCUMENT', '代理连接已取消');
+  if (shutdownPhase !== 'running') throw new NativeActionError('BRIDGE_UNAVAILABLE', '浏览器正在退出');
+}
+async function cancelProxyConnection() {
+  if (proxyCancellation) return proxyCancellation;
+  const connection = proxyConnection;
+  if (!connection) return null;
+  connection.cancelled = true;
+  const previous = networkChange;
+  const cleanup = (async () => {
+    let writeError;
+    try {
+      atomicJson(proxyResumeFile(), { version: 1, enabled: false });
+      atomicJson(lockFile(), { profileId: connection.profileId });
+    } catch (error) { writeError = error; }
+    lockNetwork(connection.profileId, '正在取消代理连接', true);
+    await previous?.catch(() => {});
+    lockNetwork(connection.profileId, '已取消连接，保持阻止直连');
+    await isolateNetwork();
+    if (writeError) throw writeError;
+    return null;
+  })();
+  networkChange = proxyCancellation = cleanup;
+  try { return await cleanup; }
+  finally {
+    if (networkChange === cleanup) networkChange = null;
+    if (proxyCancellation === cleanup) proxyCancellation = null;
+  }
+}
+// Ask the OS for two distinct usable ports instead of guessing controller
+// ports, which can collide with other apps or Windows' excluded ranges.
+async function availableCorePorts(preferred = 0) {
+  const net = require('node:net');
+  const listeners = [];
+  const listen = port => new Promise((resolve, reject) => {
+    const probe = net.createServer(socket => socket.destroy());
+    probe.once('error', () => reject(new Error('本地代理端口不可用，未启用代理')));
+    probe.listen({ host: '127.0.0.1', port, exclusive: true }, () => {
+      listeners.push(probe);
+      resolve(probe.address().port);
+    });
+  });
+  try { return [await listen(preferred), await listen(0)]; }
+  finally { await Promise.all(listeners.map(probe => new Promise(resolve => probe.close(resolve)))); }
+}
+async function startCore(profile, selected, dnsOverride, restoring = false) {
   const exe = coreExecutable();
-  if (!fs.existsSync(exe))
-    throw new Error(
-      "当前构建未包含 mihomo 内核；请运行 npm run cores 后重建。",
-    );
-  if (dnsCore) await stopDnsCore();
-  if (coreProcess) await stopCore();
+  const nodeName = selected || profile.selected || profile.nodes[0].name;
+  const chosen = profile.nodes.find((n) => n.name === nodeName);
+  if (!chosen) throw new NativeActionError('INVALID_INPUT', "节点不存在");
+  const connection = { profileId: profile.id, cancelled: false };
+  proxyConnection = connection;
+  const host = chosen.server;
+  lockNetwork(profile.id, restoring ? '正在恢复上次代理连接' : '正在建立代理连接', true);
   try {
-    const nodeName = selected || profile.selected || profile.nodes[0].name;
-    const chosen = profile.nodes.find((n) => n.name === nodeName);
-    if (!chosen) throw new Error("节点不存在");
-    const host = chosen.server;
-    const address = await publicLookup(host);
+    if (state.settings.proxyKillSwitch !== false) atomicJson(lockFile(), { profileId: profile.id });
+    configureResolver(state.settings.proxyDnsProtection !== false);
+    await isolateNetwork();
+    requireProxyConnection(connection);
+    if (dnsCore) await stopDnsCore();
+    await stopCore(true);
+    requireProxyConnection(connection);
+    if (!fs.existsSync(exe)) throw new NativeActionError('BRIDGE_UNAVAILABLE', '当前构建未包含 mihomo 内核；请运行 npm run cores 后重建。');
+    const address = await publicLookup(host, strictResolver);
+    requireProxyConnection(connection);
+    [proxyPort, coreController] = await availableCorePorts(explicitProfile ? 0 : PROXY_PORT);
+    requireProxyConnection(connection);
     const pinned = { ...chosen, server: address.address };
     if (!require("node:net").isIP(host)) {
       pinned.servername ??= host;
@@ -1850,18 +2179,18 @@ async function startCore(profile, selected, dnsOverride) {
     }
     const yaml = runtimeConfig(
       [pinned],
-      17890,
-      randomPort(22000, 48000),
+      proxyPort,
+      coreController,
       crypto.randomBytes(24).toString("hex"),
       nodeName,
-      dnsOverride !== undefined ? dnsOverride : state.settings.dns,
+      proxyDns(dnsOverride ?? state.settings.dns, strictResolver),
     );
     activeProxyProfile = profile;
     activeProxyNode = nodeName;
-    coreController = Number(yaml["external-controller"].split(":").pop());
     coreSecret = yaml.secret;
     const dir = dataPath("core");
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    requireProxyConnection(connection);
     coreCfgFile = path.join(dir, "runtime.yaml");
     atomicJson(path.join(dir, "profile-meta.json"), {
       activeProfile: profile.id,
@@ -1872,8 +2201,9 @@ async function startCore(profile, selected, dnsOverride) {
       lineWidth: 100,
     });
     await fsp.writeFile(coreCfgFile, yamlText, { mode: 0o600 });
+    requireProxyConnection(connection);
     const { spawn } = require("node:child_process");
-    coreProcess = spawn(
+    const proc = coreProcess = spawn(
       exe,
       ["-d", dir, "-f", coreCfgFile, "-ext-ctl", `127.0.0.1:${coreController}`],
       {
@@ -1882,33 +2212,32 @@ async function startCore(profile, selected, dnsOverride) {
         stdio: "ignore",
       },
     );
-    coreProcess.once("error", () => {
+    const lost = () => {
+      if (coreProcess !== proc) return;
       coreProcess = null;
-    });
-    coreProcess.once("exit", () => {
-      coreProcess = null;
-      if (state.proxy.enabled) {
-        state.proxy = { ...state.proxy, enabled: false, status: "内核已停止" };
-        setBrowserProxy({ mode: "system" }).catch(() => {});
-        notify("mihomo 进程已退出，已恢复系统网络设置。");
-        emitSnapshot();
+      if (state.proxy.enabled && shutdownPhase === 'running') {
+        const cleanup = handleProxyLoss('内核已停止').then(() => stopCore(true))
+          .catch(() => notify('网络隔离未完成，请退出浏览器后重试。', true));
+        networkChange = cleanup;
+        void cleanup.finally(() => { if (networkChange === cleanup) networkChange = null; });
       }
-    });
-    await waitCore();
-    await setBrowserProxy({
-      proxyRules:
-        "http=127.0.0.1:17890;https=127.0.0.1:17890;socks5=127.0.0.1:17890",
-      proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
-    });
-    await fetch(`http://127.0.0.1:${coreController}/proxies/Mica`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${coreSecret}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ name: nodeName }),
-      signal: AbortSignal.timeout(5000),
-    }).catch(() => {});
+    };
+    proc.once('error', lost);
+    proc.once('exit', lost);
+    await waitCore(15000, connection);
+    requireProxyConnection(connection);
+    await sendController("PUT", "/proxies/Mica", { name: nodeName });
+    requireProxyConnection(connection);
+    if (dnsOverride && !await verifyCoreDnsResolution(coreController, coreSecret))
+      throw new Error('自定义 DNS 解析失败');
+    await setBrowserProxy(localProxyConfig(proxyPort));
+    requireProxyConnection(connection);
+    await resetNetworkPools();
+    const routes = await Promise.all([partition, privateGroup?.session].filter(Boolean).map(ses => routeMatches(ses, proxyPort)));
+    requireProxyConnection(connection);
+    if (!routes.every(Boolean) || coreProcess !== proc || proc.exitCode != null || shutdownPhase !== 'running')
+      throw new NativeActionError('NETWORK_FAILED', '未能确认浏览器代理路由，已停止连接');
+    atomicJson(proxyResumeFile(), { version: 1, enabled: true, profileId: profile.id, node: nodeName });
     state.proxy = {
       enabled: true,
       status: "浏览器专属代理已连接",
@@ -1918,54 +2247,50 @@ async function startCore(profile, selected, dnsOverride) {
     };
     profile.selected = state.proxy.node;
     state.tabs
-      .filter((t) => t.view && validTabUrl(t.url))
+      .filter((t) => t.view && validTabUrl(t.url) && t.error !== NETWORK_BLOCKED)
       .forEach((t) => {
         t.loading = true;
         t.view.webContents.reloadIgnoringCache();
       });
     emitSnapshot();
   } catch (error) {
-    await stopCore();
+    await stopCore(true);
+    if (connection.cancelled) {
+      lockNetwork(profile.id, '已取消连接，保持阻止直连');
+      await isolateNetwork();
+      throw new NativeActionError('STALE_DOCUMENT', '代理连接已取消');
+    }
+    await handleProxyLoss('代理连接失败');
     throw error;
+  } finally {
+    if (proxyConnection === connection) proxyConnection = null;
   }
 }
-function randomPort(min, max) {
-  const used = new Set(
-    [...Array(30)].map(() => Math.floor(Math.random() * (max - min)) + min),
-  );
-  const available = [...used];
-  return available[Math.floor(Math.random() * available.length)];
-}
-async function stopCore() {
+async function stopCore(keepRoute = false) {
+  // Explicit disconnect cancels reconnect intent even if releasing the route later fails.
+  if (!keepRoute) atomicJson(proxyResumeFile(), { version: 1, enabled: false });
   const proc = coreProcess;
-  if (!proc) {
-    if (coreCfgFile) await fsp.rm(coreCfgFile, { force: true }).catch(() => {});
-    return;
+  if (!proc && !coreCfgFile && !networkBlocked() && !state.proxy.enabled) return;
+  if (!keepRoute) {
+    lockNetwork(state.proxy.profileId, '正在断开代理', true);
+    try { await isolateNetwork(); }
+    catch (error) { lockNetwork(state.proxy.profileId, '网络隔离失败'); throw error; }
   }
   coreProcess = null;
-  await setBrowserProxy({ mode: "system" }).catch(() => {});
-  const tab = activeTab();
-  try {
-    proc.kill();
-  } catch {}
-  await new Promise((resolve) => {
-    if (proc.exitCode != null) return resolve();
-    proc.once("exit", resolve);
-    setTimeout(resolve, 2500);
-  });
-  if (coreCfgFile) await fsp.rm(coreCfgFile, { force: true }).catch(() => {});
-  state.proxy = {
-    enabled: false,
-    status: "已断开，使用系统网络",
-    coreAvailable: fs.existsSync(coreExecutable()),
-  };
-  if (shutdownPhase === "running" && tab === activeTab() && tab?.view &&
-      validTabUrl(tab.url) && !tab.view.webContents.isDestroyed()) {
-    try {
-      tab.view.webContents.reloadIgnoringCache();
-    } catch {}
+  if (proc) {
+    try { proc.kill(); } catch {}
+    await new Promise((resolve) => {
+      if (proc.exitCode != null) return resolve();
+      proc.once("exit", resolve);
+      setTimeout(resolve, 2500);
+    });
   }
-  emitSnapshot();
+  if (coreCfgFile) await fsp.rm(coreCfgFile, { force: true }).catch(() => {});
+  coreCfgFile = "";
+  coreSecret = "";
+  if (keepRoute) return;
+  try { await restoreSystemProxy('已断开，使用系统网络'); }
+  catch (error) { lockNetwork(state.proxy.profileId, '恢复网络失败'); throw error; }
 }
 // A DNS-only mihomo instance in direct mode: no proxy node, no VPN/TUN, only
 // custom upstream DNS resolution for the browser session and built-in fetches.
@@ -1995,8 +2320,7 @@ async function startDnsCore(servers) {
   if (dnsCore) await stopDnsCore();
   const exe = coreExecutable();
   if (!fs.existsSync(exe)) throw new Error("当前构建未包含 mihomo 内核；请运行 npm run cores 后重建");
-  const port = randomPort(22000, 48000);
-  const controller = randomPort(22000, 48000);
+  const [port, controller] = await availableCorePorts();
   const secret = crypto.randomBytes(24).toString("hex");
   const dir = dataPath("dns-core");
   await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -2039,7 +2363,7 @@ async function startDnsCore(servers) {
     });
     await fsp.rm(cfgFile, { force: true }).catch(() => {});
     if (dnsCoreCfg === cfgFile) dnsCoreCfg = "";
-    if (!coreProcess) await setBrowserProxy({ mode: "system" }).catch(() => {});
+    if (!coreProcess && !networkBlocked()) await setBrowserProxy({ mode: "system" }).catch(() => {});
   };
   let ready = false;
   for (let i = 0; i < 40; i++) {
@@ -2061,15 +2385,12 @@ async function startDnsCore(servers) {
     await cleanupFailed();
     throw new Error("自定义 DNS 服务器无法解析域名（当前网络可能屏蔽了 53 端口或该地址不可达），已保持原网络不变。建议改用加密 DNS：https://dns.alidns.com/dns-query 或 https://doh.pub/dns-query");
   }
-  await setBrowserProxy({
-    proxyRules: `http=127.0.0.1:${port};https=127.0.0.1:${port};socks5=127.0.0.1:${port}`,
-    proxyBypassRules: "<-loopback>;localhost;127.0.0.1",
-  });
+  await setBrowserProxy(localProxyConfig(port));
   proc.once("exit", () => {
     if (dnsCore !== proc) return;
     dnsCore = null;
     dnsCoreCfg = "";
-    if (!coreProcess && shutdownPhase === "running") {
+    if (!coreProcess && !networkBlocked() && shutdownPhase === "running") {
       dnsResolver = null;
       if (state.settings.dns) {
         state.settings.dns = "";
@@ -2095,7 +2416,7 @@ async function stopDnsCore() {
   }
   if (dnsCoreCfg) await fsp.rm(dnsCoreCfg, { force: true }).catch(() => {});
   dnsCoreCfg = "";
-  if (!coreProcess) await setBrowserProxy({ mode: "system" }).catch(() => {});
+  if (!coreProcess && !networkBlocked()) await setBrowserProxy({ mode: "system" }).catch(() => {});
 }
 // Applies targetDns and returns the normalized applied value. On failure never leaves
 // traffic pointing at an unverified DNS; throws an error carrying fallbackDns.
@@ -2103,21 +2424,19 @@ async function applyDnsSetting(targetDns = state.settings.dns) {
   const normalized = dnsServers(targetDns).join(",");
   const previousDns = state.settings.dns;
   if (coreProcess && activeProxyProfile) {
+    const profile = activeProxyProfile, node = activeProxyNode;
     try {
-      await startCore(activeProxyProfile, activeProxyNode, normalized);
-      if (normalized && !await verifyCoreDnsResolution(coreController, coreSecret)) {
-        throw new Error("自定义 DNS 服务器无法解析域名（上游超时或当前网络不可达），已恢复原代理和 DNS");
-      }
+      await startCore(profile, node, normalized);
       dnsResolver = makeCustomResolver(normalized);
       return normalized;
     } catch (cause) {
       let fallback = previousDns;
       try {
-        await startCore(activeProxyProfile, activeProxyNode, previousDns);
+        await startCore(profile, node, previousDns);
         dnsResolver = makeCustomResolver(previousDns);
       } catch {
         try {
-          await startCore(activeProxyProfile, activeProxyNode, "");
+          await startCore(profile, node, "");
           dnsResolver = null;
           fallback = "";
         } catch {}
@@ -2145,9 +2464,10 @@ async function applyDnsSetting(targetDns = state.settings.dns) {
   }
 }
 async function sendController(method, route, body) {
-  if (!coreProcess) throw new Error("代理内核尚未启动");
+  if (!coreProcess) throw new NativeActionError('NETWORK_FAILED', "代理内核尚未启动");
   const response = await fetch(`http://127.0.0.1:${coreController}${route}`, {
     method,
+    redirect: 'error',
     headers: {
       Authorization: `Bearer ${coreSecret}`,
       "Content-Type": "application/json",
@@ -2155,12 +2475,15 @@ async function sendController(method, route, body) {
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(7000),
   });
-  if (!response.ok) throw new Error(`本地节点设置失败（${response.status}）`);
+  if (!response.ok) {
+    response.body?.cancel().catch(() => {});
+    throw new NativeActionError('NETWORK_FAILED', `本地节点设置失败（${response.status}）`);
+  }
   return response.status === 204 ? null : response.json().catch(() => null);
 }
 function profileById(id) {
   const p = state.profiles.find((p) => p.id === id);
-  if (!p) throw new Error("订阅不存在");
+  if (!p) throw new NativeActionError('INVALID_INPUT', "订阅不存在");
   return p;
 }
 function createDownloadManager() {
@@ -2178,6 +2501,7 @@ function createDownloadManager() {
   downloadManager.setRateLimit(state.settings.downloadLimit || 0);
 }
 async function addDownload(url, metadata = {}) {
+  if (networkBlocked()) throw new Error(NETWORK_BLOCKED);
   url = httpUrl(url);
   const headers = {};
   if (validTabUrl(metadata.referrer)) headers.Referer = metadata.referrer;
@@ -2223,12 +2547,16 @@ function initializeState() {
       ? settings.downloadLimit
       : 0,
     dns: (() => { try { return dnsServers(settings.dns).join(","); } catch { return ""; } })(),
+    proxyKillSwitch: settings.proxyKillSwitch !== false,
+    proxyDnsProtection: settings.proxyDnsProtection !== false,
     restoreSession: settings.restoreSession !== false,
     developerMode: settings.developerMode === true,
     webDebugging: settings.webDebugging === true,
     autoSleep: settings.autoSleep === true,
     autoSleepMinutes: AUTO_SLEEP_MINUTES.includes(settings.autoSleepMinutes) ? settings.autoSleepMinutes : 30,
     sleepAllow,
+    credentialHints: settings.credentialHints !== false,
+    bookmarkBar: settings.bookmarkBar !== false,
   };
   state.bookmarks = Array.isArray(saved.bookmarks)
     ? saved.bookmarks
@@ -2245,6 +2573,8 @@ function initializeState() {
   const vaultState = passwordVault.load();
   state.credentials = vaultState.items;
   state.credentialsLocked = vaultState.locked;
+  translationSettings = new TranslationSettings(safeStorage, dataPath('translation.enc'));
+  translationSettings.load();
   loadUserScripts();
   loadUserScriptValues();
   loadProfiles();
@@ -2274,7 +2604,8 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1430,
     height: 960,
-    minWidth: 760,
+    // A 960 px snapped frame at 150% leaves slightly less than 640 DIP inside the Win32 borders.
+    minWidth: process.platform === "win32" ? 632 : 760,
     minHeight: 560,
     show: false,
     backgroundColor: appearance === "dark" ? "#202630" : "#e8ecf2",
@@ -2308,6 +2639,7 @@ function createWindow() {
   );
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
+    if (input.key === 'Escape' && pageFullscreen.exit()) { event.preventDefault(); return; }
     if (developerShortcut(event, input) || pageShortcut(event, input)) return;
     if ((input.control || input.meta) && input.key === "j") {
       event.preventDefault();
@@ -2320,6 +2652,11 @@ function createWindow() {
     }
   });
   const owner = mainWindow;
+  owner.webContents.on('did-finish-load', () => {
+    if (mainWindow !== owner || owner.isDestroyed() || shutdownPhase !== 'running') return;
+    resetSnapshotDeltas();
+    emitSnapshot();
+  });
   let showFallback = setTimeout(() => {
     if (!owner.isDestroyed() && shutdownPhase === "running") owner.show();
   }, 6000);
@@ -2331,7 +2668,12 @@ function createWindow() {
   });
   owner.webContents.on("will-prevent-unload", (event) => event.preventDefault());
   owner.on("resize", positionViews);
+  owner.on('leave-full-screen', () => pageFullscreen.exit());
+  owner.on('minimize', () => pageFullscreen.exit());
+  owner.on('blur', () => credentialSubmissions.clear());
+  owner.on('hide', () => { credentialSubmissions.clear(); pageFullscreen.exit(); });
   owner.on("close", () => {
+    pageFullscreen.exit();
     saveSessionState();
     clearTimeout(historyWriteTimer);
     atomicJson(dataPath("history.json"), state.history);
@@ -2339,6 +2681,7 @@ function createWindow() {
   });
   owner.on("closed", () => {
     clearTimeout(showFallback);
+    externalLinksReady = false;
     closedTabs = [];
     pageFind.stop(activeTab());
     for (const tab of state.tabs) {
@@ -2392,8 +2735,9 @@ async function downloadFromPage() {
   return result.filePath;
 }
 async function getUpdate() {
+  if (networkBlocked()) throw new Error(NETWORK_BLOCKED);
   const current = app.getVersion();
-  const response = await net.fetch(
+  const response = await partition.fetch(
     "https://api.github.com/repos/smcloudcat/mica/releases/latest",
     {
       headers: {
@@ -2401,7 +2745,7 @@ async function getUpdate() {
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": `Mica/${current}`,
       },
-      signal: AbortSignal.timeout(15000),
+      credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15000),
     },
   );
   if (response.status === 404)
@@ -2428,10 +2772,10 @@ function runBackupWorker(workerData) {
       worker.terminate().catch(() => {});
       fn(value);
     };
-    const timer = setTimeout(() => finish(reject, new Error("备份处理超时，请重试")), 120000);
+    const timer = setTimeout(() => finish(reject, new NativeActionError('TIMEOUT', '备份处理超时，请重试')), 120000);
     worker.once("message", (message) => {
       if (message && message.ok) finish(resolve, message);
-      else finish(reject, new Error(message && message.error ? message.error : "备份处理失败"));
+      else finish(reject, decodeActionError(message?.error));
     });
     worker.once("error", (error) => finish(reject, new Error("备份处理失败：" + (error?.message || "未知错误"))));
     worker.once("exit", (code) => { if (!settled && code !== 0) finish(reject, new Error("备份处理失败")); });
@@ -2453,6 +2797,19 @@ function backupDiff(data) {
   };
 }
 async function dispatch(action, payload = {}) {
+  if (action === 'cancelProxyConnection') return cancelProxyConnection();
+  // Settings may restart the core. Reject overlapping changes rather than let
+  // an old disconnect or DNS rollback unpin a newer connection.
+  if (['connectProxy', 'selectNode', 'disconnectProxy', 'removeProfile', 'settings'].includes(action)) {
+    if (networkChange) throw new NativeActionError('NETWORK_BLOCKED', '网络配置正在切换，请稍后再试');
+    const change = dispatchAction(action, payload);
+    networkChange = change;
+    try { return await change; }
+    finally { if (networkChange === change) networkChange = null; }
+  }
+  return dispatchAction(action, payload);
+}
+async function dispatchAction(action, payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload))
     payload = {};
   if (action === "viewport" && (shutdownPhase !== "running" || payload.tabId !== state.activeId ||
@@ -2467,12 +2824,69 @@ async function dispatch(action, payload = {}) {
     return null;
   }
   if (Object.hasOwn(payload, "tabId") && payload.tabId !== state.activeId)
-    throw new Error("标签页已切换，请重新操作");
-  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "removeSearchQueries", "clearSearchQueries", "saveCredential", "removeCredential", "exportBackup", "pickBackupFile", "previewBackup", "applyBackup", "cancelBackup", "download", "setAdBlock"].includes(action))
+    throw new NativeActionError('STALE_DOCUMENT', "标签页已切换，请重新操作");
+  if (activeTab()?.isPrivate && ["bookmark", "removeBookmark", "removeBookmarks", "moveBookmarks", "editBookmark", "pickBookmarkFile", "importBookmarks", "importChromeBookmarks", "exportBookmarks", "removeHistory", "clearHistory", "removeSearchQuery", "removeSearchQueries", "clearSearchQueries", "saveCredential", "removeCredential", "importCredentialCsv", "exportBackup", "pickBackupFile", "previewBackup", "applyBackup", "cancelBackup", "download", "setAdBlock"].includes(action))
     throw new Error("无痕页不能修改收藏、历史、下载或过滤规则，请切换到普通标签页");
   switch (action) {
     case "snapshot":
+      // A newly mounted listener may have missed an earlier load-time push.
+      resetSnapshotDeltas();
       return snapshot();
+    case 'showMoreMenu': {
+      const tab = activeTab(), revision = viewportRevision;
+      if (Object.hasOwn(payload, 'bookmarkRevision')) library.checkRevision(payload.bookmarkRevision, state.bookmarkRevision);
+      return require('./more-menu.cjs').popup(Menu, mainWindow, payload,
+        () => shutdownPhase === 'running' && activeTab() === tab && payload.tabId === tab?.id &&
+          (!Object.hasOwn(payload, 'bookmarkRevision') || payload.bookmarkRevision === state.bookmarkRevision) &&
+          payload.viewportRevision === revision && viewportRevision === revision);
+    }
+    case 'translationSettings': {
+      if (!translationSettings) throw new Error('翻译配置尚未就绪');
+      if (payload.operation === 'get') return translationSettings.public();
+      if (activeTab()?.isPrivate) throw new Error('请切换到普通标签页后配置翻译');
+      if (payload.operation === 'save') {
+        const value = translationSettings.save(payload.settings);
+        translations.cancelAll();
+        return value;
+      }
+      if (payload.operation !== 'test') throw new Error('翻译配置操作无效');
+      if (networkBlocked()) throw new NativeActionError('NETWORK_BLOCKED', NETWORK_BLOCKED);
+      const service = translationSettings.value, route = proxyConfig, started = Date.now();
+      try {
+        const text = await requestTranslation(partition, 'Hello world.', 'zh-CN', AbortSignal.timeout(service.provider === 'ai' ? 60000 : 20000), service);
+        if (translationSettings.value !== service || proxyConfig !== route || networkBlocked()) throw new Error();
+        return { ok: !!text, elapsedMs: Date.now() - started };
+      } catch (error) {
+        if (networkBlocked() || proxyConfig !== route) throw new NativeActionError('NETWORK_BLOCKED', NETWORK_BLOCKED);
+        if (translationSettings.value !== service) throw new NativeActionError('STALE_DOCUMENT', '翻译配置已更新');
+        const encoded = encodeActionError(error);
+        throw new NativeActionError(encoded.code === 'OPERATION_FAILED' ? 'NETWORK_FAILED' : encoded.code, '连接测试失败，请检查接口地址、密钥、模型、额度或网络。测试未使用网页正文。');
+      }
+    }
+    case 'credentialSubmission': {
+      const tab = activeTab(), wc = currentPage(tab, viewportRevision, payload);
+      if (tab.isPrivate || state.credentialsLocked || state.settings.credentialHints === false) { credentialSubmissions.clear(tab); return null; }
+      const valid = () => {
+        try { return activeTab() === tab && currentPage(tab, viewportRevision, payload) === wc; } catch { return false; }
+      };
+      if (payload.operation === 'dismiss') { credentialSubmissions.clear(tab); return null; }
+      if (payload.operation === 'confirm') {
+        library.checkRevision(payload.revision, state.credentialRevision);
+        const draft = credentialSubmissions.confirm(tab, payload.id, state.credentials);
+        const next = credentialStoreLib.upsertCredential(state.credentials, draft);
+        state.credentials = persistCredentials(next); state.credentialRevision++;
+        credentialSubmissions.clear(tab); emitSnapshot(); return { saved: true };
+      }
+      if (payload.operation !== 'status') throw new Error('密码提示操作无效');
+      if (!credentialSubmissions.get(tab)) return null;
+      checkCredentialPage(tab, true);
+      const hint = await runCredentialForm(tab, wc, valid, 'hint', false);
+      const failed = await wc.executeJavaScriptInIsolatedWorld(618, [{ code: `Array.from(document.querySelectorAll('[role="alert"],[aria-invalid="true"],.error,.invalid-feedback')).slice(0,100).some(el=>el.getBoundingClientRect().width>0&&getComputedStyle(el).visibility==='visible'&&(el.getAttribute('aria-invalid')==='true'||!!el.textContent.trim()))` }]);
+      if (!valid()) return null;
+      return credentialSubmissions.status(tab, state.credentials, !!hint, failed === true);
+    }
+    case "checkNetworkPrivacy":
+      return checkNetworkPrivacy();
     case "setAdBlock": {
       const next = compileAdBlock(payload);
       atomicJson(dataPath("adblock.json"), next.settings);
@@ -2500,7 +2914,7 @@ async function dispatch(action, payload = {}) {
       if (payload.visible === true && width > 0 && height > 0) {
         tab.bounds = { x, y, width, height };
         tab.visible = true;
-      } else tab.visible = false;
+      } else { tab.visible = false; pageFullscreen.exit(tab); }
       positionViews();
       return null;
     }
@@ -2531,6 +2945,7 @@ async function dispatch(action, payload = {}) {
     case 'videoControl':
     case 'savePage':
     case 'copyScreenshot':
+    case 'credentialHint':
     case 'fillCredential':
     case 'captureCredential':
     case 'searchSelection':
@@ -2547,22 +2962,24 @@ async function dispatch(action, payload = {}) {
         } catch { return false; }
       };
       if (action === 'videoControl') return videoControl(wc, payload, isCurrent);
+      if (action === 'credentialHint') {
+        const hint = await runCredentialForm(tab, wc, isCurrent, 'hint', true);
+        return hint?.kind === 'register' || hint?.kind === 'login' ? hint.kind : null;
+      }
       if (action === 'fillCredential') {
         const row = state.credentials.find(item => item.id === payload.id);
         if (!row || state.credentialsLocked) throw new Error('密码记录不可用');
-        await wc.executeJavaScript(credentialForm, true);
-        if (!isCurrent()) throw new Error('网页已变化，请重试');
-        const encoded = JSON.stringify(JSON.stringify({ username: row.username, password: row.password }));
-        const filled = await wc.executeJavaScript(`window.__micaCredentialForm.fill(${encoded})`, true);
-        if (!isCurrent()) throw new Error('网页已变化，请重试');
+        const filled = await runCredentialForm(tab, wc, isCurrent, 'fill', payload.focused === true, row);
         return { filledUser: !!filled?.filledUser, filledPassword: !!filled?.filledPassword, hasPasswordField: !!filled?.hasPasswordField, label: row.label };
       }
       if (action === 'captureCredential') {
-        await wc.executeJavaScript(credentialForm, true);
-        if (!isCurrent()) throw new Error('网页已变化，请重试');
-        const captured = await wc.executeJavaScript('window.__micaCredentialForm.capture()', true);
-        if (!isCurrent()) throw new Error('网页已变化，请重试');
-        return { url: tab.url, label: hostLabel(tab.url), username: String(captured?.username || '').slice(0, 200), password: String(captured?.password || '').slice(0, 512) };
+        const captured = await runCredentialForm(tab, wc, isCurrent, 'capture', payload.focused === true);
+        if (!captured) throw new Error('请在当前网站的登录或注册表单中操作');
+        if (captured.mismatch) throw new Error('两次输入的密码不一致');
+        const { username, password } = captured;
+        if (typeof username !== 'string' || typeof password !== 'string' || username.length > 200 || password.length > 512)
+          throw new Error('账号或密码过长，未读取');
+        return { url: new URL(tab.url).origin + '/', label: hostLabel(tab.url), username, password };
       }
       if (action === 'savePage') {
         if (payload.viewport !== undefined && typeof payload.viewport !== 'boolean') throw new Error('截图模式无效');
@@ -2591,14 +3008,18 @@ async function dispatch(action, payload = {}) {
       if (action === 'readArticle') return readArticle(wc, isCurrent);
       if (action === 'setSiteMedia') return sites.set(tab, payload.mode);
       if (action === 'clearSiteData') return sites.clear(tab, partition, isCurrent);
-      const destination = translationUrl(tab.url, payload);
-      // newTab() awaits the network for a passed URL. Show a fresh tab and its
-      // loading state immediately, even when the provider is unreachable.
-      const id = await newTab(undefined, false);
-      const next = state.tabs.find(item => item.id === id);
-      if (next && next.url === 'mica://newtab') void navigateTab(next, destination).catch(() => notify('无法打开翻译服务'));
-      send({type:'ui', command:'showTab'});
-      return id;
+      if (payload.operation === 'status') return translations.status(tab);
+      if (payload.operation === 'cancel') { translations.cancel(tab); return translations.status(tab); }
+      if (payload.operation === 'restore') return translations.restore(tab, wc, isCurrent);
+      if (payload.operation !== 'start') throw new Error('翻译操作无效');
+      translationOptions(tab.url, payload);
+      if (networkBlocked()) throw new Error(NETWORK_BLOCKED);
+      if (!translationSettings || translationSettings.locked) throw new Error('翻译配置不可用');
+      const service = translationSettings.value;
+      if (payload.automatic === true && !service.autoTranslate) throw new Error('自动翻译已关闭');
+      const translationRoute = proxyConfig;
+      return translations.start(tab, wc, payload, () => isCurrent() && proxyConfig === translationRoute &&
+        translationSettings.value === service && !networkBlocked(), service);
     }
     case "findInPage":
     case "setSiteZoom":
@@ -2699,16 +3120,25 @@ async function dispatch(action, payload = {}) {
     case "exportBookmarks": {
       library.checkRevision(payload.revision, state.bookmarkRevision);
       const tab = activeTab();
-      const unchanged = () => shutdownPhase === "running" && !!tab && activeTab() === tab && state.bookmarkRevision === payload.revision;
+      const document = tab?.documentRevision, url = tab?.url;
+      const unchanged = () => shutdownPhase === "running" && !!tab && activeTab() === tab && !tab.isPrivate &&
+        tab.documentRevision === document && tab.url === url && state.bookmarkRevision === payload.revision;
       if (action === "exportBookmarks") return library.save(dialog, mainWindow, state.bookmarks, unchanged);
       const text = await library.pick(dialog, mainWindow);
-      if (!unchanged()) throw new Error("标签页或收藏已变化，请重新选择");
+      if (!unchanged()) throw new NativeActionError('STALE_DOCUMENT', "标签页或收藏已变化，请重新选择");
       return text;
     }
     case "importChromeBookmarks": {
       library.checkRevision(payload.revision, state.bookmarkRevision);
       if (state.isPrivate || activeTab()?.isPrivate) throw new Error("无痕浏览不导入收藏");
+      const tab = activeTab(), document = tab?.documentRevision, url = tab?.url;
+      const unchanged = () => {
+        if (shutdownPhase !== 'running' || !tab || activeTab() !== tab || tab.isPrivate || tab.documentRevision !== document || tab.url !== url)
+          throw new NativeActionError('STALE_DOCUMENT', '页面已变化，请重新导入');
+        library.checkRevision(payload.revision, state.bookmarkRevision);
+      };
       const found = await library.readChromeBookmarks(app.getPath("localAppData"));
+      unchanged();
       if (!found) throw new Error("未在本机找到可导入的 Chrome／Edge 书签");
       const existing = new Set(state.bookmarks.map((b) => new URL(b.url).href));
       const additions = found.records.filter((row) => !existing.has(row.url));
@@ -2727,7 +3157,7 @@ async function dispatch(action, payload = {}) {
         noLink: true,
       });
       if (response !== 1) return null;
-      library.checkRevision(payload.revision, state.bookmarkRevision);
+      unchanged();
       if (!additions.length) return { added: 0, duplicate, invalid: found.invalid, source: found.name };
       replaceBookmarks(library.merge(state.bookmarks, additions));
       emitSnapshot();
@@ -2747,8 +3177,31 @@ async function dispatch(action, payload = {}) {
         ? []
         : library.removeRows(state.searchQueries, action === "removeSearchQuery" ? [payload.index] : payload.indices, '搜索记录'));
       return null;
+    case "importCredentialCsv": {
+      library.checkRevision(payload.revision, state.credentialRevision);
+      if (state.credentialsLocked) throw new NativeActionError('VAULT_LOCKED', '密码本已锁定，未导入任何记录');
+      const tab = activeTab();
+      const document = tab?.documentRevision;
+      const url = tab?.url;
+      const started = Date.now();
+      return credentialCsvImport.run({ dialog, window: mainWindow, current: state.credentials,
+        unchanged: () => shutdownPhase === 'running' && !!tab && activeTab() === tab && !tab.isPrivate &&
+          tab.documentRevision === document && tab.url === url &&
+          !state.credentialsLocked && state.credentialRevision === payload.revision && Date.now() - started < 300000,
+        commit: next => { state.credentials = persistCredentials(next); state.credentialRevision++; emitSnapshot(); } });
+    }
     case "saveCredential": {
       library.checkRevision(payload.revision, state.credentialRevision);
+      if (payload.focused === true) {
+        const tab = activeTab();
+        currentPage(tab, viewportRevision, payload);
+        checkCredentialPage(tab, true, payload.credential?.url);
+        if (payload.credential?.id) {
+          const previous = state.credentials.find(item => item.id === payload.credential.id);
+          if (!previous || previous.username !== payload.credential.username) throw new Error('账号已变化，请重试');
+          checkCredentialPage(tab, true, previous.url);
+        }
+      }
       const next = credentialStoreLib.upsertCredential(state.credentials, payload.credential);
       const rows = persistCredentials(next);
       state.credentials = rows;
@@ -2766,7 +3219,12 @@ async function dispatch(action, payload = {}) {
       emitSnapshot();
       return null;
     }
+    case 'copyDiagnostics': {
+      await clipboard.writeText(diagnosticText({ platform: 'windows', version: softwareVersion(), build: buildInfo(), runtime: runtimeInfo() }));
+      return { copied: true };
+    }
     case "copyCredential": {
+      if (activeTab()?.isPrivate) throw new Error('无痕浏览不提供此项操作');
       const row = state.credentials.find(item => item.id === payload.id);
       if (!row || state.credentialsLocked) throw new Error("密码记录不可用");
       clipboard.writeText(row.password);
@@ -2774,7 +3232,7 @@ async function dispatch(action, payload = {}) {
     }
     case "exportBackup": {
       const encrypted = payload.encrypted === true;
-      if (encrypted && state.credentialsLocked) throw new Error("密码本已锁定，无法导出完整备份；可先导出不含密码的普通备份");
+      if (encrypted && state.credentialsLocked) throw new NativeActionError('VAULT_LOCKED', "密码本已锁定，无法导出完整备份；可先导出不含密码的普通备份");
       const passphrase = encrypted ? backupFormat.checkPassphrase(payload.passphrase) : undefined;
       if (Array.isArray(payload.categories) && !payload.categories.some(key => backupFormat.CATEGORIES.includes(key)))
         throw new Error("请至少选择一类要导出的数据");
@@ -2817,7 +3275,7 @@ async function dispatch(action, payload = {}) {
       const errors = {};
       // Check each new script offline before reserving space. Parsed local scripts
       // carry URL lists in requires, and the verified dependency bodies in requireData.
-      let oversized = 0;
+      let oversized = 0, invalidScripts = 0;
       if (categories.includes("scripts") && preview.counts.scripts) {
         const existing = new Set(userScripts.map(row => row.id));
         let bytes = Buffer.byteLength(JSON.stringify(userScripts.map(scriptRecord)));
@@ -2831,7 +3289,11 @@ async function dispatch(action, payload = {}) {
             bytes += size;
             count++;
             return true;
-          } catch { errors.scripts = "部分脚本或依赖未通过校验"; return false; }
+          } catch {
+            invalidScripts++;
+            errors.scripts = encodeActionError(new NativeActionError('INVALID_INPUT'));
+            return false;
+          }
         });
       }
       const merged = backupFormat.mergeBackup({
@@ -2840,19 +3302,24 @@ async function dispatch(action, payload = {}) {
       }, preview.data, categories);
       const { next, added, skipped, duplicates, capacity } = merged;
       if (oversized) capacity.scripts += oversized;
+      if (oversized || invalidScripts) skipped.scripts += oversized + invalidScripts;
       // 0.8.1：先在内存里为各类资料准备完整文件内容，再交给跨文件事务统一暂存、依次换入。
       // 任一步失败都会回滚本次已换入的文件并保持内存不变，回执按类别如实报告未导入。
       const planned = [];
       const prepared = {};
-      const failKey = (key) => {
+      const writeFailure = error => {
+        const encoded = encodeActionError(error);
+        return encoded.code === 'OPERATION_FAILED' ? encodeActionError(new NativeActionError('SAVE_FAILED')) : encoded;
+      };
+      const failKey = (key, error) => {
         skipped[key] += added[key];
         added[key] = 0;
-        errors[key] = key === "credentials" && state.credentialsLocked ? "密码本已锁定" : "未能写入本机存储";
+        errors[key] = writeFailure(error);
       };
       const plan = (key, build) => {
         if (!Object.hasOwn(added, key) || !added[key]) return;
         try { planned.push({ key, ...build() }); }
-        catch { failKey(key); }
+        catch (error) { failKey(key, error); }
       };
       plan("bookmarks", () => ({
         file: dataPath("browser.json"),
@@ -2861,7 +3328,7 @@ async function dispatch(action, payload = {}) {
       plan("history", () => ({ file: dataPath("history.json"), data: JSON.stringify(next.history, null, 2) }));
       plan("searchQueries", () => ({ file: dataPath("search-queries.json"), data: JSON.stringify(next.searchQueries, null, 2) }));
       plan("credentials", () => {
-        if (state.credentialsLocked) throw new Error("密码本已锁定");
+        if (state.credentialsLocked) throw new NativeActionError('VAULT_LOCKED');
         if (!passwordVault) passwordVault = new VaultStore({ safeStorage, file: dataPath("passwords.enc") });
         const { rows, data } = passwordVault.encode(next.credentials);
         prepared.credentials = rows;
@@ -2872,6 +3339,7 @@ async function dispatch(action, payload = {}) {
         prepared.scripts = validated;
         return { file: dataPath("userscripts.json"), data: text, mode: 0o600 };
       });
+      let rollbackFailed = false;
       if (planned.length) {
         try {
           await commitFiles(planned);
@@ -2882,23 +3350,28 @@ async function dispatch(action, payload = {}) {
             else if (item.key === "credentials") { state.credentials = prepared.credentials; state.credentialRevision++; }
             else if (item.key === "scripts") { userScripts = prepared.scripts; }
           }
-        } catch {
-          for (const item of planned) failKey(item.key);
+        } catch (error) {
+          rollbackFailed = !!error.rollbackFailed;
+          const failure = rollbackFailed ? new NativeActionError('ROLLBACK_FAILED') : error.cause || error;
+          for (const item of planned) failKey(item.key, failure);
         }
       }
-      let settingsError = "";
+      let settingsError = null;
       if (merged.settingsRestored) {
-        try {
+        if (rollbackFailed) settingsError = encodeActionError(new NativeActionError('ROLLBACK_FAILED'));
+        else try {
           const applicable = Object.fromEntries(Object.entries(merged.settings)
             .filter(([k]) => Object.hasOwn(state.settings, k)));
           if (Object.entries(applicable).some(([k, v]) => JSON.stringify(state.settings[k]) !== JSON.stringify(v)))
             await dispatch("settings", applicable);
-          if (!Object.keys(applicable).length && Object.keys(merged.settings).length) settingsError = "没有桌面端可用的设置项";
-        } catch { settingsError = "设置校验或保存失败"; }
+          if (!Object.keys(applicable).length && Object.keys(merged.settings).length)
+            settingsError = encodeActionError(new NativeActionError('INVALID_INPUT'));
+        } catch (error) { settingsError = writeFailure(error); }
       }
+      if (rollbackFailed && merged.startSettings) errors.startSettings = encodeActionError(new NativeActionError('ROLLBACK_FAILED'));
       emitSnapshot();
       return { added, skipped, duplicates, capacity, errors, settingsRestored: merged.settingsRestored && !settingsError,
-        settingsError, startSettings: merged.startSettings };
+        settingsError, startSettings: rollbackFailed ? null : merged.startSettings };
     }
     case "cancelBackup":
       backupIO.clear();
@@ -2968,8 +3441,21 @@ async function dispatch(action, payload = {}) {
       }
       if (Object.hasOwn(payload, "dns"))
         next.dns = dnsServers(payload.dns).join(",");
+      for (const key of ['proxyKillSwitch', 'proxyDnsProtection']) {
+        if (!Object.hasOwn(payload, key)) continue;
+        if (typeof payload[key] !== 'boolean') throw new Error('网络保护开关无效');
+        if ((networkBlocked() || state.proxy.enabled) && payload[key] !== next[key])
+          throw new NativeActionError('NETWORK_BLOCKED', '请先明确断开代理再更改保护设置');
+        next[key] = payload[key];
+      }
       if (typeof payload.restoreSession === "boolean")
         next.restoreSession = payload.restoreSession;
+      if (typeof payload.bookmarkBar === 'boolean') next.bookmarkBar = payload.bookmarkBar;
+      if (typeof payload.credentialHints === 'boolean') {
+        next.credentialHints = payload.credentialHints;
+        if (!next.credentialHints) credentialSubmissions.clear();
+        for (const tab of state.tabs) if (tab.view && !tab.isPrivate) tab.view.webContents.send('mica:credential-policy', next.credentialHints);
+      }
       if (typeof payload.developerMode === "boolean")
         next.developerMode = payload.developerMode;
       if (typeof payload.webDebugging === "boolean")
@@ -2988,8 +3474,10 @@ async function dispatch(action, payload = {}) {
         throw new Error("自定义搜索需要有效的搜索模板");
       const developerModeChanged = next.developerMode !== state.settings.developerMode;
       const dnsChanged = next.dns !== state.settings.dns;
-      const previousDns = state.settings.dns;
       if (dnsChanged) {
+        if (networkBlocked()) throw new Error(NETWORK_BLOCKED);
+        if (state.proxy.enabled && strictResolver && dnsServers(next.dns).some(value => !value.startsWith('https://')))
+          throw new NativeActionError('INVALID_INPUT', 'DNS 防泄漏已启用，请只使用 HTTPS 加密 DNS 或留空');
         try { next.dns = await applyDnsSetting(next.dns); }
         catch (error) {
           const fallbackDns = typeof error.fallbackDns === "string" ? error.fallbackDns : "";
@@ -3014,11 +3502,13 @@ async function dispatch(action, payload = {}) {
       return addDownload(url);
     }
     case "downloadAction":
+      if (networkBlocked() && ['resume', 'retry'].includes(payload.command)) throw new Error(NETWORK_BLOCKED);
       return downloadManager.action(
         String(payload.id || ""),
         String(payload.command || ""),
       );
     case "downloadBatch":
+      if (networkBlocked() && ['resume', 'retry'].includes(payload.command)) throw new Error(NETWORK_BLOCKED);
       return downloadManager.batch(payload.ids, String(payload.command || ""));
     case "openDownload": {
       const item = downloadManager.items.find(
@@ -3041,8 +3531,10 @@ async function dispatch(action, payload = {}) {
         .slice(0, 60);
       if (!name) throw new Error("订阅名称不能为空");
       let body;
+      if (String(payload.url || "").trim() && String(payload.yaml || "").trim())
+        throw new Error("请只填写订阅地址或粘贴内容中的一项");
       if (String(payload.url || "").trim()) {
-        const result = await safeFetchExternal(payload.url, {
+        body = await safeFetchExternal(payload.url, {
           maxBytes: 2 * 1024 * 1024,
           headers: {
             "User-Agent": "clash-verge/v2",
@@ -3050,28 +3542,29 @@ async function dispatch(action, payload = {}) {
               "application/yaml, application/x-yaml, text/yaml, text/plain, */*",
           },
         });
-        body = result.body.toString("utf8");
-        if (/^[A-Za-z0-9+/_=-]{200,}$/.test(body.trim()))
-          throw new Error("该订阅返回 Base64 格式；暂时只支持原始 Clash YAML");
-      } else body = String(payload.yaml || "");
-      const { nodes, excludedUnsafeTls } = parseProfileImport(body);
+      } else body = Buffer.from(String(payload.yaml || ""));
+      const text = await require('./subscription.cjs').decodeSubscription(body, payload.format, payload.password, app.isPackaged);
+      const { nodes, excludedUnsafeTls } = parseProfileImport(text);
       if (nodes.length > 3000) throw new Error("节点数量超出上限");
       const profile = {
         id: crypto.randomUUID(),
         name,
-        url: payload.url ? httpUrl(payload.url, true) : "",
         updated: Date.now(),
         nodes,
         excludedUnsafeTls,
         selected: nodes[0].name,
       };
+      await fsp.mkdir(dataPath("profiles"), { recursive: true });
+      if (state.profiles.length >= 80) throw new Error("订阅数量已达上限（80 个）");
+      atomicJson(dataPath("profiles", `${profile.id}.json`), profile);
       state.profiles.push(profile);
-      await saveProfiles();
       emitSnapshot();
       return { id: profile.id, count: nodes.length, excludedUnsafeTls };
     }
     case "removeProfile": {
       const p = profileById(String(payload.id));
+      if (state.proxy.profileId === p.id && (networkBlocked() || state.settings.proxyKillSwitch))
+        throw new NativeActionError('NETWORK_BLOCKED', '请先明确断开代理再删除当前订阅');
       if (state.proxy.profileId === p.id) await stopCore();
       state.profiles = state.profiles.filter((x) => x.id !== p.id);
       await fsp.rm(dataPath("profiles", `${p.id}.json`), { force: true });
@@ -3080,7 +3573,12 @@ async function dispatch(action, payload = {}) {
     }
     case "connectProxy": {
       const p = profileById(String(payload.id));
-      await startCore(p, p.selected);
+      if (Object.hasOwn(payload, 'node')) {
+        if (typeof payload.node !== 'string' || !p.nodes.some(node => node.name === payload.node))
+          throw new NativeActionError('INVALID_INPUT', '代理节点无效');
+        await startCore(p, payload.node);
+      } else await startCore(p, p.selected);
+      await saveProfiles();
       return null;
     }
     case "disconnectProxy": {
@@ -3099,7 +3597,7 @@ async function dispatch(action, payload = {}) {
           .find((p) => p.id === state.proxy.profileId)
           ?.nodes.some((n) => n.name === name)
       )
-        throw new Error("代理节点无效");
+        throw new NativeActionError('INVALID_INPUT', "代理节点无效");
       const p = profileById(state.proxy.profileId);
       await startCore(p, name);
       p.selected = name;
@@ -3206,6 +3704,7 @@ async function featureTest() {
     assert.equal(tab.error, "");
     const wc = tab.view.webContents;
     assert.equal(await wc.executeJavaScript("typeof window.mica + ':' + typeof require + ':' + typeof process"), "undefined:undefined:undefined");
+    await require("./page-source-test.cjs").run({ wc, owner: mainWindow, dispatch, snapshot, eventAfter });
     const source = [
       "// ==UserScript==", "// @name Mica local feature fixture", "// @version 1.0.0",
       "// @match https://feature.mica.example/*", "// @grant none", "// @run-at document-end", "// @noframes",
@@ -3373,7 +3872,8 @@ async function featureTest() {
       const clipWrite = await featureCredentialsTab.view.webContents.executeJavaScript(
         "navigator.clipboard.writeText('mica-clipboard-ok').then(() => 'ok', e => 'err:' + e.name + ':' + e.message)", true);
       assert.equal(clipWrite, "ok", `FEATURE_CLIPBOARD_WRITE_DENIED:${clipWrite}`);
-      assert.equal(await clipboard.readText(), "mica-clipboard-ok");
+      // A native copy may finish after the renderer returns. Never include clipboard contents in assertion logs.
+      await waitUntil(async () => (await clipboard.readText()) === "mica-clipboard-ok", "clipboard-write");
       const clipRead = await featureCredentialsTab.view.webContents.executeJavaScript(
         "navigator.clipboard.readText().then(() => 'allowed', e => 'denied')", true);
       assert.equal(clipRead, "denied", "FEATURE_CLIPBOARD_READ_MUST_STAY_DENIED");
@@ -3498,18 +3998,25 @@ app.whenReady().then(async () => {
     await initializePartition();
     createWindow();
     state.proxy.coreAvailable = fs.existsSync(coreExecutable());
+    await restoreProxyConnection();
+    if (shutdownPhase !== 'running') return;
     let dnsStartupNotice = "";
     // Resolve custom DNS (or fall back cleanly) before restored session tabs start loading,
     // so they never hit the previous session's stale proxy port.
-    if (state.settings.dns) {
-      try { state.settings.dns = await applyDnsSetting(state.settings.dns); }
+    if (state.settings.dns && !networkBlocked() && !state.proxy.enabled) {
+      // The window is already interactive. Serialize startup with user changes.
+      networkChange = applyDnsSetting(state.settings.dns);
+      try { state.settings.dns = await networkChange; }
       catch (error) {
         state.settings.dns = typeof error.fallbackDns === "string" ? error.fallbackDns : "";
         saveBrowserState();
         dnsStartupNotice = "自定义 DNS 在当前网络不可用，已自动恢复为系统 DNS";
-      }
+      } finally { networkChange = null; }
+      if (shutdownPhase !== 'running') return;
     }
     await initializeTabs();
+    externalLinksReady = true;
+    flushExternalLinks();
     if (dnsStartupNotice) setTimeout(() => { if (shutdownPhase === "running") notify(dnsStartupNotice, true); }, 1500);
     setInterval(() => { void runAutoSleep(); }, 30000);
     startUserScriptPolling();
@@ -3533,12 +4040,13 @@ app.whenReady().then(async () => {
       app.quit();
     } else if (featureTestEnabled) await featureTest();
     else if (liveProxyTest) {
-      const subscription = liveSubscription;
+      const subscription = liveSubscription, password = livePassword;
       liveSubscription = null;
+      livePassword = null;
       await require("./live-proxy-test.cjs").run({
         dispatch, activeTab, navigateTab, partition, controller: sendController,
         downloads: downloadManager, profileById, startCore, stopCore, addDownload,
-        version: app.getVersion(), subscription,
+        version: app.getVersion(), subscription, password, snapshot,
       });
       app.quit();
     } else if (process.argv.includes("--smoke-test")) await smokeTest();
@@ -3560,6 +4068,7 @@ app.whenReady().then(async () => {
     }
     if (liveProxyTest) {
       liveSubscription = null;
+      livePassword = null;
       console.error("MICA_PRIVATE_LIVE_FAILED", require("./live-proxy-test.cjs").safeError(error));
       app.exit(1);
       return;
@@ -3575,16 +4084,19 @@ app.on("window-all-closed", () => {
 });
 app.on("activate", () => {
   if (!ownsProfile || shutdownPhase !== "running") return;
-  if (!mainWindow) { createWindow(); void initializeTabs().then(emitSnapshot); }
+  if (!mainWindow) { createWindow(); void initializeTabs().then(() => { externalLinksReady = true; flushExternalLinks(); emitSnapshot(); }); }
   else focusExistingWindow();
 });
 app.on("before-quit", (event) => {
   if (!ownsProfile || shutdownPhase === "complete") return;
+  translations.cancelAll();
+  credentialSubmissions.clear();
   event.preventDefault();
   if (shutdownPromise) return;
   shutdownPhase = "closing";
   shutdownPromise = (async () => {
     try {
+      if (networkChange) await networkChange.catch(() => {});
       const results = await Promise.allSettled([
         drainPrivateSessions(),
         flushAllUserScripts(),
@@ -3593,7 +4105,7 @@ app.on("before-quit", (event) => {
       ]);
       if (results.some((item) => item.status === "rejected")) console.error("MICA_SHUTDOWN_SAVE_FAILED");
       if (dnsCore) await stopDnsCore();
-      if (coreProcess) await stopCore();
+      if (coreProcess || coreCfgFile) await stopCore(true);
     } catch {
       console.error("MICA_SHUTDOWN_CLEANUP_FAILED");
     } finally {
@@ -3601,6 +4113,26 @@ app.on("before-quit", (event) => {
       app.quit();
     }
   })();
+});
+ipcMain.on('mica:credential-monitor', (event, url) => {
+  let result = null;
+  try {
+    const tab = state.tabs.find(item => item.view?.webContents === event.sender);
+    if (shutdownPhase === 'running' && tab && !tab.isPrivate && !state.credentialsLocked &&
+        event.senderFrame === event.sender.mainFrame && typeof url === 'string' && credentialStoreLib.credentialOrigin(url))
+      result = {program: `(${credentialMonitor})(report,${credentialForm},enabled);`, enabled: state.settings.credentialHints !== false};
+  } catch {}
+  event.returnValue = result;
+});
+ipcMain.on('mica:credential-submitted', (event, value) => {
+  let received = false;
+  try {
+    const tab = activeTab();
+    if (shutdownPhase === 'running' && tab && tab.view?.webContents === event.sender && event.senderFrame === event.sender.mainFrame &&
+        tab.visible && state.settings.credentialHints !== false && !state.credentialsLocked && mainWindow?.isFocused() &&
+        event.sender.getURL() === value?.url) received = credentialSubmissions.receive(tab, value);
+  } catch {}
+  event.returnValue = received;
 });
 ipcMain.on("mica:userscript-start", (event, url) => {
   let code = "";
@@ -3630,11 +4162,11 @@ ipcMain.handle("mica:invoke", async (event, action, payload) => {
     event.sender !== mainWindow.webContents ||
     event.senderFrame !== mainWindow.webContents.mainFrame
   )
-    throw new Error("请求来源无效");
+    return { micaError: encodeActionError(new NativeActionError('PERMISSION_DENIED')) };
   if (shutdownPhase !== "running" && !["snapshot", "viewport"].includes(action))
-    throw new Error("浏览器正在退出，请稍后重试");
+    return { micaError: encodeActionError(new NativeActionError('BRIDGE_UNAVAILABLE')) };
   if (typeof action !== "string" || action.length > 40)
-    throw new Error("请求格式无效");
+    return { micaError: encodeActionError(new NativeActionError('INVALID_INPUT')) };
   const clean =
     payload && typeof payload === "object" && !Array.isArray(payload)
       ? payload
@@ -3642,8 +4174,10 @@ ipcMain.handle("mica:invoke", async (event, action, payload) => {
   try {
     return await dispatch(action, clean);
   } catch (error) {
+    // Passive hints race with tab changes, navigation and loss of window focus.
+    if (action === 'credentialHint') return null;
     // The renderer reports invocation failures in their originating tab. A
     // second, unscoped toast could arrive after the user left private mode.
-    throw new Error(String(error?.message || "操作失败").slice(0, 300));
+    return { micaError: encodeActionError(error) };
   }
 });

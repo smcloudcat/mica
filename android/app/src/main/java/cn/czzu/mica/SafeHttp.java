@@ -10,52 +10,134 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.Proxy;
-import java.net.ProxySelector;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
+import okhttp3.dnsoverhttps.DnsOverHttps;
 
 /** Network boundaries shared by imports, release metadata and file downloads. */
 final class SafeHttp {
     static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
     static final int PROFILE_LIMIT = 2 * 1024 * 1024;
+    private static final Pattern URL_CONTROL = Pattern.compile("(?s).*\\p{Cntrl}.*");
+    private static final Pattern ENGINE_PREFIX = Pattern.compile("(?is)^(@[a-z]+)\\s+(\\S[\\s\\S]*)$");
+    private static final Pattern ADDRESS_SCHEME = Pattern.compile("(?is)^[a-z][a-z0-9+.-]*:.*");
+    private static final Pattern ADDRESS_HOST = Pattern.compile("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$");
     static final class HttpStatusException extends IOException {
         private static final long serialVersionUID = 1L;
         final int status;
         HttpStatusException(int status) { super("服务器请求失败（HTTP " + status + "）"); this.status = status; }
     }
-    static final Dns PUBLIC_DNS = hostname -> {
+    static final Dns PUBLIC_DNS = hostname -> lookupPublic(hostname, Dns.SYSTEM);
+    static List<InetAddress> lookupPublic(String hostname, Dns resolver) throws UnknownHostException {
         requirePublicHostname(hostname);
-        List<InetAddress> addresses = Arrays.asList(InetAddress.getAllByName(hostname));
+        List<InetAddress> addresses;
+        if (hostname.matches("[0-9.]+") || hostname.contains(":")) {
+            if (!ipLiteral(hostname)) throw new UnknownHostException("无效的 IP 地址");
+            if (!hostname.contains(":")) for (String octet : hostname.split("\\."))
+                if (Integer.parseInt(octet) > 255) throw new UnknownHostException("无效的 IP 地址");
+            addresses = List.of(InetAddress.getByName(hostname));
+        } else addresses = resolver.lookup(hostname);
         if (addresses.isEmpty()) throw new UnknownHostException("服务器没有公开地址");
         for (InetAddress address : addresses) if (!isPublic(address)) throw new UnknownHostException("不允许访问本地、私有或保留网络");
         return addresses;
-    };
-    private static volatile Proxy outgoingProxy = Proxy.NO_PROXY;
-    static void outgoingProxy(Proxy value) { outgoingProxy = value == null ? Proxy.NO_PROXY : value; }
-    static Proxy outgoingProxy() { return outgoingProxy; }
-    static final OkHttpClient MANAGEMENT = new OkHttpClient.Builder()
-        .proxySelector(new ProxySelector() {
-            @Override public List<Proxy> select(java.net.URI uri) { return List.of(outgoingProxy); }
-            @Override public void connectFailed(java.net.URI uri, java.net.SocketAddress address, IOException failure) {}
-        })
-        .dns(PUBLIC_DNS).followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build();
+    }
+    private static final List<String> IP_DOH_BOOTSTRAP = List.of("https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query");
+    private static final String DNS_FAILED = "加密 DNS 解析失败，未回退到系统 DNS";
+    static List<String> proxyDns(String preference, boolean strict) {
+        List<String> servers = dnsServers(preference);
+        if (!strict) return servers;
+        List<String> encrypted = new ArrayList<>();
+        for (String server : servers) if (server.startsWith("https://")) encrypted.add(server);
+        return encrypted.isEmpty() ? IP_DOH_BOOTSTRAP : encrypted;
+    }
+    // Bootstrap only the node itself directly. Once connected, native host checks
+    // (including every redirect) use a client fixed to the same local proxy.
+    static Dns encryptedDns(OkHttpClient client) {
+        List<Dns> resolvers = new ArrayList<>();
+        for (String server : IP_DOH_BOOTSTRAP) {
+            HttpUrl endpoint = url(server, true);
+            try {
+                resolvers.add(new DnsOverHttps.Builder().client(client).url(endpoint).post(true)
+                    .bootstrapDnsHosts(InetAddress.getByName(endpoint.host())).build());
+            } catch (UnknownHostException invalid) { throw new IllegalStateException("加密 DNS 自举地址无效"); }
+        }
+        return encryptedFallback(resolvers);
+    }
+    static Dns encryptedFallback(List<Dns> resolvers) {
+        return host -> {
+            for (Dns resolver : resolvers) {
+                try { return resolver.lookup(host); } catch (UnknownHostException unavailable) { }
+            }
+            throw new UnknownHostException(DNS_FAILED);
+        };
+    }
+    static OkHttpClient dnsClient(Proxy proxy) {
+        return new OkHttpClient.Builder().proxy(proxy).followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).callTimeout(6, TimeUnit.SECONDS).build();
+    }
+    private static final class Route {
+        final Proxy proxy;
+        final OkHttpClient management, doh;
+        final Dns dns;
+        Route(Proxy proxy, boolean strict) {
+            this.proxy = proxy;
+            doh = strict ? dnsClient(proxy) : null;
+            Dns resolver = strict ? encryptedDns(doh) : Dns.SYSTEM;
+            dns = host -> {
+                if (route != this) throw new UnknownHostException(NetworkGuard.BLOCKED);
+                List<InetAddress> addresses = lookupPublic(host, resolver);
+                if (route != this) throw new UnknownHostException(NetworkGuard.BLOCKED);
+                return addresses;
+            };
+            management = new OkHttpClient.Builder().proxy(proxy).dns(dns)
+                .addInterceptor(chain -> {
+                    if (route != this) throw new IOException(NetworkGuard.BLOCKED);
+                    return chain.proceed(chain.request());
+                })
+                .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+                .connectTimeout(12, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build();
+        }
+        void cancel() {
+            management.dispatcher().cancelAll(); management.connectionPool().evictAll();
+            if (doh != null) { doh.dispatcher().cancelAll(); doh.connectionPool().evictAll(); }
+        }
+    }
+    private static volatile Route route = new Route(Proxy.NO_PROXY, false);
+    static synchronized void outgoingProxy(Proxy value, boolean strict) {
+        Route old = route;
+        route = value == null ? null : new Route(value, strict);
+        if (old != null) old.cancel();
+    }
+    static void outgoingProxy(Proxy value) { outgoingProxy(value, false); }
+    static void blockNetwork() { outgoingProxy(null); }
+    static boolean routeMatches(Proxy proxy, boolean strict) {
+        Route current = route;
+        return current == null ? proxy == null : current.proxy.equals(proxy) && (current.doh != null) == strict;
+    }
+    static void requireNetwork() {
+        if (route == null) throw new ActionErrors.Failure(ActionErrors.Code.NETWORK_BLOCKED,NetworkGuard.BLOCKED);
+    }
+    static Object translationRoute() { return route; }
+    static Dns downloadDns() {
+        Route current = route;
+        if (current == null) throw new IllegalStateException(NetworkGuard.BLOCKED);
+        return current.dns;
+    }
 
     static HttpUrl url(String raw, boolean httpsOnly) {
-        if (raw == null || raw.length() > 8192 || raw.matches("(?s).*\\p{Cntrl}.*")) throw new IllegalArgumentException("链接为空、过长或包含控制字符");
+        if (raw == null || raw.length() > 8192 || URL_CONTROL.matcher(raw).matches()) throw new IllegalArgumentException("链接为空、过长或包含控制字符");
         HttpUrl value = HttpUrl.parse(raw.trim());
         if (value == null || !(httpsOnly ? value.isHttps() : value.scheme().equals("http") || value.isHttps())
             || !value.username().isEmpty() || !value.password().isEmpty() || value.host().isEmpty())
@@ -63,7 +145,6 @@ final class SafeHttp {
         return value;
     }
     static boolean webUrl(String value) { try { url(value, false); return true; } catch (Exception e) { return false; } }
-    private static final List<String> IP_DOH_BOOTSTRAP = List.of("https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query");
     private static boolean ipLiteral(String ip) {
         return ip.matches("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$") || (ip.contains(":") && ip.matches("^[0-9a-fA-F:.]+$"));
     }
@@ -170,7 +251,7 @@ final class SafeHttp {
     /** Returns {engine, query} when the input starts with a supported search engine shortcut. */
     static String[] enginePrefix(String value) {
         String text = value == null ? "" : value.trim();
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?is)^(@[a-z]+)\\s+(\\S[\\s\\S]*)$").matcher(text);
+        java.util.regex.Matcher m = ENGINE_PREFIX.matcher(text);
         if (!m.find()) return null;
         String tag = m.group(1).toLowerCase(java.util.Locale.ROOT);
         String engine = "@bing".equals(tag) ? "bing"
@@ -195,8 +276,8 @@ final class SafeHttp {
         String v = value == null ? "" : value.trim();
         if (v.isEmpty() || v.length() > 8192) return false;
         if (v.equals("mica://newtab")) return true;
-        if (v.matches("(?is)^[a-z][a-z0-9+.-]*:.*")) return true;
-        return v.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$");
+        if (ADDRESS_SCHEME.matcher(v).matches()) return true;
+        return ADDRESS_HOST.matcher(v).matches();
     }
     /** Pure UTF-8 percent-encoding matching Uri.encode / encodeURIComponent for query strings. */
     static String encodeQuery(String value) {
@@ -240,7 +321,7 @@ final class SafeHttp {
         if (value.isEmpty() || value.length() > 8192) throw new IllegalArgumentException("请输入网址或搜索内容");
         if (value.equals("mica://newtab")) return value;
         if (!isAddressInput(value)) value = searchUrl(value, engine, template);
-        else if (value.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$")) value = "https://" + value;
+        else if (ADDRESS_HOST.matcher(value).matches()) value = "https://" + value;
         return url(value, false).toString();
     }
     static void requirePublicHostname(String hostname) throws UnknownHostException {
@@ -249,7 +330,12 @@ final class SafeHttp {
             || host.endsWith(".home") || host.endsWith(".lan") || (!host.contains(".") && !host.contains(":")))
             throw new UnknownHostException("不接受本地订阅或节点地址");
     }
-    static void publicHost(HttpUrl value) throws IOException { PUBLIC_DNS.lookup(value.host()); }
+    static void publicHost(HttpUrl value) throws IOException {
+        Route initial = route;
+        if (initial == null) throw new IOException(NetworkGuard.BLOCKED);
+        initial.dns.lookup(value.host());
+        if (route != initial) throw new IOException("网络配置已切换，请重试");
+    }
     static boolean isPublic(InetAddress address) {
         if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
         byte[] b = address.getAddress();
@@ -273,12 +359,15 @@ final class SafeHttp {
     }
     static byte[] fetchPublic(String raw, int limit, String accept) throws IOException { return fetchPublic(raw, limit, accept, "Mica/" + BuildConfig.VERSION_NAME + " Android"); }
     static byte[] fetchPublic(String raw, int limit, String accept, String userAgent) throws IOException {
+        Route initial = route;
+        if (initial == null) throw new IOException(NetworkGuard.BLOCKED);
         HttpUrl current = url(raw, true);
         for (int hop = 0; hop <= 5; hop++) {
             // The same policy is enforced again by the socket resolver, not just a pre-flight DNS check.
-            publicHost(current);
+            initial.dns.lookup(current.host());
             Request request = new Request.Builder().url(current).header("Accept", accept).header("User-Agent", userAgent).header("Accept-Encoding", "identity").build();
-            try (Response response = MANAGEMENT.newCall(request).execute()) {
+            if (initial != route) throw new IOException("网络配置已切换，请重试");
+            try (Response response = initial.management.newCall(request).execute()) {
                 if (redirect(response.code())) {
                     HttpUrl next = response.header("Location") == null ? null : current.resolve(response.header("Location"));
                     if (next == null) throw new IOException("重定向缺少有效目标");
@@ -290,6 +379,59 @@ final class SafeHttp {
             }
         }
         throw new IOException("重定向次数过多");
+    }
+    static final class TranslationRequest {
+        private final Route initial;
+        private final String text, target;
+        private final TranslationConfig service;
+        private okhttp3.Call call;
+        private boolean cancelled;
+        TranslationRequest(String text, String target, Object expectedRoute) {
+            this(text,target,expectedRoute,new TranslationConfig());
+        }
+        TranslationRequest(String text, String target, Object expectedRoute, TranslationConfig service) {
+            this.text = text; this.target = target;
+            this.service = service;
+            initial = expectedRoute instanceof Route ? (Route) expectedRoute : null;
+        }
+        synchronized void cancel() { cancelled = true; if (call != null) call.cancel(); }
+        private synchronized void check() throws IOException {
+            if (cancelled || initial == null || initial != route) throw new IOException(NetworkGuard.BLOCKED);
+        }
+        String execute() throws IOException {
+            check();
+            if (text == null || text.isBlank() || text.length() > Translation.SEGMENT || !Translation.LANGUAGES.contains(target))
+                throw new ActionErrors.Failure(ActionErrors.Code.INVALID_INPUT,"翻译内容或语言无效");
+            boolean ai = service.provider.equals("ai");
+            HttpUrl endpoint = url(ai ? service.endpoint : Translation.ENDPOINT,true);
+            initial.dns.lookup(endpoint.host()); check();
+            Request.Builder builder = new Request.Builder().url(endpoint).header("Accept","application/json")
+                .header("Accept-Encoding","identity").header("Cache-Control","no-store")
+                .post(ai ? okhttp3.RequestBody.create(service.body(text,target),okhttp3.MediaType.get("application/json; charset=utf-8")) : new okhttp3.FormBody.Builder().add("sl","auto").add("tl",target).add("q",text).build());
+            if (ai && !service.apiKey.isEmpty()) builder.header("Authorization","Bearer " + service.apiKey);
+            Request request = builder.build();
+            synchronized (this) { check(); call = initial.management.newCall(request); }
+            call.timeout().timeout(ai ? 60 : 20,TimeUnit.SECONDS);
+            try (Response response = call.execute()) {
+                check();
+                if (!response.isSuccessful()) throw new ActionErrors.Failure(Translation.responseFailure(response.code()),"翻译服务请求未完成");
+                if (response.body() == null) throw new ActionErrors.Failure(ActionErrors.Code.NETWORK_FAILED,"翻译服务响应为空");
+                if (response.body().contentLength() > Translation.RESPONSE)
+                    throw new ActionErrors.Failure(ActionErrors.Code.CAPACITY_EXCEEDED,"翻译服务响应超过限制");
+                byte[] bytes = limited(response.body().byteStream(),Translation.RESPONSE);
+                String raw = text(bytes);
+                String value = ai ? TranslationConfig.result(raw) : Translation.result(raw);
+                check(); return value;
+            } catch (ActionErrors.Failure known) { throw known; }
+            catch (java.io.InterruptedIOException timeout) {
+                throw new ActionErrors.Failure(ActionErrors.Code.TIMEOUT,"翻译请求超时",timeout);
+            } catch (IOException unavailable) {
+                ActionErrors.Code code = ActionErrors.classify(unavailable);
+                throw new ActionErrors.Failure(code == ActionErrors.Code.OPERATION_FAILED ? ActionErrors.Code.NETWORK_FAILED : code,"翻译请求未完成",unavailable);
+            } catch (RuntimeException invalid) {
+                throw new ActionErrors.Failure(ActionErrors.Code.INVALID_INPUT,"翻译服务响应无效",invalid);
+            }
+        }
     }
     static boolean redirect(int code) { return code == 301 || code == 302 || code == 303 || code == 307 || code == 308; }
     static String text(byte[] bytes) { return new String(bytes, StandardCharsets.UTF_8); }
@@ -304,6 +446,7 @@ final class SafeHttp {
         Throwable cause = error;
         while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
         if (cause instanceof org.yaml.snakeyaml.error.YAMLException) return "Clash YAML 解析失败：拒绝重复键、类型标签、过深结构及不安全语法";
+        if (cause instanceof UnknownHostException && DNS_FAILED.equals(cause.getMessage())) return DNS_FAILED;
         if (cause instanceof UnknownHostException) return "无法解析公开服务器地址，或目标属于本地／保留网络";
         if (cause instanceof javax.net.ssl.SSLException) return "TLS 证书校验失败，已停止连接";
         if (cause instanceof java.net.SocketTimeoutException || cause instanceof java.io.InterruptedIOException) return "网络连接超时或操作已取消，请重试";

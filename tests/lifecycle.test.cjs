@@ -11,11 +11,14 @@ const mainFile = path.resolve(__dirname, '../desktop/main.cjs');
 const mainRequire = createRequire(mainFile);
 
 // Run production lifecycle functions without Electron, real profiles or network.
-function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTimeout }, logger = console } = {}) {
+function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTimeout }, logger = console, https, onView, spawn, fetch, net, scriptStorageLimit } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-lifecycle-unit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   let startup, createdViews = 0;
   const app = new EventEmitter();
+  app.switches = new Set();
+  app.commandLine = { appendSwitch: name => app.switches.add(name), hasSwitch: name => app.switches.has(name) };
+  app.configureHostResolver = options => { app.resolver = options; };
   app.pathReads = 0;
   app.quitCalls = 0;
   app.requestSingleInstanceLock = () => ownsProfile;
@@ -29,7 +32,9 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
       const calls = [];
       const group = Object.assign(new EventEmitter(), {
         calls, isPersistent: () => false, setPermissionCheckHandler() {}, setPermissionRequestHandler() {},
-        webRequest: { onBeforeRequest() {} }, setProxy() {},
+        webRequest: { onBeforeRequest(filter, cb) { this.filter = filter; this.handle = cb; } },
+        setProxy(config) { this.route = config; }, clearHostResolverCache() { calls.push('dns'); },
+        async resolveProxy() { return this.route.proxyRules?.replace('http://', 'PROXY ') || 'DIRECT'; },
         clearData() { calls.push('data'); }, clearAuthCache() { calls.push('auth'); },
         closeAllConnections() { calls.push('connections'); },
       });
@@ -43,6 +48,8 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     setWindowOpenHandler() {}
     isDestroyed() { return this.closed; }
     getURL() { return this.url; }
+    setWebRTCIPHandlingPolicy(value) { this.rtcPolicy = value; }
+    getWebRTCIPHandlingPolicy() { return this.rtcPolicy || 'default'; }
     getTitle() { return 'Lifecycle fixture'; }
     send(channel, data) { this.emit('sent', channel, data); }
     isLoadingMainFrame() { return false; }
@@ -51,15 +58,18 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
     findInPage(query, options) { this.query = query; this.options = options; return this.request = (this.request || 0) + 1; }
     stopFindInPage(action) { this.lastStop = action; this.query = ''; }
     stop() {}
+    reloadIgnoringCache() { this.reloads = (this.reloads || 0) + 1; }
     closeDevTools() {}
     close() { this.closed = true; }
-    loadURL(url) { this.url = url; return Promise.resolve(); }
+    loadURL(url) { this.policyAtLoad = this.getWebRTCIPHandlingPolicy(); this.url = url;
+      this.mainFrame = { url, origin: new URL(url).origin }; return Promise.resolve(); }
     executeJavaScript(code) { return Promise.resolve(this.jsHook ? this.jsHook(code) : null); }
   }
   class FakeView {
-    constructor() { createdViews++; this.webContents = new FakeContents(); }
+    constructor() { createdViews++; this.webContents = new FakeContents(); onView?.(this.webContents); }
     setBackgroundColor() {}
-    setBounds() {}
+    getBounds() { return this.bounds || { x: 0, y: 0, width: 0, height: 0 }; }
+    setBounds(bounds) { this.bounds = bounds; this.layoutCount = (this.layoutCount || 0) + 1; }
   }
   const clipboard = { text: '', writeText(value) { this.text = value; } };
   const dialog = { nextResponse: 1, calls: [], savePath: null, openPath: null,
@@ -74,24 +84,36 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
   };
   const context = {
     require(name) {
+      if (name === 'node:https' && https) return https;
+      if (name === 'node:child_process' && spawn) return { ...mainRequire(name), spawn };
+      if (name === 'node:net' && net) return net;
+      if (name === '../shared/userscripts.cjs' && scriptStorageLimit)
+        return { ...mainRequire(name), MAX_USER_SCRIPT_STORAGE_BYTES: scriptStorageLimit };
       if (name === 'electron') return { app, session, clipboard, dialog, shell, safeStorage, WebContentsView: FakeView,
         nativeTheme: { shouldUseDarkColors: false }, ipcMain: { handle() {}, on() {} } };
       return mainRequire(name);
     },
-    __dirname: path.dirname(mainFile), Buffer, TextDecoder, URL, console: logger,
-    process: { argv: ['node', 'test'], env: {}, pid: process.pid, platform: 'win32' },
+    __dirname: path.dirname(mainFile), Buffer, TextDecoder, URL, AbortSignal, fetch, console: logger,
+    process: { argv: ['node', 'test'], env: {}, pid: process.pid, platform: 'win32', versions: {chrome:'145.0.0',electron:'45.8.2'} },
     ...timers,
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(mainFile, 'utf8') + `\nglobalThis.lifecycle = {
-    newTab, closeTab, switchTab, navigateTab, initializeTabs, saveSessionState, dispatch, snapshot,
+    newTab, closeTab, switchTab, navigateTab, initializeTabs, saveSessionState, dispatch, snapshot, safeFetchExternal,
+    emitSnapshot, resetSnapshotDeltas,
+    initializeState, initializePartition, restoreProxyConnection, handleProxyLoss, publicLookup,
     cleanup() { return lastPrivateCleanup; }, shutdown() { return shutdownPromise; },
+    readyForExternalLinks() { externalLinksReady = true; flushExternalLinks(); },
     tabs() { return state.tabs; }, activeId() { return state.activeId; },
     setWindow(window) { mainWindow = window; },
+    delta() { return snapshot(false); },
   };`, context);
   const window = {
     webContents: new FakeContents(), minimized: false, shown: 0, focused: 0,
     isDestroyed() { return false; }, isMinimized() { return this.minimized; },
+    isVisible() { return true; }, isFullScreen() { return !!this.fullscreen; },
+    setFullScreen(enabled) { this.fullscreen = enabled; },
+    getContentBounds() { return { x: 0, y: 0, width: 1080, height: 820 }; },
     restore() { this.minimized = false; }, show() { this.shown++; }, focus() { this.focused++; },
     contentView: { addChildView() {}, removeChildView() {} },
     setBackgroundColor() {},
@@ -99,6 +121,517 @@ function desktopHarness(t, { ownsProfile = true, timers = { setTimeout, clearTim
   context.lifecycle.setWindow(window);
   return { api: context.lifecycle, app, window, dir, sessions, clipboard, dialog, shell, safeStorage, createdViews: () => createdViews, startup: () => startup() };
 }
+
+test('native fullscreen events cover the page, survive viewport refresh and exit on Escape, navigation, crash and tab changes', async t => {
+  const { api, window } = desktopHarness(t);
+  await api.newTab('https://video.example/watch');
+  const tab = api.tabs()[0], view = tab.view, wc = view.webContents;
+  const viewport = { x: 244, y: 90, width: 836, height: 730, visible: true };
+  const setViewport = (visible = true) => api.dispatch('viewport', { ...viewport, visible,
+    tabId: api.activeId(), viewportRevision: api.snapshot().viewportRevision });
+  await setViewport();
+  wc.emit('enter-html-full-screen');
+  assert.equal(window.fullscreen, true);
+  assert.equal(JSON.stringify(view.bounds), JSON.stringify({ x: 0, y: 0, width: 1080, height: 820 }));
+  await setViewport();
+  assert.equal(view.bounds.x, 0);
+  let prevented = false;
+  wc.emit('before-input-event', { preventDefault() { prevented = true; } }, { type: 'keyDown', key: 'Escape' });
+  assert.equal(prevented, true);
+  assert.equal(window.fullscreen, false);
+  assert.equal(view.bounds.y, 90);
+  for (const leave of [
+    () => api.newTab(),
+    () => api.navigateTab(tab, 'https://video.example/next'),
+    () => wc.emit('render-process-gone', {}, { reason: 'crashed' }),
+    () => setViewport(false),
+  ]) {
+    api.switchTab(tab.id); tab.error = ''; await setViewport();
+    wc.emit('enter-html-full-screen'); assert.equal(window.fullscreen, true);
+    await leave(); assert.equal(window.fullscreen, false);
+  }
+});
+
+test('unchanged native viewport does not reapply bounds and credential summaries only cross delta once per revision', async t => {
+  const { api } = desktopHarness(t); await api.newTab('https://render.example/');
+  const tab = api.tabs()[0], revision = api.snapshot().viewportRevision;
+  const frame = { tabId: tab.id, viewportRevision: revision, x: 210, y: 90, width: 850, height: 700, visible: true };
+  await api.dispatch('viewport', frame); const count = tab.view.layoutCount;
+  for (let i = 0; i < 20; i++) await api.dispatch('viewport', frame);
+  assert.equal(tab.view.layoutCount, count);
+  await api.dispatch('viewport', { ...frame, width: 800 }); assert.equal(tab.view.layoutCount, count + 1);
+  await api.dispatch('saveCredential', { revision: api.snapshot().credentialRevision,
+    credential: { label: 'Synthetic', url: 'https://render.example/', username: 'alice', password: 'fixture-only', note: '' } });
+  const full = api.snapshot(); assert.equal(full.credentials.length, 1); assert.ok(!JSON.stringify(full).includes('fixture-only'));
+  for (let i = 0; i < 20; i++) assert.equal(Object.hasOwn(api.delta(), 'credentials'), false);
+  assert.equal(api.snapshot().credentials.length, 1, 'explicit snapshots remain full');
+});
+
+test('Windows library deltas omit unchanged arrays and full queries never consume the first push', async t => {
+  const { api, dir } = desktopHarness(t);
+  fs.writeFileSync(path.join(dir, 'browser.json'), JSON.stringify({ bookmarks: [{ url: 'https://saved.example/', title: 'Saved', time: 1 }] }));
+  fs.writeFileSync(path.join(dir, 'history.json'), JSON.stringify([{ url: 'https://visited.example/', title: 'Visited', time: 2, visits: 3 }]));
+  fs.writeFileSync(path.join(dir, 'search-queries.json'), JSON.stringify([{ text: 'saved search', time: 3 }]));
+  api.initializeState();
+  const keys = ['bookmarks', 'history', 'searchQueries', 'credentials'];
+  for (let i = 0; i < 2; i++) {
+    const full = api.snapshot(); assert.equal(full.bookmarks.length, 1); assert.equal(full.history[0].visits, 3); assert.equal(full.searchQueries.length, 1);
+  }
+  const first = api.delta(); for (const key of keys) assert.ok(Array.isArray(first[key]), key);
+  for (let i = 0; i < 20; i++) for (const key of keys) assert.equal(Object.hasOwn(api.delta(), key), false, key);
+  for (const key of keys) assert.ok(Array.isArray(api.snapshot()[key]), 'Explicit full snapshot: ' + key);
+  api.resetSnapshotDeltas();
+  api.snapshot();
+  const afterQuery = api.delta(); for (const key of keys) assert.ok(Array.isArray(afterQuery[key]), key);
+  api.resetSnapshotDeltas();
+  const reset = api.delta(); for (const key of keys) assert.ok(Array.isArray(reset[key]), 'Reload: ' + key);
+  await api.dispatch('snapshot', {});
+  const afterMount = api.delta(); for (const key of keys) assert.ok(Array.isArray(afterMount[key]), 'New listener: ' + key);
+});
+
+test('Windows changed collections and empty clears cross the event bridge without resending other arrays', async t => {
+  const { api, window, dir } = desktopHarness(t); api.initializeState();
+  fs.writeFileSync(path.join(dir, 'search-queries.json'), '[]');
+  const messages = []; window.webContents.on('sent', (_, event) => { if (event.type === 'snapshot') messages.push(event.data); });
+  api.emitSnapshot(); messages.length = 0;
+  await api.dispatch('importBookmarks', { revision: 0, records: [{ url: 'https://saved.example/', title: 'Saved', time: 1 }] });
+  assert.equal(messages.at(-1).bookmarks.length, 1);
+  for (const key of ['history', 'searchQueries', 'credentials']) assert.equal(Object.hasOwn(messages.at(-1), key), false, key);
+  await api.dispatch('removeBookmark', { revision: 1, url: 'https://saved.example/' });
+  assert.equal(JSON.stringify(messages.at(-1).bookmarks), '[]');
+  await api.dispatch('clearHistory', { revision: 0 });
+  assert.equal(JSON.stringify(messages.at(-1).history), '[]'); assert.equal(Object.hasOwn(messages.at(-1), 'bookmarks'), false);
+  await api.dispatch('clearSearchQueries', { revision: 0 });
+  assert.equal(JSON.stringify(messages.at(-1).searchQueries), '[]'); assert.equal(Object.hasOwn(messages.at(-1), 'history'), false);
+});
+
+test('dropped Windows pushes cannot consume the initial library baseline', t => {
+  const { api, window } = desktopHarness(t);
+  const keys = ['bookmarks', 'history', 'searchQueries', 'credentials'];
+  api.setWindow(null); api.emitSnapshot(); api.setWindow(window);
+  const messages = []; window.webContents.on('sent', (_, event) => { if (event.type === 'snapshot') messages.push(event.data); });
+  api.emitSnapshot(); for (const key of keys) assert.ok(Array.isArray(messages.at(-1)[key]), key);
+  api.resetSnapshotDeltas(); window.webContents.closed = true; api.emitSnapshot(); window.webContents.closed = false;
+  api.emitSnapshot(); for (const key of keys) assert.ok(Array.isArray(messages.at(-1)[key]), key);
+});
+
+test('bookmark file choice cannot complete after navigation starts in the same tab', async t => {
+  const { api, dialog } = desktopHarness(t); await api.newTab('https://before.example/');
+  let finish; dialog.showOpenDialog = () => new Promise(resolve => { finish = resolve; });
+  const pending = api.dispatch('pickBookmarkFile', { tabId: api.activeId(), revision: api.snapshot().bookmarkRevision });
+  await api.navigateTab(api.tabs()[0], 'https://after.example/'); finish({ canceled: true, filePaths: [] });
+  await assert.rejects(pending, e => e.code === 'STALE_DOCUMENT');
+  assert.equal(api.snapshot().bookmarks.length, 0);
+});
+
+test('password CSV dispatch imports counts only and refuses stale revisions, private pages and locked vaults', async t => {
+  const { api, dialog, dir } = desktopHarness(t);
+  api.initializeState();
+  await api.newTab();
+  const file = path.join(dir, 'passwords.csv');
+  fs.writeFileSync(file, 'name,url,username,password,note\nFixture,https://example.com/,fixture,secret-import,\n');
+  dialog.openPath = file; dialog.nextResponse = 0;
+  assert.equal(await api.dispatch('importCredentialCsv', { revision: 0 }), null);
+  assert.equal(api.snapshot().credentials.length, 0);
+  dialog.nextResponse = 1;
+  const result = await api.dispatch('importCredentialCsv', { revision: 0 });
+  assert.equal(result.added, 1);
+  assert.equal(api.snapshot().credentialRevision, 1);
+  assert.ok(!JSON.stringify(api.snapshot()).includes('secret-import') && !JSON.stringify(result).includes('secret-import'));
+  await assert.rejects(api.dispatch('importCredentialCsv', { revision: 0 }), /已变化|已更新/);
+  const normal = api.activeId();
+  await api.newTab(undefined, true);
+  await assert.rejects(api.dispatch('importCredentialCsv', { revision: 1 }), /无痕/);
+  api.switchTab(normal);
+  await api.newTab('https://other.example/');
+  dialog.showMessageBox = async () => { api.switchTab(normal); return { response: 1 }; };
+  await assert.rejects(api.dispatch('importCredentialCsv', { revision: 1 }), /已变化/);
+  assert.equal(api.snapshot().credentialRevision, 1);
+});
+
+test('password CSV dispatch does not open a picker when the existing vault cannot be decrypted', async t => {
+  const { api, dialog, dir } = desktopHarness(t);
+  fs.writeFileSync(path.join(dir, 'passwords.enc'), 'corrupt ciphertext');
+  api.initializeState(); await api.newTab();
+  assert.equal(api.snapshot().credentialsLocked, true);
+  dialog.showOpenDialog = () => { throw new Error('unexpected file picker'); };
+  await assert.rejects(api.dispatch('importCredentialCsv', { revision: 0 }), /锁定/);
+  assert.equal(fs.readFileSync(path.join(dir, 'passwords.enc'), 'utf8'), 'corrupt ciphertext');
+});
+
+test('password CSV confirmation refuses navigation within the same tab without changing the encrypted vault', async t => {
+  const { api, dialog, dir } = desktopHarness(t);
+  api.initializeState(); await api.newTab('https://example.com/login');
+  await api.dispatch('saveCredential', { revision: 0, credential: { label: 'Original', url: 'https://example.com/', username: 'original', password: 'fixture-original' } });
+  const before = fs.readFileSync(path.join(dir, 'passwords.enc'));
+  const file = path.join(dir, 'passwords.csv');
+  fs.writeFileSync(file, 'name,url,username,password,note\nNew,https://new.example.com/,new,fixture-new,\n');
+  dialog.openPath = file;
+  dialog.showMessageBox = async () => { await api.navigateTab(api.tabs()[0], 'https://example.com/next'); return { response: 1 }; };
+  await assert.rejects(api.dispatch('importCredentialCsv', { revision: 1 }), error => error.code === 'STALE_DOCUMENT');
+  assert.equal(api.snapshot().credentials.length, 1); assert.equal(api.snapshot().credentialRevision, 1);
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'passwords.enc')), before);
+});
+
+test('normal, reopened and private pages restrict WebRTC before navigation, even without a proxy', async t => {
+  const { api, app } = desktopHarness(t);
+  const policy = 'disable_non_proxied_udp';
+  assert.ok(app.switches.has('disable-quic'));
+  assert.equal(api.snapshot().proxy.webRtcPolicy, policy);
+  await api.newTab();
+  const normal = await api.newTab('https://rtc.example/');
+  const original = api.tabs().at(-1).view.webContents;
+  assert.equal(original.policyAtLoad, policy);
+  api.closeTab(normal);
+  const reopened = await api.dispatch('reopenTab', { tabId: api.activeId() });
+  const restored = api.tabs().find(tab => tab.id === reopened).view.webContents;
+  assert.notEqual(restored, original);
+  assert.equal(restored.policyAtLoad, policy);
+  await api.newTab('https://rtc.example/private', true);
+  assert.equal(api.tabs().at(-1).view.webContents.policyAtLoad, policy);
+});
+
+test('a failed or ignored WebRTC policy closes the unused view and retry creates a protected one', async t => {
+  const views = [];
+  const { api } = desktopHarness(t, { onView(wc) {
+    views.push(wc);
+    if (views.length === 1) wc.setWebRTCIPHandlingPolicy = () => { throw new Error('native failure'); };
+    if (views.length === 2) wc.getWebRTCIPHandlingPolicy = () => 'default';
+  } });
+  const url = 'https://rtc.example/private';
+  await api.newTab(url, true);
+  const tab = api.tabs()[0];
+  for (let i = 0; i < 2; i++) {
+    assert.equal(views[i].closed, true);
+    assert.equal(views[i].getURL(), '');
+    assert.equal(tab.view, null);
+    assert.equal(tab.loading, false);
+    assert.match(tab.error, /WebRTC/);
+    assert.equal(await api.dispatch('reload'), null);
+  }
+  assert.equal(tab.error, '');
+  assert.equal(tab.view.webContents.getURL(), url);
+  assert.equal(tab.view.webContents.policyAtLoad, 'disable_non_proxied_udp');
+});
+
+test('connection guard restores before normal and private navigation even if the marker is corrupt', async t => {
+  const { api, dir, app, sessions, createdViews } = desktopHarness(t);
+  const marker = path.join(dir, 'proxy-lock.json');
+  fs.writeFileSync(marker, '{');
+  api.initializeState();
+  await api.initializePartition();
+  assert.equal(api.snapshot().proxy.blocked, true);
+  assert.equal(app.resolver.secureDnsMode, 'secure');
+  await api.newTab('https://blocked.example/');
+  await api.newTab('https://blocked.example/private', true);
+  assert.equal(createdViews(), 0);
+  assert.ok(api.tabs().every(tab => tab.error.includes('已拦截')));
+  for (const ses of sessions) {
+    assert.equal(ses.route.mode, 'fixed_servers');
+    assert.ok(ses.webRequest.filter.urls.includes('wss://*/*'));
+    for (const resourceType of ['mainFrame', 'webSocket', 'xhr']) {
+      let result;
+      ses.webRequest.handle({ resourceType }, options => { result = options; });
+      assert.equal(result.cancel, true);
+    }
+  }
+  const check = await api.dispatch('checkNetworkPrivacy');
+  assert.ok(check.armed && check.normal === 'blocked' && check.private === 'blocked');
+  const unblock = api.dispatch('disconnectProxy');
+  await assert.rejects(api.dispatch('settings', { proxyKillSwitch: false }), /切换/);
+  await unblock;
+  assert.equal(app.resolver.secureDnsMode, 'automatic');
+  assert.ok(!fs.existsSync(marker));
+  await api.dispatch('reload');
+  assert.equal(api.tabs().at(-1).view.webContents.getURL(), 'https://blocked.example/private');
+});
+
+function proxyHarness(t) {
+  const core = { starts: 0, selected: '', fail: false, ready: null, beforeReady: null };
+  let nextPort = 38000;
+  const harness = desktopHarness(t, {
+    net: { ...require('node:net'), createServer() {
+      const probe = new EventEmitter();
+      probe.listen = (_options, ready) => { probe.port = nextPort++; queueMicrotask(ready); };
+      probe.address = () => ({ port: probe.port }); probe.close = done => done();
+      return probe;
+    } },
+    spawn() {
+      core.starts++;
+      const proc = new EventEmitter(); proc.exitCode = null;
+      proc.kill = () => { proc.exitCode = 0; proc.emit('exit'); return true; };
+      core.process = proc;
+      return proc;
+    },
+    async fetch(url, options) {
+      if (url.endsWith('/version')) { core.beforeReady?.(); if (core.ready) await core.ready; }
+      if (options?.method === 'PUT') {
+        if (core.fail) return { ok: false, status: 503 };
+        core.selected = JSON.parse(options.body).name;
+      }
+      return { ok: true, status: 200, json: async () => ({ now: core.selected }) };
+    },
+  });
+  return { ...harness, core };
+}
+async function addProxyFixture(api) {
+  return api.dispatch('importProfile', { yaml: 'proxies:\n' + ['First', 'Second'].map(name =>
+    `  - {name: ${name}, type: trojan, server: 1.1.1.1, port: 443, password: fixture-only}`).join('\n') });
+}
+
+test('connected exit remembers the last successful node and restores before loading saved tabs', async t => {
+  const first = proxyHarness(t);
+  first.api.initializeState(); await first.api.initializePartition();
+  const { id } = await addProxyFixture(first.api);
+  await first.api.dispatch('connectProxy', { id });
+  await first.api.dispatch('selectNode', { node: 'Second' });
+  await first.api.newTab('https://resume.example/');
+  const resumeFile = path.join(first.dir, 'proxy-resume.json');
+  const saved = JSON.parse(fs.readFileSync(resumeFile, 'utf8'));
+  assert.deepEqual(saved, { version: 1, enabled: true, profileId: id, node: 'Second' });
+  first.app.emit('before-quit', { preventDefault() {} }); await first.api.shutdown();
+  assert.deepEqual(JSON.parse(fs.readFileSync(resumeFile, 'utf8')), saved);
+  const next = proxyHarness(t); fs.cpSync(first.dir, next.dir, { recursive: true });
+  next.api.initializeState(); await next.api.initializePartition();
+  assert.equal(next.api.snapshot().proxy.connecting, true);
+  assert.equal(next.createdViews(), 0); assert.equal(next.sessions[0].route.proxyRules, 'http://127.0.0.1:1');
+  let release; next.core.ready = new Promise(resolve => { release = resolve; });
+  const restore = next.api.restoreProxyConnection();
+  await assert.rejects(next.api.dispatch('settings', { proxyKillSwitch: false }), /切换/);
+  assert.equal(next.createdViews(), 0);
+  let blocked; next.sessions[0].webRequest.handle({ resourceType: 'mainFrame' }, reply => { blocked = reply.cancel; });
+  assert.equal(blocked, true);
+  release(); await restore;
+  assert.equal(next.api.snapshot().proxy.enabled, true);
+  assert.equal(next.api.snapshot().proxy.node, 'Second'); assert.equal(next.core.starts, 1);
+  await next.api.restoreProxyConnection(); assert.equal(next.core.starts, 1, 'Startup retried more than once');
+  await next.api.initializeTabs();
+  assert.equal(next.api.tabs()[0].view.webContents.getURL(), 'https://resume.example/');
+  assert.equal(next.api.tabs()[0].error, '');
+  await next.api.dispatch('disconnectProxy');
+});
+
+test('an unsuccessful automatic reconnect stays blocked and explicit disconnect prevents the next reconnect', async t => {
+  const first = proxyHarness(t);
+  first.api.initializeState(); await first.api.initializePartition();
+  const { id } = await addProxyFixture(first.api); await first.api.dispatch('connectProxy', { id });
+  first.app.emit('before-quit', { preventDefault() {} }); await first.api.shutdown();
+  const next = proxyHarness(t); fs.cpSync(first.dir, next.dir, { recursive: true });
+  next.core.fail = true; next.api.initializeState(); await next.api.initializePartition(); await next.api.restoreProxyConnection();
+  assert.equal(next.api.snapshot().proxy.blocked, true); assert.equal(next.api.snapshot().proxy.enabled, false);
+  assert.match(next.api.snapshot().proxy.status, /自动重连失败/);
+  assert.equal(next.sessions[0].route.proxyRules, 'http://127.0.0.1:1');
+  await next.api.restoreProxyConnection(); assert.equal(next.core.starts, 1);
+  await next.api.dispatch('disconnectProxy');
+  assert.equal(next.sessions[0].route.mode, 'system');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next.dir, 'proxy-resume.json'), 'utf8')), { version: 1, enabled: false });
+  assert.equal(fs.existsSync(path.join(next.dir, 'proxy-lock.json')), false);
+  const last = proxyHarness(t); fs.cpSync(next.dir, last.dir, { recursive: true });
+  last.api.initializeState(); await last.api.initializePartition(); await last.api.restoreProxyConnection();
+  assert.equal(last.core.starts, 0); assert.equal(last.api.snapshot().proxy.enabled, false);
+  assert.equal(last.sessions[0].route.mode, 'system');
+});
+
+test('saved reconnect intent protects startup even when the previous connection had disabled the kill switch', async t => {
+  const first = proxyHarness(t);
+  first.api.initializeState(); await first.api.initializePartition();
+  await first.api.dispatch('settings', { proxyKillSwitch: false });
+  const { id } = await addProxyFixture(first.api); await first.api.dispatch('connectProxy', { id });
+  assert.equal(fs.existsSync(path.join(first.dir, 'proxy-lock.json')), false);
+  first.app.emit('before-quit', { preventDefault() {} }); await first.api.shutdown();
+  const next = proxyHarness(t); fs.cpSync(first.dir, next.dir, { recursive: true });
+  next.api.initializeState(); await next.api.initializePartition();
+  assert.equal(next.api.snapshot().proxy.connecting, true); assert.equal(next.api.snapshot().proxy.killSwitch, false);
+  assert.equal(next.sessions[0].route.proxyRules, 'http://127.0.0.1:1');
+  await next.api.restoreProxyConnection(); assert.equal(next.api.snapshot().proxy.enabled, true);
+  await next.api.dispatch('disconnectProxy');
+});
+
+test('a failed node change preserves the last successful reconnect target', async t => {
+  const first = proxyHarness(t);
+  first.api.initializeState(); await first.api.initializePartition();
+  const { id } = await addProxyFixture(first.api);
+  await first.api.dispatch('connectProxy', { id });
+  await first.api.dispatch('selectNode', { node: 'Second' });
+  first.core.fail = true;
+  await assert.rejects(first.api.dispatch('selectNode', { node: 'First' }), /503/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(first.dir, 'proxy-resume.json'), 'utf8')).node, 'Second');
+  first.app.emit('before-quit', { preventDefault() {} }); await first.api.shutdown();
+  const next = proxyHarness(t); fs.cpSync(first.dir, next.dir, { recursive: true });
+  next.api.initializeState(); await next.api.initializePartition(); await next.api.restoreProxyConnection();
+  assert.equal(next.api.snapshot().proxy.node, 'Second');
+  assert.equal(next.core.selected, 'Second');
+  await next.api.dispatch('disconnectProxy');
+});
+
+test('an explicit retry can select the failed node without changing the last success first', async t => {
+  const { api, core, dir } = proxyHarness(t); api.initializeState(); await api.initializePartition();
+  const { id } = await addProxyFixture(api); await api.dispatch('connectProxy', { id });
+  core.fail = true; await assert.rejects(api.dispatch('selectNode', { node: 'Second' }), error => error.code === 'NETWORK_FAILED');
+  assert.equal(api.snapshot().proxy.blocked, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'proxy-resume.json'))).node, 'First');
+  core.fail = false; await api.dispatch('connectProxy', { id, node: 'Second' });
+  assert.equal(api.snapshot().proxy.node, 'Second'); assert.equal(api.snapshot().profiles[0].selected, 'Second');
+  await api.dispatch('disconnectProxy');
+});
+
+test('cancelling an in-flight connection blocks both sessions, ignores late readiness and disarms restart', async t => {
+  for (const killSwitch of [true, false]) {
+    const { api, core, dir, sessions } = proxyHarness(t); api.initializeState(); await api.initializePartition();
+    await api.dispatch('settings', { proxyKillSwitch: killSwitch }); await api.newTab(undefined, true);
+    const { id } = await addProxyFixture(api);
+    let release, entered; core.ready = new Promise(resolve => { release = resolve; });
+    const waiting = new Promise(resolve => { entered = resolve; }); core.beforeReady = entered;
+    const connection = api.dispatch('connectProxy', { id }); const rejected = assert.rejects(connection, error => error.code === 'STALE_DOCUMENT');
+    await waiting;
+    const cancel = api.dispatch('cancelProxyConnection');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'proxy-resume.json'))), { version: 1, enabled: false });
+    await assert.rejects(api.dispatch('connectProxy', { id }), error => error.code === 'NETWORK_BLOCKED');
+    release(); await cancel; await rejected;
+    assert.equal(api.snapshot().proxy.blocked, true); assert.equal(api.snapshot().proxy.enabled, false);
+    assert.equal(core.process.exitCode, 0); assert.equal(fs.existsSync(path.join(dir, 'core/runtime.yaml')), false);
+    for (const session of sessions) assert.equal(session.route.proxyRules, 'http://127.0.0.1:1');
+    assert.equal(fs.existsSync(path.join(dir, 'proxy-lock.json')), true);
+    core.ready = null; await api.dispatch('connectProxy', { id, node: 'Second' });
+    await api.dispatch('cancelProxyConnection');
+    assert.equal(api.snapshot().proxy.enabled, true, 'A stale cancel must not disconnect a committed connection');
+    await api.dispatch('disconnectProxy');
+  }
+});
+
+test('quitting during automatic reconnect stops the owned core without loading tabs or clearing intent', async t => {
+  const first = proxyHarness(t);
+  first.api.initializeState(); await first.api.initializePartition();
+  const { id } = await addProxyFixture(first.api); await first.api.dispatch('connectProxy', { id });
+  first.app.emit('before-quit', { preventDefault() {} }); await first.api.shutdown();
+  const next = proxyHarness(t); fs.cpSync(first.dir, next.dir, { recursive: true });
+  const saved = fs.readFileSync(path.join(next.dir, 'proxy-resume.json'), 'utf8');
+  next.api.initializeState(); await next.api.initializePartition();
+  let release, started;
+  next.core.ready = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  next.core.beforeReady = started;
+  const restore = next.api.restoreProxyConnection();
+  await ready;
+  next.app.emit('before-quit', { preventDefault() {} });
+  release(); await restore; await next.api.shutdown();
+  assert.equal(next.core.starts, 1); assert.equal(next.core.process.exitCode, 0);
+  assert.equal(next.createdViews(), 0); assert.equal(next.api.snapshot().proxy.enabled, false);
+  assert.equal(fs.existsSync(path.join(next.dir, 'core', 'runtime.yaml')), false);
+  assert.equal(fs.readFileSync(path.join(next.dir, 'proxy-resume.json'), 'utf8'), saved);
+  await next.api.restoreProxyConnection(); assert.equal(next.core.starts, 1);
+  assert.equal(next.app.quitCalls, 1);
+});
+
+test('strict node lookup refuses fallback, mixed private answers and unsafe unblocking', async t => {
+  const { api, dir, sessions } = desktopHarness(t);
+  api.initializeState();
+  await api.initializePartition();
+  const ses = sessions[0];
+  const host = 'proxy.example.org';
+  let lookups = 0;
+  ses.resolveHost = async (name, options) => {
+    assert.equal(name, host);
+    assert.equal(options.source, 'dns');
+    assert.equal(options.cacheUsage, 'disallowed');
+    lookups++;
+    throw new Error('fixture');
+  };
+  const { id } = await api.dispatch('importProfile', { yaml: `proxies:\n  - {name: Test, type: trojan, server: ${host}, port: 443, password: test-only}` });
+  await assert.rejects(api.dispatch('connectProxy', { id }), /未回退到系统 DNS/);
+  assert.equal(lookups, 1);
+  assert.ok(api.snapshot().proxy.blocked && fs.existsSync(path.join(dir, 'proxy-lock.json')));
+  assert.ok(ses.calls.includes('dns') && ses.calls.includes('connections'));
+  for (const [action, payload] of [
+    ['settings', { proxyKillSwitch: false }], ['settings', { dns: '1.1.1.1' }], ['checkUpdate', {}],
+    ['downloadAction', { command: 'resume' }], ['downloadBatch', { command: 'retry' }], ['removeProfile', { id }],
+    ['importProfile', { url: 'https://127.0.0.1/test' }],
+  ]) await assert.rejects(api.dispatch(action, payload), /拦截|断开代理/);
+  ses.resolveHost = async () => ({ endpoints: [{ address: '1.1.1.1', family: 'ipv4' }, { address: '127.0.0.1', family: 'ipv4' }] });
+  await assert.rejects(api.publicLookup(host, true), /私有/);
+  ses.resolveProxy = async url => url.startsWith('ws:') ? 'DIRECT' : 'PROXY 127.0.0.1:1';
+  assert.equal((await api.dispatch('checkNetworkPrivacy')).normal, 'failed');
+  await api.dispatch('disconnectProxy');
+});
+
+test('only explicit boolean preferences opt out of the proxy protections', async t => {
+  const { api, dir, sessions } = desktopHarness(t);
+  api.initializeState();
+  await api.initializePartition();
+  assert.ok(api.snapshot().proxy.killSwitch && api.snapshot().proxy.dnsProtection);
+  await assert.rejects(api.dispatch('settings', { proxyDnsProtection: 'false' }), /开关/);
+  await api.dispatch('settings', { proxyKillSwitch: false, proxyDnsProtection: false });
+  const { settings } = JSON.parse(fs.readFileSync(path.join(dir, 'browser.json'), 'utf8'));
+  assert.equal(settings.proxyKillSwitch, false);
+  assert.equal(settings.proxyDnsProtection, false);
+  await api.handleProxyLoss('内核已停止');
+  assert.equal(sessions[0].route.mode, 'system');
+  assert.ok(!api.snapshot().proxy.blocked);
+});
+
+test('proxy loss aborts active downloads and pauses queued jobs until an explicit resume', async t => {
+  const { api, sessions } = desktopHarness(t);
+  api.initializeState();
+  await api.initializePartition();
+  const signals = [];
+  sessions[0].fetch = (_url, { signal }) => new Promise((_, reject) => {
+    signals.push(signal);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  const ids = [];
+  for (let i = 0; i < 4; i++) ids.push(await api.dispatch('download', { url: `https://download.example/${i}` }));
+  const statuses = () => Array.from(api.snapshot().downloads, row => row.status);
+  assert.deepEqual(statuses(), ['queued', 'downloading', 'downloading', 'downloading']);
+  await api.handleProxyLoss('内核已停止');
+  assert.equal(signals.length, 3);
+  assert.ok(signals.every(signal => signal.aborted));
+  assert.deepEqual(statuses(), Array(4).fill('paused'));
+  await assert.rejects(api.dispatch('downloadBatch', { ids, command: 'resume' }), /拦截/);
+  await api.dispatch('disconnectProxy');
+  assert.equal(signals.length, 3);
+  assert.deepEqual(statuses(), Array(4).fill('paused'));
+  await api.dispatch('downloadAction', { id: ids[3], command: 'resume' });
+  assert.equal(signals.length, 4);
+  await api.dispatch('downloadAction', { id: ids[3], command: 'pause' });
+  assert.ok(signals[3].aborted);
+});
+
+test('subscription HTTP responses preserve binary content and reject empty, partial or oversized bodies before import', async t => {
+  const pending = [];
+  const https = { get(url, options, callback) {
+    const next = pending.shift();
+    assert.ok(next, 'Unexpected HTTP request');
+    const res = new (require('node:stream').PassThrough)();
+    res.statusCode = next.status;
+    res.headers = next.headers || {};
+    setImmediate(() => {
+      callback(res);
+      if (!res.destroyed) res.end(next.body);
+    });
+    return new EventEmitter();
+  } };
+  const {api,dir} = desktopHarness(t, { https });
+  const url = 'https://1.1.1.1/test-only'; // No DNS or sockets; HTTPS is stubbed above.
+  for (const status of [204, 205, 206, 304, 404, 503]) {
+    pending.push({status});
+    await assert.rejects(api.dispatch('importProfile', {url}), new RegExp(`HTTP ${status}`));
+  }
+  pending.push({status:200});
+  await assert.rejects(api.dispatch('importProfile', {url}), /未返回订阅内容/);
+  pending.push({status:200, headers:{'content-length':'2097153'}});
+  await assert.rejects(api.dispatch('importProfile', {url}), /超过大小限制/);
+  pending.push({status:200, body:Buffer.alloc(9)});
+  await assert.rejects(api.safeFetchExternal(url, {maxBytes:8}), /超过大小限制/);
+  for (const location of ['http://example.com/', 'https://127.0.0.1/', 'https://user@host.example/']) {
+    pending.push({status:302, headers:{location}});
+    await assert.rejects(api.safeFetchExternal(url), /不安全地址|私有网络/);
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'profiles')), false);
+  const body = Buffer.from([0xff, 0x00, 0x80, 0x20, 0x0a]);
+  pending.push({status:307, headers:{location:'/relative'}}, {status:200, body});
+  assert.deepEqual(await api.safeFetchExternal(url, {maxBytes:body.length}), body);
+  assert.equal(pending.length, 0);
+});
 
 test('bookmark edits and imports persist atomically, and never act on stale selections or a private tab', async t => {
   const {api,dir} = desktopHarness(t);
@@ -252,23 +785,98 @@ test('credential vault persists encrypted data, keeps secrets out of snapshots a
   // Private mode cannot mutate the vault.
   const secret = await api.newTab(undefined,true);
   await assert.rejects(api.dispatch('saveCredential',{tabId:secret,revision:api.snapshot().credentialRevision,credential:{label:'x',url:'https://a.example/',username:'u',password:'p'}}),/无痕/);
+  clipboard.text = '';
+  await assert.rejects(api.dispatch('copyCredential',{tabId:secret,id:saved.id}),/无痕/);
+  assert.equal(clipboard.text,'');
   await api.closeTab(secret);
   if (api.activeId() !== tab.id) await api.switchTab(tab.id);
 
-  tab.view.webContents.jsHook = code => code.includes('__micaCredentialForm.fill')
+  tab.view.webContents.executeJavaScriptInIsolatedWorld = async (world,[{code}]) => {
+    assert.equal(world,618);
+    return code.includes('("fill",')
     ? { filledUser: true, filledPassword: true, hasPasswordField: true }
-    : code.includes('__micaCredentialForm.capture')
+    : code.includes('("capture",')
       ? { username: 'captured', password: 'captured-pw' }
-      : 'ready';
+      : { kind: 'login', unexpected: 'not public' };
+  };
   const common = { tabId:tab.id, viewportRevision:api.snapshot().viewportRevision, documentRevision:tab.documentRevision ?? 0, expectedUrl:tab.url };
   const filled = await api.dispatch('fillCredential',{...common,id:saved.id});
   assert.equal(filled.filledPassword,true);
   const captured = await api.dispatch('captureCredential',common);
   assert.equal(captured.username,'captured');
+  assert.equal(captured.url,'https://accounts.mica.example/');
   await assert.rejects(api.dispatch('fillCredential',{...common,expectedUrl:'https://wrong.example/' ,id:saved.id}),/变化|加载/);
 
   await api.dispatch('removeCredential',{tabId:tab.id,revision:api.snapshot().credentialRevision,id:saved.id});
   assert.equal(api.snapshot().credentials.length,0);
+});
+
+test('quick credentials require an active HTTPS tab, exact origin and fresh binding on confirmation', async t => {
+  const {api, window} = desktopHarness(t);
+  await api.newTab();
+  const tab = api.tabs().find(row => row.id === api.activeId());
+  await api.navigateTab(tab,'https://accounts.mica.example/login');
+  tab.view.webContents.emit('did-navigate',{},tab.url);
+  tab.visible = true;
+  window.isFocused = () => true;
+  const common = { tabId:tab.id, viewportRevision:api.snapshot().viewportRevision, documentRevision:tab.documentRevision ?? 0, expectedUrl:tab.url };
+  let calls = 0;
+  tab.view.webContents.executeJavaScriptInIsolatedWorld = async (world,[{code}]) => {
+    calls++; assert.equal(world,618); assert.ok(code.includes('("hint",'));
+    return {kind:'login', username:'not public', password:'not public'};
+  };
+  assert.equal(await api.dispatch('credentialHint',common),'login');
+  window.isFocused = () => false;
+  await assert.rejects(api.dispatch('credentialHint',common),/当前网页/);
+  window.isFocused = () => true;
+  const credential = {url:tab.url,username:'sample',password:'example-only'};
+  const args = {...common, focused:true, revision:0,credential};
+  await assert.rejects(api.dispatch('saveCredential',{...args,documentRevision:-1}),/变化/);
+  for (const url of ['http://accounts.mica.example/', 'https://accounts.mica.example:444/', 'https://mica.example/']) {
+    const credential = {...args.credential,url};
+    await assert.rejects(api.dispatch('saveCredential',{...args,credential}),/HTTPS/);
+    const {id} = await api.dispatch('saveCredential',{revision:args.revision++,credential});
+    await assert.rejects(api.dispatch('fillCredential',{...common,id}),/HTTPS/);
+    await assert.rejects(api.dispatch('saveCredential',{...args,credential:{...args.credential,id}}),/HTTPS/);
+  }
+  assert.equal(calls,1);
+});
+
+test('HTTP loopback quick credentials bind the exact host, port and scheme at the native boundary', async t => {
+  const { api, window } = desktopHarness(t);
+  await api.newTab();
+  const tab = api.tabs().find(row => row.id === api.activeId());
+  await api.navigateTab(tab, 'http://localhost:3007/login');
+  tab.view.webContents.emit('did-navigate', {}, tab.url);
+  tab.visible = true; window.isFocused = () => true;
+  const common = { tabId: tab.id, viewportRevision: api.snapshot().viewportRevision,
+    documentRevision: tab.documentRevision ?? 0, expectedUrl: tab.url };
+  let calls = 0;
+  tab.view.webContents.executeJavaScriptInIsolatedWorld = async (world, [{ code }]) => {
+    calls++; assert.equal(world, 618);
+    return code.includes('("fill",') ? { filledUser: true, filledPassword: true, hasPasswordField: true }
+      : code.includes('("capture",') ? { username: 'fixture-local', password: 'fixture-local-only' } : { kind: 'login' };
+  };
+  assert.equal(await api.dispatch('credentialHint', common), 'login');
+  const { id } = await api.dispatch('saveCredential', { ...common, focused: true, revision: 0,
+    credential: { url: tab.url, username: 'fixture-local', password: 'fixture-local-only' } });
+  assert.equal((await api.dispatch('fillCredential', { ...common, focused: true, id })).filledPassword, true);
+  const capture = await api.dispatch('captureCredential', common);
+  assert.equal(capture.url, 'http://localhost:3007/');
+  assert.equal(capture.username, 'fixture-local');
+  const before = calls;
+  for (const url of ['http://localhost:3008/', 'https://localhost:3007/', 'http://127.0.0.1:3007/', 'http://localhost.evil.example:3007/']) {
+    const { id: other } = await api.dispatch('saveCredential', { revision: api.snapshot().credentialRevision,
+      credential: { url, username: 'fixture-local', password: 'fixture-other-only' } });
+    await assert.rejects(api.dispatch('fillCredential', { ...common, focused: true, id: other }), /完全匹配/);
+  }
+  assert.equal(calls, before, 'A different local service reached the page form');
+  window.isFocused = () => false;
+  await assert.rejects(api.dispatch('credentialHint', common), /当前网页/);
+  await assert.rejects(api.dispatch('fillCredential', { ...common, focused: true, id }), /当前网页/);
+  window.isFocused = () => true;
+  await assert.rejects(api.dispatch('fillCredential', { ...common, documentRevision: -1, focused: true, id }), /变化/);
+  assert.ok(!JSON.stringify(api.snapshot()).includes('fixture-local-only'));
 });
 
 test('backup export/import encrypts secrets, previews and merges without overwriting', async t => {
@@ -299,7 +907,7 @@ test('backup export/import encrypts secrets, previews and merges without overwri
   dialog.openPath = encPath;
   const picked = await api.dispatch('pickBackupFile',{tabId:tab.id});
   assert.equal(picked.needsPassphrase,true);
-  await assert.rejects(api.dispatch('previewBackup',{tabId:tab.id,token:picked.token,passphrase:'wrong-passphrase'}),/口令|损坏/);
+  await assert.rejects(api.dispatch('previewBackup',{tabId:tab.id,token:picked.token,passphrase:'wrong-passphrase'}),{code:'DECRYPT_FAILED'});
   const preview = await api.dispatch('previewBackup',{tabId:tab.id,token:picked.token,passphrase:'backup-passphrase'});
   assert.equal(preview.counts.credentials,1);
   const applied = await api.dispatch('applyBackup',{tabId:tab.id,token:picked.token,passphrase:'backup-passphrase',categories:['bookmarks','credentials','startSettings']});
@@ -316,6 +924,109 @@ test('backup export/import encrypts secrets, previews and merges without overwri
   await api.closeTab(secret);
 });
 
+
+test('backup receipt distinguishes disk full from an incomplete rollback without reporting success', async t => {
+  const txn = mainRequire('./fs-txn.cjs');
+  let rollbackFailed = false;
+  t.mock.method(txn, 'commitFiles', async () => {
+    throw new txn.BackupTransactionError('test failure', 'commit', { code: 'ENOSPC' }, rollbackFailed);
+  });
+  const { api, dir, dialog } = desktopHarness(t);
+  const tabId = await api.newTab();
+  dialog.openPath = path.join(dir, 'backup.json');
+  fs.writeFileSync(dialog.openPath, JSON.stringify({ format: 'mica-backup-v2',
+    bookmarks: [{ title: 'Test', url: 'https://backup.example/', time: Date.now() }] }));
+  for (const expected of ['DISK_FULL', 'ROLLBACK_FAILED']) {
+    const { token } = await api.dispatch('pickBackupFile', { tabId });
+    const receipt = await api.dispatch('applyBackup', { tabId, token, categories: ['bookmarks'] });
+    assert.deepEqual(receipt.errors.bookmarks, { version: 1, code: expected });
+    assert.equal(receipt.added.bookmarks, 0);
+    assert.equal(api.snapshot().bookmarks.length, 0);
+    rollbackFailed = true;
+  }
+});
+
+test('backup partial preparation reports code-only failures and a fresh explicit retry imports only missing data', async t => {
+  const { VaultStore } = mainRequire('./vault.cjs');
+  const encode = VaultStore.prototype.encode;
+  let failVault = true;
+  t.mock.method(VaultStore.prototype, 'encode', function(...args) {
+    if (failVault) throw Object.assign(new Error('SECRET C:\\private'), { code: 'EACCES' });
+    return encode.apply(this, args);
+  });
+  const { api, dialog, dir } = desktopHarness(t);
+  const tabId = await api.newTab();
+  const format = mainRequire('../shared/backup.cjs');
+  const data = format.buildBackup({
+    bookmarks: [{ title: 'Receipt', url: 'https://receipt.example.org/', time: 1798704000000 }],
+    credentials: [{ id: 'receipt-credential-1', url: 'https://receipt.example.org/', username: 'fixture', password: 'fixture-password', updated: 1798704000000 }],
+  }, { encrypted: true });
+  dialog.openPath = path.join(dir, 'receipt.json');
+  fs.writeFileSync(dialog.openPath, format.encryptBackup(data, 'synthetic-receipt-passphrase'));
+  const apply = async () => api.dispatch('applyBackup', { tabId,
+    token: (await api.dispatch('pickBackupFile', { tabId })).token,
+    passphrase: 'synthetic-receipt-passphrase', categories: ['bookmarks', 'credentials'] });
+  const partial = await apply();
+  assert.equal(partial.added.bookmarks, 1);
+  assert.equal(partial.added.credentials, 0);
+  assert.equal(partial.skipped.credentials, 1);
+  assert.deepEqual(partial.errors.credentials, { version: 1, code: 'PERMISSION_DENIED' });
+  assert.doesNotMatch(JSON.stringify(partial), /SECRET|private|fixture-password/);
+  assert.equal(api.snapshot().bookmarks.length, 1);
+  assert.equal(api.snapshot().credentials.length, 0);
+  failVault = false;
+  const retried = await apply();
+  assert.equal(retried.added.bookmarks, 0);
+  assert.equal(retried.duplicates.bookmarks, 1);
+  assert.equal(retried.added.credentials, 1);
+  const repeated = await apply();
+  assert.equal(repeated.added.credentials, 0);
+  assert.equal(repeated.duplicates.credentials, 1);
+});
+
+test('backup script store accounting includes offline validation and storage skips', async t => {
+  const { api, dialog, dir } = desktopHarness(t, { scriptStorageLimit: 1024 });
+  const tabId = await api.newTab();
+  const source = '// ==UserScript==\n// @name Receipt\n// @match https://receipt.example.org/*\n// @grant none\n// ==/UserScript==\n';
+  const scripts = [source, source + ' '.repeat(2048), 'not a user script'].map((source, i) => ({
+    id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`, enabled: false, source,
+  }));
+  dialog.openPath = path.join(dir, 'script-receipt.json');
+  fs.writeFileSync(dialog.openPath, JSON.stringify({ format: 'mica-backup-v2', scripts }));
+  const { token, counts } = await api.dispatch('pickBackupFile', { tabId });
+  assert.equal(counts.scripts, 3);
+  const result = await api.dispatch('applyBackup', { tabId, token, categories: ['scripts'] });
+  assert.equal(result.added.scripts, 1);
+  assert.equal(result.skipped.scripts, 2);
+  assert.equal(result.capacity.scripts, 1);
+  assert.equal(result.duplicates.scripts, 0);
+  assert.deepEqual(result.errors.scripts, { version: 1, code: 'INVALID_INPUT' });
+  assert.equal(result.added.scripts + result.skipped.scripts, counts.scripts);
+  assert.equal(api.snapshot().scripts.length, 1);
+});
+
+test('an incomplete backup rollback stops settings and homepage follow-up writes', async t => {
+  const txn = mainRequire('./fs-txn.cjs');
+  t.mock.method(txn, 'commitFiles', async () => {
+    throw new txn.BackupTransactionError('SECRET', 'commit', { code: 'ENOSPC' }, true);
+  });
+  const { api, dialog, dir } = desktopHarness(t);
+  const tabId = await api.newTab(), theme = api.snapshot().settings.theme;
+  dialog.openPath = path.join(dir, 'rollback-receipt.json');
+  fs.writeFileSync(dialog.openPath, JSON.stringify({ format: 'mica-backup-v2',
+    bookmarks: [{ title: 'Receipt', url: 'https://receipt.example.org/', time: 1798704000000 }],
+    settings: { theme: theme === 'dark' ? 'light' : 'dark' },
+    startSettings: { layout: 'compact', wallpaper: { kind: 'tide' }, links: [] },
+  }));
+  const { token } = await api.dispatch('pickBackupFile', { tabId });
+  const result = await api.dispatch('applyBackup', { tabId, token, categories: ['bookmarks', 'settings', 'startSettings'] });
+  assert.equal(result.settingsRestored, false);
+  assert.deepEqual(result.settingsError, { version: 1, code: 'ROLLBACK_FAILED' });
+  assert.deepEqual(result.errors.startSettings, { version: 1, code: 'ROLLBACK_FAILED' });
+  assert.equal(result.startSettings, null);
+  assert.equal(api.snapshot().settings.theme, theme);
+  assert.doesNotMatch(JSON.stringify(result), /SECRET|rollback-receipt/);
+});
 
 test('backup apply is all-or-nothing across files and a retry after clearing the fault imports once', async t => {
   const { api, dir, dialog } = desktopHarness(t);
@@ -359,7 +1070,7 @@ test('backup apply is all-or-nothing across files and a retry after clearing the
   for (const key of categories) {
     assert.equal(failed.added[key], 0, `${key} must not be reported as imported`);
     assert.ok(failed.skipped[key] >= 1, `${key} is reported as skipped`);
-    assert.equal(failed.errors[key], '未能写入本机存储');
+    assert.deepEqual(failed.errors[key], { version: 1, code: 'SAVE_FAILED' });
   }
   assert.equal(failed.added.bookmarks + failed.added.history + failed.added.searchQueries + failed.added.scripts, 0);
   const afterFail = api.snapshot();
@@ -480,17 +1191,36 @@ test('a popup settling after window teardown cannot overwrite the last saved ses
   await assert.rejects(h.api.newTab(), /退出/);
 });
 
-test('second instance restores the owning window without opening its command-line URL', async (t) => {
+test('second instance queues a safe URL until tabs are restored and focuses the owning window', async (t) => {
   const h = desktopHarness(t);
   await h.api.newTab();
   const selected = h.api.activeId();
   h.window.minimized = true;
-  h.app.emit('second-instance', {}, ['Mica.exe', 'https://ignored.mica.example/']);
+  h.app.emit('second-instance', {}, ['Mica.exe', '--', 'https://external.mica.example/', 'javascript:alert(1)']);
   assert.equal(h.window.minimized, false);
   assert.equal(h.window.shown, 1);
   assert.equal(h.window.focused, 1);
   assert.equal(h.api.tabs().length, 1);
   assert.equal(h.api.activeId(), selected);
+  h.api.readyForExternalLinks();
+  assert.equal(h.api.tabs().length, 2);
+  assert.equal(h.api.tabs()[1].url, 'https://external.mica.example/');
+  assert.equal(h.api.tabs()[1].isPrivate, false);
+  h.api.readyForExternalLinks();
+  assert.equal(h.api.tabs().length, 2, 'queued URL is consumed only once');
+});
+
+test('warm external links never replace existing tabs or inherit the private session', async t => {
+  const h = desktopHarness(t);
+  await h.api.newTab('https://private.example/', true);
+  const selected = h.api.activeId();
+  h.api.readyForExternalLinks();
+  h.app.emit('second-instance', {}, ['Mica.exe', '--', 'http://localhost:8080/', '--dev']);
+  assert.equal(h.api.tabs().length, 2);
+  assert.equal(h.api.tabs()[0].id, selected);
+  assert.equal(h.api.tabs()[0].isPrivate, true);
+  assert.equal(h.api.tabs()[1].url, 'http://localhost:8080/');
+  assert.equal(h.api.tabs()[1].isPrivate, false);
 });
 
 test('non-owning second process exits without initializing or persisting a profile', async (t) => {
@@ -735,19 +1465,16 @@ test('page tools reject stale documents, private pages and arbitrary wallpaper t
   const source = 'https://public.example.org/story';
   await api.newTab(source + '?key=not-forwarded#top');
   const original = pageFor(api);
-  const payload = {...original, source, target:'en'};
+  const payload = {...original, operation:'start', target:'en', mode:'bilingual', scope:'page'};
   const wc = api.tabs()[0].view.webContents;
   wc.executeJavaScriptInIsolatedWorld = async () => ({title:'demo',paragraphs:['article'],truncated:false});
   assert.equal((await api.dispatch('readArticle',payload)).title,'demo');
   await assert.rejects(api.dispatch('pickWallpaper',payload),/普通起始页/);
-  await assert.rejects(api.dispatch('translatePage',{...payload,source:'https://elsewhere.example.org/'}),/确认/);
-  const translated = await api.dispatch('translatePage',payload);
-  assert.equal(translated,api.activeId());
-  assert.equal(api.tabs().length,2);
-  const url = new URL(api.tabs()[1].url);
-  assert.equal(url.hostname,'translate.google.com');
-  assert.equal(url.searchParams.get('u'),source);
-  assert.doesNotMatch(url.href,/not-forwarded|#top/);
+  await assert.rejects(api.dispatch('translatePage',payload),/确认/);
+  assert.equal((await api.dispatch('translatePage',{...payload,operation:'status'})).status,'idle');
+  assert.equal(api.tabs().length,1);
+  assert.equal(api.activeId(),original.tabId);
+  await api.newTab(source);
   api.switchTab(original.tabId);
   for (const action of ['readArticle','translatePage','setSiteMedia','clearSiteData']) await assert.rejects(api.dispatch(action,payload),/变化/);
   await api.newTab(source, true);
@@ -859,6 +1586,11 @@ test('download shutdown is idempotent, pauses queued work and rejects new or res
 
 test('desktop settings validate custom search templates and download caps before saving', async t => {
   const { api, dir } = desktopHarness(t);
+  assert.equal(api.snapshot().settings.bookmarkBar, true);
+  await api.dispatch('settings', { bookmarkBar: false });
+  await api.dispatch('settings', { bookmarkBar: 'true' });
+  assert.equal(api.snapshot().settings.bookmarkBar, false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'browser.json'), 'utf8')).settings.bookmarkBar, false);
   await assert.rejects(api.dispatch('settings', { searchEngine: 'custom' }), /搜索模板/);
   for (const searchTemplate of [
     'javascript:%s', 'https://%s.example/', 'https://search.example/?q=plain',

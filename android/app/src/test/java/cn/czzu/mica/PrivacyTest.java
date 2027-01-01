@@ -5,6 +5,10 @@ import com.google.gson.JsonParser;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -64,6 +68,90 @@ public class PrivacyTest {
         assertThrows(IllegalArgumentException.class, () -> f.updated(invalid));
         JsonObject many = policy(); for (int i=0;i<256;i++) many.getAsJsonArray("allow").add("a.example");
         assertThrows(IllegalArgumentException.class, () -> f.updated(many));
+    }
+    @Test public void domainNormalizationMatchesOriginalBoundariesAndGeneratedCorpus() {
+        assertEquals("", AdBlock.domain(null));
+        List<String> boundaries = List.of("", ".", "a", "a.", "A.Example.", "A.Example..", "a..example", "-a.example", "a-.example",
+            "a.123", "a.1b", "a.b1", "a.b-1", "a.b--c", "a".repeat(63) + ".example", "a".repeat(64) + ".example",
+            "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61),
+            "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61) + ".");
+        for (String host : boundaries) assertEquals(host, originalDomain(host), AdBlock.domain(host));
+        for (int c = 0; c < 512; c++) for (String host : List.of((char)c + "a.example", "a" + (char)c + ".example", "a.example" + (char)c))
+            assertEquals("character " + c, originalDomain(host), AdBlock.domain(host));
+        Random random = new Random(20270101L);
+        String alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:/ _\u00e9\u4e2d";
+        for (int i = 0; i < 10000; i++) {
+            StringBuilder host = new StringBuilder();
+            for (int n = random.nextInt(270); n > 0; n--) host.append(alphabet.charAt(random.nextInt(alphabet.length())));
+            String value = i % 2 == 0 ? "Host" + i + ".SuB-" + (i % 73) + ".Example" + (i % 3 == 0 ? "." : "") : host.toString();
+            assertEquals(value, originalDomain(value), AdBlock.domain(value));
+        }
+    }
+    @Test public void everyBuiltInRuleKeepsNormalizationDeduplicationAndBlocking() throws Exception {
+        AdBlock filter = rules(); Set<String> expected = new LinkedHashSet<>();
+        try (InputStreamReader reader = new InputStreamReader(getClass().getResourceAsStream("/ad-domains.json"), StandardCharsets.UTF_8)) {
+            for (com.google.gson.JsonElement value : JsonParser.parseReader(reader).getAsJsonArray()) {
+                String domain = originalDomain(value.getAsString()); expected.add(domain);
+                assertEquals(domain, AdBlock.domain(value.getAsString()));
+                assertFalse(domain.isEmpty()); assertTrue(domain, filter.blocks("", domain, false, ""));
+            }
+        }
+        assertEquals(expected.size(), filter.snapshot().get("builtIn"));
+        java.lang.reflect.Field field = AdBlock.class.getDeclaredField("builtIn"); field.setAccessible(true);
+        assertEquals(expected, new LinkedHashSet<>((Collection<?>)field.get(filter)));
+    }
+    @Test public void ruleUpdatesShareImmutableBuiltinsButKeepCustomPoliciesIndependent() throws Exception {
+        AdBlock first = rules(), second = first.updated(policy());
+        java.lang.reflect.Field field = AdBlock.class.getDeclaredField("builtIn"); field.setAccessible(true);
+        Object index = field.get(first); assertSame(index, field.get(second));
+        assertThrows(UnsupportedOperationException.class, () -> ((Collection<?>)index).clear());
+        JsonObject next = policy(); next.getAsJsonArray("custom").add("new.example");
+        AdBlock third = second.updated(next); next.getAsJsonArray("custom").add("late.example");
+        assertTrue(third.blocks("other.example", "new.example", false, ""));
+        assertFalse(second.blocks("other.example", "new.example", false, ""));
+        assertFalse(first.blocks("other.example", "ads.example", false, ""));
+        assertFalse(third.blocks("other.example", "late.example", false, ""));
+        assertTrue(second.blocks("other.example", "ads.example", false, ""));
+        assertFalse(second.blocks("news.example", "doubleclick.net", false, ""));
+        assertTrue(first.blocks("news.example", "doubleclick.net", false, ""));
+        assertThrows(UnsupportedOperationException.class, () -> ((List<?>)second.snapshot().get("custom")).clear());
+    }
+    @Test public void normalizedBuiltinDuplicatesAndInvalidTypesKeepOriginalRules() {
+        AdBlock filter = AdBlock.defaults(new java.io.StringReader("[\"ADS.Example.\",\"ads.example\",\"Other.Example\"]"));
+        assertEquals(2, filter.snapshot().get("builtIn"));
+        assertTrue(filter.blocks("site.example", "child.ads.example", false, ""));
+        assertFalse(filter.blocks("site.example", "notads.example", false, ""));
+        for (String invalid : List.of("null", "true", "12", "{}", "[null]", "[12]", "[false]", "[{}]", "[[]]", "[\"a.example\",\"\"]"))
+            assertThrows(invalid, RuntimeException.class, () -> AdBlock.defaults(new java.io.StringReader(invalid)));
+        JsonObject invalid = policy(); invalid.getAsJsonArray("allow").add("*.example");
+        assertThrows(IllegalArgumentException.class, () -> filter.updated(invalid));
+        assertTrue(filter.blocks("site.example", "ads.example", false, ""));
+    }
+    private static String originalDomain(String value) {
+        if (value == null) return "";
+        int length = value.length();
+        if (length == 0 || length > 254) return "";
+        StringBuilder host = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return "";
+            host.append(c);
+        }
+        if (host.charAt(length - 1) == '.') host.setLength(length - 1);
+        int hostLength = host.length();
+        if (hostLength == 0 || hostLength > 253) return "";
+        int labels = 0, start = 0; boolean alpha = false, lastAlpha = false;
+        for (int i = 0; i <= hostLength; i++) {
+            if (i == hostLength || host.charAt(i) == '.') {
+                int labelLength = i - start;
+                if (labelLength < 1 || labelLength > 63) return "";
+                if (host.charAt(start) == '-' || host.charAt(i - 1) == '-') return "";
+                labels++; if (i == hostLength) lastAlpha = alpha;
+                alpha = false; start = i + 1;
+            } else { char c = host.charAt(i); if (c >= 'a' && c <= 'z') alpha = true; }
+        }
+        return labels >= 2 && lastAlpha ? host.toString() : "";
     }
     @Test public void cleanupOnlyTargetsDedicatedProfileNames() {
         assertTrue(PrivateSession.owned("mica_private_" + "a".repeat(32)));

@@ -1,0 +1,67 @@
+.bookmark-bar {
+  position: relative;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 36px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+  -webkit-app-region: no-drag;
+}
+.bookmark-bar-track { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
+.bookmark-bar-item, .bookmark-bar-overflow, .bookmark-bar-manage {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 7px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.bookmark-bar-item { max-width: 180px; }
+.bookmark-bar-item > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bookmark-bar-item > svg { flex: none; color: var(--color-text-secondary); }
+.bookmark-bar-item:hover, .bookmark-bar-overflow:hover, .bookmark-bar-manage:hover,
+.bookmark-bar-item[aria-expanded="true"], .bookmark-bar-overflow[aria-expanded="true"] { background: var(--color-accent-soft); }
+.bookmark-bar-overflow, .bookmark-bar-manage { width: 30px; padding: 0; color: var(--color-text-secondary); }
+.bookmark-bar-manage { border-left: 1px solid var(--color-line); border-radius: 0; }
+.bookmark-site-icon { display: inline-flex; flex: 0 0 16px; align-items: center; justify-content: center; width: 16px; height: 16px; color: var(--color-text-secondary); }
+.bookmark-site-icon img { display: block; width: 16px; height: 16px; object-fit: contain; }
+.bookmark-measure-clip { position: absolute; inset: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.bookmark-bar-measure { display: flex; gap: 4px; width: max-content; contain: layout; }
+.bookmark-overflow-measure { position: absolute; visibility: hidden; pointer-events: none; }
+.bookmark-bar-menu {
+  position: absolute;
+  top: 100%;
+  z-index: 30;
+  width: min(288px, calc(100vw - 24px));
+  max-height: min(560px, calc(100dvh - 144px));
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-solid);
+  box-shadow: 0 10px 28px var(--color-scrim);
+}
+.bookmark-bar-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 6px 8px; text-align: left; color: var(--color-text); border-radius: 4px; font-size: var(--font-size-sm); }
+.bookmark-bar-menu button:hover, .bookmark-bar-menu button:focus-visible { background: var(--color-accent-soft); }
+.bookmark-bar-menu button > span:not(.bookmark-site-icon) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bookmark-bar-menu button > svg { flex: none; }
+.app.platform-android .bookmark-bar { flex-basis: 52px; height: 52px; padding-inline: 8px; }
+.app.platform-android .bookmark-bar-item, .app.platform-android .bookmark-bar-overflow, .app.platform-android .bookmark-bar-manage { height: var(--touch-android); min-width: var(--touch-android); }
+.app.platform-android .bookmark-bar-menu button { min-height: var(--touch-android); }
+.app.platform-android.immersive-page .bookmark-bar { display: none; }
+@media (max-width: 600px) {
+  .bookmark-bar { padding-inline: 6px; }
+  .bookmark-bar-item { max-width: 144px; }
+}

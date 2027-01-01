@@ -8,6 +8,7 @@ import {
   CircleHelp,
   Clapperboard,
   Code2,
+  Copy,
   ExternalLink,
   FolderOpen,
   Globe2,
@@ -38,16 +39,16 @@ import {
 export type SettingsGroupId = 'appearance' | 'browsing' | 'privacy' | 'network' | 'migration' | 'advanced';
 export type SettingsRoute = 'home' | SettingsGroupId | 'about';
 export type SettingsOpenPanel = 'privacy' | 'credentials' | 'scripts' | 'proxy' | 'bookmarks';
-export type ReleaseChannel = 'stable' | 'dev' | 'preview';
+export type ReleaseChannel = 'stable' | 'dev' | 'preview' | 'local';
 type SettingsInvoke = (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
 type UpdateInfo = { available: boolean; version?: string; url?: string; notes?: string; message?: string };
 
-export const CHANNEL_LABELS: Record<ReleaseChannel, string> = { stable: '稳定', dev: '开发', preview: '预览' };
+export const CHANNEL_LABELS: Record<ReleaseChannel, string> = { stable: '稳定', dev: '开发', preview: '预览', local: '本地构建' };
 
 export function releaseChannel(state: Snapshot, preview: boolean): ReleaseChannel {
   if (preview || state.platform === 'preview') return 'preview';
   if (/-dev\b|-beta\b/i.test(state.version)) return 'dev';
-  return 'stable';
+  return state.build?.channel === 'stable' ? 'stable' : state.build?.channel === 'dev' ? 'dev' : 'local';
 }
 
 type GroupDef = { id: SettingsGroupId; title: string; blurb: string; icon: ReactNode; keywords: string[] };
@@ -105,6 +106,10 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   {
     id: 'theme', group: 'appearance', title: '界面主题', hint: '日间／夜间／跟随系统',
     keywords: ['主题', '夜间', '深色', '暗色', '日间', '浅色', '亮色', '跟随系统', '外观', 'dark', 'night', 'light', 'theme'],
+  },
+  {
+    id: 'bookmark-bar', group: 'appearance', title: '显示收藏栏', hint: '地址栏下方的收藏网站与文件夹',
+    keywords: ['收藏', '书签', '收藏栏', '书签栏', '快捷', 'bookmark', 'chrome'],
   },
   {
     id: 'start-wallpaper', group: 'appearance', title: '首页壁纸', hint: '远山／潮汐／星夜／本地图片',
@@ -172,7 +177,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   },
   {
     id: 'proxy', group: 'network', title: '连接与订阅', hint: '订阅、节点与连接状态', panel: 'proxy',
-    keywords: ['连接', '订阅', '代理', '节点', 'clash', 'proxy'],
+    keywords: ['连接', '订阅', '代理', '节点', 'clash', 'proxy', '匿名性自检', '断线保护', 'DNS 防泄漏', 'WebRTC'],
   },
   {
     id: 'export-backup', group: 'migration', title: '导出备份', hint: '普通 JSON（不含密码本）或加密完整备份',
@@ -230,7 +235,7 @@ export function groupSummary(id: SettingsGroupId, state: Snapshot, start: StartS
     case 'privacy':
       return `拦截${state.adBlock?.enabled ? '开' : '关'} · ${state.credentialsLocked ? '密码本已锁定' : `密码本 ${state.credentials?.length ?? 0} 条`}`;
     case 'network':
-      return `${state.proxy?.enabled ? '已连接' : '未连接'} · ${state.settings.dns ? '自定义 DNS' : '系统 DNS'}`;
+      return `${state.proxy?.blocked ? '已阻止直连' : state.proxy?.enabled ? '已连接' : '未连接'} · ${state.proxy?.secureDns ? '加密 DNS' : state.settings.dns ? '自定义 DNS' : '系统 DNS'}`;
     case 'migration':
       return '加密 / 普通 JSON';
     case 'advanced':
@@ -405,6 +410,12 @@ function AppearanceSection({ state, invoke, onCustomizeHome }: { state: Snapshot
             ))}
           </div>
         </div>
+        <div className="setting-row" data-setting-id="bookmark-bar">
+          <div><strong>显示收藏栏</strong></div>
+          <button type="button" role="switch" aria-label="显示收藏栏" data-testid="settings-bookmark-bar"
+            aria-checked={state.settings.bookmarkBar !== false} className={`toggle ${state.settings.bookmarkBar !== false ? 'on' : ''}`}
+            onClick={() => void invoke('settings', { bookmarkBar: state.settings.bookmarkBar === false })}><i /></button>
+        </div>
         <StartSettingsRows state={state} invoke={invoke} onCustomizeHome={onCustomizeHome} />
       </div>
       {state.platform === 'android' && (
@@ -453,7 +464,7 @@ function StartSettingsRows({ state, invoke, onCustomizeHome }: { state: Snapshot
       <div className="setting-row setting-row-wrap" data-setting-id="start-wallpaper">
         <div>
           <strong>首页壁纸</strong>
-          <p>选择首页背景；本地图片只保存在这台设备，可随加密备份迁移。</p>
+          <p>勾选「首页快捷网站与壁纸」后，普通和加密备份都会包含壁纸图片。</p>
         </div>
         <div className="settings-choice-row" role="group" aria-label="首页壁纸">
           {(Object.keys(wallpaperPresets) as Preset[]).map(kind => (
@@ -632,7 +643,7 @@ function NetworkSection({ state, invoke, invokeRaw, onOpenPanel }: {
         <h3><Globe2 size={18} />连接与订阅</h3>
         <div className="setting-row" data-setting-id="proxy">
           <div>
-            <strong>{state.proxy?.enabled ? `已连接${state.proxy.node ? ` · ${state.proxy.node}` : ""}` : "未连接"}</strong>
+            <strong>{state.proxy?.blocked ? '已阻止直连' : state.proxy?.enabled ? `已连接${state.proxy.node ? ` · ${state.proxy.node}` : ""}` : "未连接"}</strong>
             <p>{state.profiles?.length ? `${state.profiles.length} 个订阅；` : ""}管理 Clash 订阅、节点与连接状态。</p>
           </div>
           <button type="button" className="subtle" data-testid="settings-open-proxy" onClick={() => onOpenPanel('proxy')}>
@@ -830,6 +841,16 @@ function AboutPage({ state, invoke, channel, isPreview, update, checking, onChec
   checking: boolean;
   onCheckUpdate: () => Promise<void>;
 }) {
+  const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
+  async function copyDiagnostics() {
+    if (copying) return;
+    setCopying(true); setCopied(false);
+    try {
+      const result = await invoke('copyDiagnostics') as { copied?: boolean } | undefined;
+      if (result?.copied) setCopied(true);
+    } finally { setCopying(false); }
+  }
   return (
     <section className="settings-section" data-testid="settings-section" data-section="about">
       <div className="settings-card about-card" data-testid="settings-about">
@@ -845,6 +866,19 @@ function AboutPage({ state, invoke, channel, isPreview, update, checking, onChec
         </div>
         <div className="about-description">
           Windows 使用 Chromium，Android 使用系统 WebView。界面共享，体验一致。这个项目还在成长，尚不是经过安全审计的生产级浏览器。
+        </div>
+        <dl className="about-build" data-testid="about-build">
+          <div><dt>构建</dt><dd data-testid="about-build-id">{state.build?.id ?? '未记录'}</dd></div>
+          <div><dt>构建时间</dt><dd>{state.build?.builtAt ? new Date(state.build.builtAt).toLocaleString() : '未记录'}</dd></div>
+          {state.runtime && <div><dt>{state.runtime.engine}</dt><dd>{state.runtime.engineVersion}
+            {state.runtime.electron ? ` · Electron ${state.runtime.electron}` : ''}</dd></div>}
+          {state.runtime?.applicationId && <div><dt>应用标识</dt><dd>{state.runtime.applicationId}</dd></div>}
+          {state.build?.sourceSha256 && <div><dt>源码输入 SHA-256</dt><dd className="about-build-digest">{state.build.sourceSha256}</dd></div>}
+        </dl>
+        <div className="about-diagnostics">
+          <button type="button" className="subtle" data-testid="copy-diagnostics" disabled={isPreview || copying}
+            onClick={() => void copyDiagnostics()}><Copy size={15} />复制诊断信息</button>
+          {copied && <span role="status" data-testid="diagnostics-copied">已复制</span>}
         </div>
         <div className="update-row">
           <div>
@@ -940,6 +974,8 @@ function SleepSettings({ state, invoke }: { state: Snapshot; invoke: SettingsInv
 
 function DnsSettings({ state, invoke }: { state: Snapshot; invoke: SettingsInvoke }) {
   const saved = state.settings.dns ?? "";
+  const strict = !!state.proxy?.secureDns;
+  const locked = !!(state.proxy?.blocked || state.proxy?.connecting);
   const [draft, setDraft] = useState(saved);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -947,7 +983,7 @@ function DnsSettings({ state, invoke }: { state: Snapshot; invoke: SettingsInvok
   useEffect(() => { setDraft(saved); }, [saved]);
   const dirty = draft.trim() !== saved;
   const presets = [
-    { label: "系统默认", value: "" },
+    { label: strict ? "内置加密 DNS" : "系统默认", value: "" },
     { label: "阿里加密 DNS", value: "https://dns.alidns.com/dns-query" },
     { label: "腾讯加密 DNS", value: "https://doh.pub/dns-query" },
     { label: "阿里 IP", value: "223.5.5.5" },
@@ -960,7 +996,7 @@ function DnsSettings({ state, invoke }: { state: Snapshot; invoke: SettingsInvok
       await invoke("settings", { dns: value.trim() });
       setMessage(value.trim()
         ? "自定义 DNS 已启用（解析已实测通过）。"
-        : "已恢复系统 DNS。");
+        : strict ? "已恢复内置加密 DNS。" : "已恢复系统 DNS。");
     } catch (error) {
       setFailed(true);
       setMessage(error instanceof Error ? error.message : "自定义 DNS 无法启用，原网络未改变");
@@ -970,18 +1006,20 @@ function DnsSettings({ state, invoke }: { state: Snapshot; invoke: SettingsInvok
     <div className="setting-row dns-setting-row" data-setting-id="dns">
       <div>
         <strong>自定义 DNS</strong>
-        <p>填写 1–3 个公网 IP 或加密 DNS 地址（https://...，逗号分隔），留空用系统 DNS。启用前会实测解析，不通则不切换并自动恢复原网络；部分网络限制 53 端口或直连不到 Cloudflare，推荐优先用加密 DNS。</p>
+        <p>{locked ? '代理保护正在拦截请求，恢复网络后可更改 DNS。' : strict
+          ? '代理仅使用 HTTPS 加密 DNS，忽略已保存的明文地址。留空时使用内置加密 DNS。'
+          : '填写 1–3 个公网 IP 或加密 DNS 地址（https://...，逗号分隔），留空用系统 DNS。启用前会实测解析。'}</p>
         {message && <p role={failed ? "alert" : "status"} className={failed ? "dns-message-error" : "dns-message-ok"}>{message}</p>}
       </div>
       <div className="dns-controls">
         <input type="text" aria-label="自定义 DNS" data-testid="dns-input" maxLength={500} autoComplete="off"
-          spellCheck={false} placeholder="如 https://dns.alidns.com/dns-query 或 223.5.5.5" value={draft} disabled={busy}
+          spellCheck={false} placeholder={strict ? 'https://dns.alidns.com/dns-query' : '如 https://dns.alidns.com/dns-query 或 223.5.5.5'} value={draft} disabled={busy || locked}
           onChange={(event) => { setDraft(event.target.value); setMessage(""); setFailed(false); }} />
-        <button type="button" className="subtle" data-testid="dns-save" disabled={busy || !dirty}
+        <button type="button" className="subtle" data-testid="dns-save" disabled={busy || locked || !dirty}
           onClick={() => void save(draft)}>{busy ? "测试中…" : "应用"}</button>
         <div className="dns-presets">
           {presets.map((preset) => (
-            <button key={preset.label} type="button" className="subtle" disabled={busy || preset.value === saved}
+            <button key={preset.label} type="button" className="subtle" disabled={busy || locked || preset.value === saved || (strict && !!preset.value && !preset.value.startsWith('https://'))}
               onClick={() => { setDraft(preset.value); void save(preset.value); }}>{preset.label}</button>
           ))}
         </div>

@@ -1,23 +1,15 @@
 import { useEffect, useState, type MutableRefObject } from 'react';
-import { Check, Download, Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck, Upload, X } from 'lucide-react';
+import { Check, Download, Eye, EyeOff, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, Upload, X } from 'lucide-react';
 import type { Snapshot } from './types';
+import { actionError, type ActionErrorCode } from './action-errors';
+import { BACKUP_LABELS as LABELS, backupReceipt, type BackupReceipt } from './backup-receipt';
 import { isWallpaperImage, readStartSettings, saveStartSettings, validateLinks, type StartSettings } from './start-settings';
 
 type Counts = Record<string, number>;
 type Diff = { added?: Counts; duplicates?: Counts; capacity?: Counts; settings?: number; startSettings?: number };
-type Receipt = {
-  added: Counts; skipped: Counts; duplicates: Counts; capacity: Counts; errors?: Record<string, string>;
-  settingsRestored: boolean; settingsError?: string; startSettings?: unknown;
-};
 type Pending = { token: string; encrypted: boolean; needsPassphrase: boolean; exported?: number; version?: string; counts?: Counts; diff?: Diff };
 type Preview = { token: string; encrypted: boolean; exported: number; version?: string; counts: Counts; diff?: Diff };
-type Notice = { scope: 'export' | 'restore'; message?: string; error?: string };
-type ReceiptRow = { key: string; label: string; text: string; ok: boolean };
-
-const LABELS: Record<string, string> = {
-  bookmarks: '我的收藏', history: '浏览足迹', searchQueries: '搜索记录',
-  credentials: '密码本（含密码）', scripts: '用户脚本', settings: '界面设置', startSettings: '首页快捷网站与壁纸',
-};
+type Notice = { scope: 'export' | 'restore'; message?: string; error?: string; code?: ActionErrorCode };
 const ALL_CATEGORIES = Object.keys(LABELS);
 const DATA_CATEGORIES = ['bookmarks', 'history', 'searchQueries', 'credentials', 'scripts'];
 
@@ -53,7 +45,7 @@ function categoryCount(state: Snapshot, key: string) {
   if (key === 'searchQueries') return state.searchQueries?.length ?? 0;
   if (key === 'credentials') return state.credentials?.length ?? 0;
   if (key === 'scripts') return state.scripts?.length ?? 0;
-  if (key === 'settings') return Object.keys(state.settings ?? {}).filter(name => (state.settings as Record<string, unknown>)[name] !== undefined).length;
+  if (key === 'settings') return Object.entries(state.settings ?? {}).filter(([name, value]) => name !== 'webDebugging' && value != null).length;
   if (key === 'startSettings') return 1;
   return 0;
 }
@@ -81,14 +73,18 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
 }) {
   const [format, setFormat] = useState<'plain' | 'encrypted'>('plain');
   const [exportSel, setExportSel] = useState<Record<string, boolean>>(defaultExportSelection);
-  const [passphrase, setPassphrase] = useState('');
-  const [showPass, setShowPass] = useState(false);
+  const [exportPass, setExportPass] = useState('');
+  const [showExportPass, setShowExportPass] = useState(false);
+  const [restorePass, setRestorePass] = useState('');
+  const [showRestorePass, setShowRestorePass] = useState(false);
   const [busy, setBusy] = useState('');
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [exportNotice, setExportNotice] = useState<Notice | null>(null);
+  const [restoreNotice, setRestoreNotice] = useState<Notice | null>(null);
+  const setNotice = (notice: Notice) => (notice.scope === 'export' ? setExportNotice : setRestoreNotice)(notice);
   const [pending, setPending] = useState<Pending | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selection, setSelection] = useState<Record<string, boolean>>(defaultRestoreSelection);
-  const [receipt, setReceipt] = useState<{ rows: ReceiptRow[]; ok: boolean } | null>(null);
+  const [receipt, setReceipt] = useState<BackupReceipt | null>(null);
 
   const locked = !!busy || readOnly || state.platform === 'preview';
   const step: 1 | 2 | 3 = receipt ? 3 : preview ? 2 : 1;
@@ -101,11 +97,17 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
 
   const available = ALL_CATEGORIES.filter(key => (preview?.counts[key] ?? 0) > 0);
   const categories = available.filter(key => selection[key]);
+  const replacements = categories.filter(key => key === 'settings' || key === 'startSettings')
+    .map(key => key === 'startSettings' ? '首页（布局、快捷网站和壁纸）' : '界面设置');
+  const onlySettings = replacements.length > 0 && replacements.length === categories.length;
+  const applyLabel = onlySettings
+    ? (categories.length === 1 && categories[0] === 'startSettings' ? '替换首页' : '替换设置')
+    : replacements.length ? '确认导入' : '合并导入';
   const diffTotals = (() => {
     const totals = { added: 0, duplicates: 0, capacity: 0 };
     if (!preview?.diff) return totals;
     for (const key of DATA_CATEGORIES) {
-      if (!available.includes(key)) continue;
+      if (!categories.includes(key)) continue;
       totals.added += preview.diff.added?.[key] ?? 0;
       totals.duplicates += preview.diff.duplicates?.[key] ?? 0;
       totals.capacity += preview.diff.capacity?.[key] ?? 0;
@@ -113,16 +115,27 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
     return totals;
   })();
 
-  const resetImport = () => { setPending(null); setPreview(null); setSelection(defaultRestoreSelection()); };
+  const clearExportPass = () => { setExportPass(''); setShowExportPass(false); };
+  const showFailure = (scope: Notice['scope'], reason: unknown) => {
+    const message = reason instanceof Error ? reason.message : '';
+    if (/^(已取消|用户取消|取消操作|cancell?ed)$/i.test(message)) return;
+    const error = actionError(reason);
+    setNotice({ scope, error: error.message, code: error.code });
+  };
+  const resetImport = () => {
+    setPending(null); setPreview(null); setSelection(defaultRestoreSelection());
+    setRestorePass(''); setShowRestorePass(false);
+  };
 
   useEffect(() => {
     if (!backRef) return;
     backRef.current = () => {
       if (!pending && !preview && !receipt) return false;
+      if (receipt) return false;
       if (typeof window !== 'undefined' && typeof window.confirm === 'function'
         && !window.confirm('恢复尚未完成，返回将丢弃已选择的备份文件。继续返回？')) return true;
-      resetImport(); setReceipt(null); setPassphrase(''); setShowPass(false);
-      setNotice(null);
+      resetImport(); setReceipt(null);
+      setExportNotice(null); setRestoreNotice(null);
       try { void invoke('cancelBackup'); } catch { /* No data was written. */ }
       return false;
     };
@@ -131,18 +144,11 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
 
   async function clearImport() {
     if (locked) return;
-    resetImport(); setReceipt(null); setPassphrase(''); setShowPass(false);
-    setNotice(null);
+    resetImport(); setReceipt(null);
+    setRestoreNotice(null);
     setBusy('cancel');
     try { await invoke('cancelBackup'); } catch { /* No data was written. */ }
     finally { setBusy(''); }
-  }
-
-  async function restartPick() {
-    if (locked) return;
-    resetImport(); setReceipt(null); setPassphrase(''); setShowPass(false);
-    setNotice(null);
-    await pickFile();
   }
 
   function applyPreset(kind: 'all' | 'data' | 'settings') {
@@ -153,7 +159,7 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
 
   async function exportData(encryptedBackup: boolean) {
     if (locked) return;
-    if (encryptedBackup && passphrase.length < 8) {
+    if (encryptedBackup && exportPass.length < 8) {
       setNotice({ scope: 'export', error: '请先填写至少 8 位的备份口令。' });
       return;
     }
@@ -162,30 +168,30 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
       setNotice({ scope: 'export', error: '请至少选择一类要导出的数据。' });
       return;
     }
-    setBusy('export'); setNotice(null);
+    setBusy('export'); setExportNotice(null);
     try {
       const result = await invoke('exportBackup', {
-        encrypted: encryptedBackup, passphrase: encryptedBackup ? passphrase : undefined,
-        startSettings: readStartSettings(), categories: picked,
+        encrypted: encryptedBackup, passphrase: encryptedBackup ? exportPass : undefined,
+        ...(picked.includes('startSettings') ? { startSettings: readStartSettings() } : {}), categories: picked,
       }) as { file: string; bytes: number; encrypted: boolean; counts?: Counts } | null | undefined;
       if (!result) return;
+      clearExportPass();
       const summary = result.counts ? Object.entries(result.counts).filter(([, n]) => n > 0)
         .map(([key, n]) => `${LABELS[key] || key} ${n}`).join('、') : '';
       setNotice({
         scope: 'export',
-        message: `已导出 ${result.file}（${(result.bytes / 1024).toFixed(1)} KB，${result.encrypted ? '口令加密' : '不含密码'}）。${summary ? `包含：${summary}。` : ''}`,
+        message: `已导出${result.file ? ` ${result.file}` : '备份'}（${(result.bytes / 1024).toFixed(1)} KB，${result.encrypted ? '口令加密' : '不含密码'}）。${summary ? `包含：${summary}。` : ''}`,
       });
     } catch (reason) {
-      const detail = reason instanceof Error ? reason.message : '操作未完成';
-      if (!/^(已取消|用户取消|取消操作|cancell?ed)$/i.test(detail)) setNotice({ scope: 'export', error: detail });
+      showFailure('export', reason);
     } finally { setBusy(''); }
   }
 
   async function pickFile() {
     if (locked) return;
-    if (pending) { resetImport(); try { await invoke('cancelBackup'); } catch { /* No data was written. */ } }
-    setReceipt(null); setPassphrase(''); setShowPass(false);
-    setBusy('pick'); setNotice(null);
+    resetImport(); setReceipt(null);
+    setBusy('pick'); setRestoreNotice(null);
+    if (pending) { try { await invoke('cancelBackup'); } catch { /* No data was written. */ } }
     try {
       const result = await invoke('pickBackupFile') as Pending | null | undefined;
       if (!result) return;
@@ -194,80 +200,55 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
         setPreview({ token: result.token, encrypted: false, exported: result.exported ?? 0, version: result.version, counts: result.counts ?? {}, diff: result.diff });
       }
     } catch (reason) {
-      const detail = reason instanceof Error ? reason.message : '操作未完成';
-      if (!/^(已取消|用户取消|取消操作|cancell?ed)$/i.test(detail)) setNotice({ scope: 'restore', error: detail });
+      showFailure('restore', reason);
     } finally { setBusy(''); }
   }
 
   async function decryptPreview() {
     if (locked) return;
-    if (!pending || passphrase.length < 8) {
+    if (!pending || restorePass.length < 8) {
       setNotice({ scope: 'restore', error: '请输入备份时使用的口令（至少 8 位）。' });
       return;
     }
-    setBusy('preview'); setNotice(null);
+    setBusy('preview'); setRestoreNotice(null);
     try {
-      const result = await invoke('previewBackup', { token: pending.token, passphrase }) as Preview | undefined;
+      const result = await invoke('previewBackup', { token: pending.token, passphrase: restorePass }) as Preview | undefined;
       if (result) setPreview(result);
     } catch (reason) {
-      const detail = reason instanceof Error ? reason.message : '操作未完成';
-      if (!/^(已取消|用户取消|取消操作|cancell?ed)$/i.test(detail)) setNotice({ scope: 'restore', error: detail });
+      showFailure('restore', reason);
     } finally { setBusy(''); }
   }
 
   async function apply() {
     if (locked || !preview || !categories.length) return;
-    setBusy('apply'); setNotice(null);
-    let result: Receipt | undefined;
+    setBusy('apply'); setRestoreNotice(null);
+    let result: unknown;
     try {
       result = await invoke('applyBackup', {
-        token: preview.token, passphrase: preview.encrypted ? passphrase : '', categories,
-      }) as Receipt | undefined;
+        token: preview.token, passphrase: preview.encrypted ? restorePass : '', categories,
+      });
     } catch (reason) {
-      const detail = reason instanceof Error ? reason.message : '操作未完成';
-      if (!/^(已取消|用户取消|取消操作|cancell?ed)$/i.test(detail)) setNotice({ scope: 'restore', error: detail });
-      resetImport(); setPassphrase(''); setShowPass(false);
+      showFailure('restore', reason);
+      resetImport();
       setBusy('');
       return;
     }
     const chosen = categories.slice();
-    resetImport(); setPassphrase(''); setShowPass(false);
+    const expected = preview.counts;
+    resetImport();
     setBusy('');
-    if (!result) return;
-    const details: string[] = [], failures: string[] = [];
-    const rows: ReceiptRow[] = [];
-    for (const key of chosen) {
-      if (key === 'settings') {
-        const ok = result.settingsRestored && !result.settingsError;
-        if (ok) { details.push('界面设置已恢复'); rows.push({ key, label: LABELS[key], text: '界面设置已恢复', ok }); }
-        else {
-          const text = `界面设置未完全恢复：${result.settingsError || '请检查设置'}`;
-          failures.push(text); rows.push({ key, label: LABELS[key], text, ok: false });
-        }
-      } else if (key === 'startSettings') {
-        if (restoreStartSettings(result.startSettings)) { details.push('首页快捷网站与壁纸已恢复'); rows.push({ key, label: LABELS[key], text: '首页快捷网站与壁纸已恢复', ok: true }); }
-        else { failures.push('首页设置保存失败，请检查本机存储空间'); rows.push({ key, label: LABELS[key], text: '首页设置保存失败，请检查本机存储空间', ok: false }); }
-      } else {
-        const added = result.added[key] ?? 0, skipped = result.skipped[key] ?? 0;
-        const duplicates = result.duplicates?.[key] ?? 0, capacity = result.capacity?.[key] ?? 0;
-        const detail = `新增 ${added}，跳过 ${skipped}（重复 ${duplicates}，容量不足 ${capacity}）`;
-        details.push(`${LABELS[key]}：${detail}`);
-        const error = result.errors?.[key] || (skipped > duplicates + capacity ? '有记录未能写入' : '');
-        if (error) failures.push(`${LABELS[key]}：${error}`);
-        rows.push({ key, label: LABELS[key], text: error ? `${detail}；${error}` : detail, ok: !error });
-      }
-    }
-    setReceipt({ rows, ok: !failures.length });
+    const nextReceipt = backupReceipt(result, chosen, expected, restoreStartSettings);
+    setReceipt(nextReceipt);
     setNotice({
       scope: 'restore',
-      message: details.length ? `${failures.length ? '导入结果' : '导入完成'}：${details.join('；')}。` : undefined,
-      error: failures.length ? `${failures.join('；')}。` : undefined,
+      message: nextReceipt.message,
+      error: nextReceipt.error,
     });
   }
 
   return (
     <div className="backup-settings migration-cards" data-testid="backup-settings">
-      <p className="settings-section-lead">把本机数据带走，或从另一台设备迁回。普通备份不含密码本；导入始终合并去重，不覆盖已有记录。</p>
+      <p className="settings-section-lead">资料按记录合并去重。勾选恢复界面设置或首页时，会替换本机对应的设置。</p>
 
       <section className="migration-card backup-export" data-testid="backup-export" data-setting-id="export-backup">
         <header className="migration-card-head">
@@ -280,14 +261,14 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
         {readOnly && <p className="backup-note" role="alert">无痕浏览不提供数据导入与导出，请切换到普通标签页。</p>}
         <div className="backup-format" role="group" aria-label="备份格式">
           <button type="button" className={format === 'plain' ? 'active' : ''} data-testid="backup-format-plain" aria-pressed={format === 'plain'}
-            disabled={locked} onClick={() => { setFormat('plain'); setNotice(current => current?.scope === 'export' ? null : current); }}>
+            disabled={locked} onClick={() => { setFormat('plain'); clearExportPass(); setExportNotice(null); }}>
             <strong>普通 JSON</strong>
-            <small>不含密码本，可读、便于排查</small>
+            <small>所选内容以明文保存，不含密码本</small>
           </button>
           <button type="button" className={format === 'encrypted' ? 'active' : ''} data-testid="backup-format-encrypted" aria-pressed={format === 'encrypted'}
             disabled={locked || state.credentialsLocked}
             title={state.credentialsLocked ? '密码本已锁定，暂不能导出包含密码的完整备份' : undefined}
-            onClick={() => { setFormat('encrypted'); setNotice(current => current?.scope === 'export' ? null : current); }}>
+            onClick={() => { setFormat('encrypted'); setExportNotice(null); }}>
             <strong>加密完整备份</strong>
             <small>含密码本 · PBKDF2 + AES-256-GCM，与安卓端互通</small>
           </button>
@@ -297,11 +278,11 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
           <div className="passphrase-field">
             <label htmlFor="backup-passphrase">备份口令</label>
             <div className="passphrase-row">
-              <input id="backup-passphrase" type={showPass ? 'text' : 'password'} data-testid="passphrase-input" autoComplete="new-password"
-                placeholder="至少 8 位" maxLength={128} disabled={locked} value={passphrase}
-                onChange={event => setPassphrase(event.target.value)} />
-              <button type="button" className="icon-btn" aria-label={showPass ? '隐藏口令' : '显示口令'} disabled={locked} onClick={() => setShowPass(!showPass)}>
-                {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+              <input id="backup-passphrase" type={showExportPass ? 'text' : 'password'} data-testid="passphrase-input" autoComplete="new-password"
+                placeholder="至少 8 位" maxLength={128} disabled={locked} value={exportPass}
+                onChange={event => setExportPass(event.target.value)} />
+              <button type="button" className="icon-btn" aria-label={showExportPass ? '隐藏口令' : '显示口令'} disabled={locked} onClick={() => setShowExportPass(!showExportPass)}>
+                {showExportPass ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
             </div>
             <p className="backup-note">至少 8 位。请妥善保管：口令遗忘无法找回备份。</p>
@@ -326,7 +307,7 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
                     onChange={event => setExportSel({ ...exportSel, [key]: event.target.checked })} />
                   <span>
                     {LABELS[key]}{' '}
-                    <small>{key === 'credentials' ? (encrypted ? `${categoryCount(state, key)} 条` : '仅加密完整备份包含') : key === 'settings' ? `${categoryCount(state, key)} 项` : key === 'startSettings' ? '恢复首页' : `${categoryCount(state, key)} 条`}</small>
+                    <small>{key === 'credentials' ? (encrypted ? `${categoryCount(state, key)} 条` : '仅加密完整备份包含') : key === 'settings' ? `${categoryCount(state, key)} 项` : key === 'startSettings' ? '1 组，含首页布局' : `${categoryCount(state, key)} 条`}</small>
                   </span>
                 </label>
               );
@@ -342,8 +323,9 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
           </button>
         </div>
         {busy === 'export' && <p role="status" className="backup-status">正在处理，请稍候…</p>}
-        {notice?.scope === 'export' && notice.message && <p role="status" className="backup-status" data-testid="backup-message">{notice.message}</p>}
-        {notice?.scope === 'export' && notice.error && <p role="alert" className="backup-error" data-testid="backup-error">{notice.error}</p>}
+        {exportNotice?.message && <p role="status" className="backup-status" data-testid="backup-message">{exportNotice.message}</p>}
+        {exportNotice?.error && <p role="alert" className="backup-error" data-testid="backup-error">{exportNotice.error}
+          {exportNotice.code && <small className="action-error-code" data-testid="backup-error-code">{exportNotice.code}</small>}</p>}
       </section>
 
       <section className="migration-card backup-restore" data-testid="backup-restore" data-setting-id="restore-backup">
@@ -351,7 +333,7 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
           <span className="migration-icon" aria-hidden="true"><Upload size={20} /></span>
           <div>
             <h3>恢复数据</h3>
-            <p>固定三步：选择文件 → 预览差异 → 回执。合并去重，不覆盖已有记录。</p>
+            <p>重复记录保留本机版本。界面设置与首页默认不恢复。</p>
           </div>
         </header>
         <ol className="backup-steps" aria-label="恢复步骤">
@@ -373,11 +355,11 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
                 <strong>加密完整备份</strong>
                 <p>这是一份口令加密的完整备份。请输入备份时使用的口令，再解密预览。</p>
                 <div className="passphrase-row">
-                  <input type={showPass ? 'text' : 'password'} data-testid="restore-passphrase" autoComplete="off"
-                    placeholder="备份口令（至少 8 位）" maxLength={128} disabled={locked} value={passphrase}
-                    onChange={event => setPassphrase(event.target.value)} />
-                  <button type="button" className="icon-btn" aria-label={showPass ? '隐藏口令' : '显示口令'} disabled={locked} onClick={() => setShowPass(!showPass)}>
-                    {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                  <input type={showRestorePass ? 'text' : 'password'} data-testid="restore-passphrase" aria-label="恢复备份口令" autoComplete="off"
+                    placeholder="备份口令（至少 8 位）" maxLength={128} disabled={locked} value={restorePass}
+                    onChange={event => setRestorePass(event.target.value)} />
+                  <button type="button" className="icon-btn" aria-label={showRestorePass ? '隐藏口令' : '显示口令'} disabled={locked} onClick={() => setShowRestorePass(!showRestorePass)}>
+                    {showRestorePass ? <EyeOff size={15} /> : <Eye size={15} />}
                   </button>
                 </div>
                 <div className="backup-actions">
@@ -396,9 +378,10 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
             <strong>{preview.encrypted ? '加密完整备份' : '普通备份'} · {new Date(preview.exported).toLocaleString('zh-CN')}</strong>
             <p className="backup-meta" data-testid="backup-preview-meta">
               {preview.version ? `来源版本 v${preview.version} · ` : ''}
-              {preview.diff
+              {!onlySettings && (preview.diff
                 ? `预计新增 ${diffTotals.added} 条，重复 ${diffTotals.duplicates} 条，超出容量 ${diffTotals.capacity} 条。`
-                : '预览数量是备份中的有效记录数，不是实际新增数。'}
+                : '预览数量是备份中的有效记录数，不是实际新增数。')}
+              {!!replacements.length && `将替换本机${replacements.join('和')}。`}
             </p>
             <div className="backup-categories">
               {available.map(key => {
@@ -406,12 +389,10 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
                 const suffix = key === 'settings'
                   ? `${preview.counts[key]} 项 · 覆盖型变更：将替换当前设置`
                   : key === 'startSettings'
-                    ? '覆盖型变更：将替换当前首页'
-                    : key === 'scripts'
-                      ? `${preview.counts[key]} 条 · 导入后建议先停用`
-                      : added !== undefined
-                        ? `${preview.counts[key]} 条 · 新增 ${added}／重复 ${duplicates ?? 0}／超额 ${capacity ?? 0}`
-                        : `${preview.counts[key]} 条`;
+                    ? '覆盖型变更：整组替换，不合并快捷网站'
+                    : added !== undefined
+                      ? `${preview.counts[key]} 条 · 新增 ${added}／重复 ${duplicates ?? 0}／超额 ${capacity ?? 0}`
+                      : `${preview.counts[key]} 条`;
                 return (
                   <label key={key}>
                     <input type="checkbox" data-testid={`restore-category-${key}`} disabled={locked} checked={!!selection[key]}
@@ -423,11 +404,13 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
             </div>
             <p className="backup-note">
               {!available.length ? '这份备份里没有可导入的数据。' : !categories.length ? '请至少选择一类数据。'
-                : '界面设置与首页设置属于覆盖型变更，默认不勾选；重复或超出容量的记录会跳过，脚本导入后建议先停用再启用。'}
+                : categories.includes('scripts') ? '新增脚本沿用备份中的启用状态。不信任脚本来源时，请取消勾选「用户脚本」。'
+                  : onlySettings ? '如需保留本机设置，请先另存一份备份。'
+                    : '重复或超出容量的记录会跳过。'}
             </p>
             <div className="backup-step-actions">
               <button type="button" className="primary" data-testid="backup-apply" disabled={locked || !categories.length} onClick={() => void apply()}>
-                <Check size={15} />合并导入
+                <Check size={15} />{applyLabel}
               </button>
               <button type="button" className="subtle" disabled={locked} onClick={() => void clearImport()}><X size={15} />取消</button>
             </div>
@@ -436,32 +419,34 @@ export default function BackupSettings({ state, invoke, readOnly, backRef }: {
 
         {step === 3 && receipt && (
           <div className="backup-receipt" data-testid="backup-receipt">
-            <strong><ShieldCheck size={16} />{receipt.ok ? '导入完成' : '导入部分完成'}</strong>
+            <strong data-testid="backup-receipt-title">{receipt.outcome === 'complete' ? <ShieldCheck size={16} /> : <ShieldAlert size={16} />}{receipt.title}</strong>
             <ul>
               {receipt.rows.map(row => (
-                <li key={row.key} data-ok={row.ok ? 'true' : 'false'}>
+                <li key={row.key} data-testid={`backup-receipt-${row.key}`} data-ok={row.ok ? 'true' : 'false'}>
                   <span>{row.label}</span>
                   <small>{row.text}</small>
+                  {row.code && <small className="action-error-code" data-testid="backup-receipt-code">{row.code}</small>}
                 </li>
               ))}
             </ul>
             <div className="backup-step-actions">
-              {!receipt.ok && (
-                <button type="button" className="subtle" data-testid="backup-retry" disabled={locked} onClick={() => void restartPick()}>
+              {receipt.retryAllowed && (
+                <button type="button" className="subtle" data-testid="backup-retry" disabled={locked} onClick={() => void pickFile()}>
                   <RefreshCw size={15} />重新选择文件
                 </button>
               )}
               <button type="button" className="primary" data-testid="backup-done" disabled={locked}
-                onClick={() => { setReceipt(null); setNotice(null); }}>
-                <Check size={15} />完成
+                onClick={() => { setReceipt(null); setRestoreNotice(null); }}>
+                {receipt.outcome === 'complete' ? <><Check size={15} />完成</> : <><X size={15} />关闭回执</>}
               </button>
             </div>
           </div>
         )}
 
         {busy && busy !== 'export' && <p role="status" className="backup-status">正在处理，请稍候…</p>}
-        {notice?.scope === 'restore' && notice.message && <p role="status" className="backup-status" data-testid="backup-message">{notice.message}</p>}
-        {notice?.scope === 'restore' && notice.error && <p role="alert" className="backup-error" data-testid="backup-error">{notice.error}</p>}
+        {restoreNotice?.message && <p role="status" className="backup-status" data-testid="backup-message">{restoreNotice.message}</p>}
+        {restoreNotice?.error && <p role="alert" className="backup-error" data-testid="backup-error">{restoreNotice.error}
+          {restoreNotice.code && <small className="action-error-code" data-testid="backup-error-code">{restoreNotice.code}</small>}</p>}
       </section>
     </div>
   );

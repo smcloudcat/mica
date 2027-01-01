@@ -224,7 +224,7 @@ function createEnvironment(startMs) {
       invoke: async () => null,
       state: {
         platform: 'windows', activeId: 't1', historyRevision: 1, bookmarkRevision: 0, searchQueryRevision: 0,
-        history: rows, bookmarks: [], searchQueries: [], settings: {},
+        tabs: [{id:'t1',url:'mica://newtab',documentRevision:0}], history: rows, bookmarks: [], searchQueries: [], settings: {},
       },
     };
     const render = () => {

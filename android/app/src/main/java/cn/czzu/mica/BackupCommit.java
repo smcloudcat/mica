@@ -27,11 +27,13 @@ final class BackupCommit {
         final boolean ok;
         final String stage;
         final boolean rollbackFailed;
+        final ActionErrors.Code code;
 
-        Result(boolean ok, String stage, boolean rollbackFailed) {
+        Result(boolean ok, String stage, boolean rollbackFailed, ActionErrors.Code code) {
             this.ok = ok;
             this.stage = stage;
             this.rollbackFailed = rollbackFailed;
+            this.code = code;
         }
     }
 
@@ -47,7 +49,7 @@ final class BackupCommit {
                 scriptsTouched = true;
             } catch (Exception failure) {
                 // 脚本文件尚未写完（或写失败前已保留原文件）：偏好存储不被触碰。
-                return new Result(false, "scripts", false);
+                return new Result(false, "scripts", false, writeFailure(failure));
             }
         }
         try {
@@ -58,9 +60,15 @@ final class BackupCommit {
                 try { sink.restoreScripts(scriptsPrevious); }
                 catch (Exception restoreFailure) { rollbackFailed = true; }
             }
-            return new Result(false, "prefs", rollbackFailed);
+            return new Result(false, "prefs", rollbackFailed,
+                rollbackFailed ? ActionErrors.Code.ROLLBACK_FAILED : writeFailure(failure));
         }
-        return new Result(true, "", false);
+        return new Result(true, "", false, null);
+    }
+
+    static ActionErrors.Code writeFailure(Throwable failure) {
+        ActionErrors.Code code = ActionErrors.classify(failure);
+        return code == ActionErrors.Code.OPERATION_FAILED ? ActionErrors.Code.SAVE_FAILED : code;
     }
 
     static byte[] readFile(File file) throws IOException {

@@ -55,6 +55,26 @@ test('cold-start full snapshot with native revision 0 replaces initial empty pla
   assert.equal(next.searchQueries.length, 1, 'initial empty placeholder must not overwrite full searchQueries array');
 });
 
+test('cold-start checklist fixture distinguishes an empty library from six existing records', () => {
+  const { parseBackup, mergeBackup } = require('../shared/backup.cjs');
+  const raw = fs.readFileSync(path.join(__dirname, 'fixtures/cold-start-library.json'), 'utf8');
+  const { data, counts } = parseBackup(raw);
+  const expected = { bookmarks: 2, history: 3, searchQueries: 1 };
+  assert.deepEqual(counts, { ...expected, credentials: 0, scripts: 0, settings: 0, startSettings: 0 });
+  const categories = Object.keys(expected);
+  const seeded = mergeBackup({}, data, categories);
+  assert.deepEqual(seeded.added, expected);
+
+  const { initial, normalizeSnapshot } = loadNormalize();
+  const cold = normalizeSnapshot({ ...initial, ...seeded.next,
+    bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0,
+  }, initial);
+  for (const key of categories) assert.deepEqual(cold[key], data[key]);
+  const preview = mergeBackup(cold, data, categories);
+  assert.deepEqual(preview.added, { bookmarks: 0, history: 0, searchQueries: 0 });
+  assert.deepEqual(preview.duplicates, expected);
+});
+
 test('subsequent delta push omitting arrays reuses real previous array references across tab updates', () => {
   const { initial, normalizeSnapshot } = loadNormalize();
   const bm = [{ url: 'https://a.example/', title: 'A', time: 1 }, { url: 'https://b.example/', title: 'B', time: 2 }];
@@ -92,4 +112,18 @@ test('abnormal omitted array with mismatched revision falls back to empty rather
   delete raw.bookmarks;
   const next = normalizeSnapshot(raw, first);
   assert.equal(next.bookmarks.length, 0, 'omitted array with changed revision falls back safely');
+});
+
+test('credential revision zero is not an empty placeholder and deltas preserve references except on lock or change', () => {
+  const { initial, normalizeSnapshot } = loadNormalize();
+  const credentials = [{ id: 'one', label: 'Example', url: 'https://example.com/', host: 'example.com', username: 'alice', note: '', updated: 1 }];
+  const first = normalizeSnapshot(baseSnap({ credentialRevision: 0, credentials }), initial);
+  assert.equal(first.credentials, credentials);
+  const delta = baseSnap({ credentialRevision: 0 }); delete delta.credentials;
+  assert.equal(normalizeSnapshot(delta, first).credentials, credentials);
+  const changed = normalizeSnapshot({ ...delta, credentialRevision: 1, credentials: [...credentials] }, first);
+  assert.notEqual(changed.credentials, credentials);
+  const locked = normalizeSnapshot({ ...delta, credentialsLocked: true }, first);
+  assert.equal(locked.credentials.length, 0);
+  assert.equal(normalizeSnapshot(delta, locked).credentials.length, 0, 'unlock without full array cannot resurrect locked summaries');
 });

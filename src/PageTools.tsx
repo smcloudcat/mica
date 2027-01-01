@@ -90,8 +90,8 @@ export function FindBar({ page, inputRef, close }: {
   </div>;
 }
 
-export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
-  state: Snapshot; tab: Tab; invoke: Invoke; openFind: () => void; back: () => void; clearIcon: (origin:string)=>void;
+export function PageTools({ state, tab, invoke, openFind, openTranslation, back, clearIcon }: {
+  state: Snapshot; tab: Tab; invoke: Invoke; openFind: () => void; openTranslation: () => void; back: () => void; clearIcon: (origin:string)=>void;
 }) {
   const [reading,setReading] = useState<Article | null>(null);
   const [readMessage,setReadMessage] = useState('');
@@ -138,7 +138,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
         clearIcon(new URL(tab.url).origin);
         setSiteMessage('已清理。仍在打开的网页可能重新写入数据。');
       }
-      if (action === 'setDesktopMode' || action === 'immersive' || action === 'translatePage' || action === 'searchSelection') back();
+      if (action === 'setDesktopMode' || action === 'immersive' || action === 'searchSelection') back();
     } finally { if (mounted.current) setBusy(false); }
   }
   return <section className="page-tools" data-testid="page-tools">
@@ -147,7 +147,7 @@ export function PageTools({ state, tab, invoke, openFind, back, clearIcon }: {
       <div className="tool-card">
         <span className="tool-site" dir="ltr">{host}</span>
         <button className="tool-action" data-testid="open-find" onClick={openFind}><Search size={18} />在页内查找{!android && <kbd>Ctrl F</kbd>}</button>
-        {!tab.isPrivate && <ReadingTools state={state} tab={tab} busy={busy} change={change} message={readMessage} />}
+        {!tab.isPrivate && <ReadingTools state={state} tab={tab} busy={busy} change={change} message={readMessage} openTranslation={openTranslation} />}
         <div className="tool-zoom">
           <span>{android ? '文字缩放' : '网页缩放'}</span>
           <div>

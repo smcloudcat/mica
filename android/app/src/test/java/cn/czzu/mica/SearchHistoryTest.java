@@ -37,6 +37,45 @@ public class SearchHistoryTest {
             assertEquals("", BrowserLibrary.cleanQuery(value));
     }
 
+    private static boolean legacyAddress(String value) {
+        String v = value == null ? "" : value.trim();
+        if (v.isEmpty() || v.length() > 8192) return false;
+        return v.equals("mica://newtab") || v.matches("(?is)^[a-z][a-z0-9+.-]*:.*")
+            || v.matches("(?is)^(localhost|\\[[0-9a-f:]+\\]|[^\\s/]+\\.[^\\s/]+)(:[0-9]+)?([/?#].*)?$");
+    }
+    private static String[] legacyPrefix(String value) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?is)^(@[a-z]+)\\s+(\\S[\\s\\S]*)$").matcher(value == null ? "" : value.trim());
+        if (!m.find()) return null;
+        String tag = m.group(1).toLowerCase(java.util.Locale.ROOT), query = m.group(2).trim();
+        String engine = "@bing".equals(tag) ? "bing" : "@ddg".equals(tag) || "@duckduckgo".equals(tag) ? "duckduckgo" : "@google".equals(tag) ? "google" : null;
+        return engine == null || query.isEmpty() || query.length() > 8192 ? null : new String[]{engine, query};
+    }
+    private static List<String> queryCorpus() {
+        List<String> corpus = new ArrayList<>(java.util.Arrays.asList(null, "", "  ", "synthetic query 499", "localhost:3007/login", "[::1]:8080/path",
+            "example.com?q=x", "https://user:password@example.com/", "MICA://newtab", "javascript:alert(1)", "\u4e2d\u6587", "a".repeat(256), "a".repeat(257), "a".repeat(8193)));
+        for (String prefix : new String[]{"", "@bing ", "@GOOGLE\t", "@ddg\n", "@unknown ", "@duckduckgo "})
+            for (String text : new String[]{"query", "a.b", "hello\nworld", "\u00a0", "\u202e", "\ud83d\ude42"}) corpus.add(prefix + text);
+        for (int c = 0; c <= 0x9f; c++) corpus.add("left" + (char)c + "right");
+        return corpus;
+    }
+    @Test public void reusedAddressAndEngineRulesKeepLegacyDecisionsAcrossInputs() {
+        for (String value : queryCorpus()) {
+            assertEquals(String.valueOf(value), legacyAddress(value), SafeHttp.isAddressInput(value));
+            assertArrayEquals(String.valueOf(value), legacyPrefix(value), SafeHttp.enginePrefix(value));
+        }
+    }
+    @Test public void repeatedQueryCleaningKeepsLegacyUnicodeWhitespaceAndLengthBehavior() {
+        for (String value : queryCorpus()) {
+            String expected = "";
+            if (value != null && !legacyAddress(value)) {
+                String[] prefixed = legacyPrefix(value); String raw = prefixed == null ? value : prefixed[1];
+                String cleaned = raw.replaceAll("[\\p{Cc}\u202a-\u202e\u2066-\u2069]", " ").replaceAll("\\s+", " ").trim();
+                if (!cleaned.isEmpty() && cleaned.length() <= 256) expected = cleaned;
+            }
+            assertEquals(String.valueOf(value), expected, BrowserLibrary.cleanQuery(value));
+        }
+    }
+
     @Test public void queryHistoryDeduplicatesNewestFirstAndValidatesIndices() {
         long time = 1798113600000L;
         List<Map<String,Object>> first = BrowserLibrary.recordQuery(new ArrayList<>(), "Mica 浏览器", time);

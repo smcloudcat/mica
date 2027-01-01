@@ -22,12 +22,13 @@ class SiteControls {
   #modes = new Map();
   #pending = null;
 
-  constructor({ activeTab, getWindow, dialog, changed, getRevision }) {
+  constructor({ activeTab, getWindow, dialog, changed, getRevision, fullscreen = () => false }) {
     this.getRevision = getRevision;
     this.activeTab = activeTab;
     this.getWindow = getWindow;
     this.dialog = dialog;
     this.changed = changed;
+    this.fullscreen = fullscreen;
   }
 
   configure(ses) {
@@ -35,12 +36,14 @@ class SiteControls {
     this.#session = ses;
     ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
       if (isClipboardWritePermission(permission)) return true;
+      if (permission === 'fullscreen') return this.fullscreen(wc, details, requestingOrigin);
       if (this.#pending) return false;
       const page = this.#mediaPage(wc, permission, details);
       return !!page && webOrigin(requestingOrigin) === page.origin && this.#modes.get(page.origin) === 'allow';
     });
     ses.setPermissionRequestHandler((wc, permission, reply, details) => {
       if (isClipboardWritePermission(permission)) return reply(true);
+      if (permission === 'fullscreen') return reply(this.fullscreen(wc, details));
       const page = this.#mediaPage(wc, permission, details);
       if (!page || this.#pending) return reply(false);
       const mode = this.#modes.get(page.origin);

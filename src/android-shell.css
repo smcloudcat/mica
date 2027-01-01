@@ -437,6 +437,36 @@
   gap: var(--space-2);
 }
 
+.app.platform-android .network-item .ui-btn,
+.app.platform-android .proxy-status > button,
+.app.platform-android .profile-actions .primary,
+.app.platform-android .proxy-node-bar select {
+  min-height: var(--touch-android);
+  font-size: var(--font-size-base);
+  letter-spacing: 0;
+}
+.app.platform-android .profile-heading { flex-wrap: wrap; }
+.app.platform-android .profile-heading > div:first-child { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.app.platform-android .profile-heading h3 { font-size: var(--font-size-base); }
+.app.platform-android .profile-heading p,
+.app.platform-android .node-select { font-size: var(--font-size-sm); }
+.app.platform-android .profile-actions { margin-left: auto; }
+.app.platform-android .proxy-node-bar select { min-width: 0; }
+.app.platform-android .network-checks > div { min-height: 40px; }
+.app.platform-android .network-item p,
+.app.platform-android .network-checked { font-size: var(--font-size-sm); }
+.app.platform-android .network-item[data-testid="proxy-privacy"] > div { grid-column: 2 / -1; }
+@container (max-width: 420px) {
+  .app.platform-android .network-item .ui-btn { grid-column: 2 / -1; }
+  .app.platform-android .network-item:has(.ui-btn) > div { grid-column: 2 / -1; }
+}
+@media (max-width: 540px) {
+  .app.platform-android .proxy-status { flex-wrap: wrap; gap: var(--space-3); }
+  .app.platform-android .proxy-status > div:nth-child(2) { flex: 1 1 calc(100% - 70px); }
+  .app.platform-android .proxy-status h2 { font-size: var(--font-size-md); letter-spacing: 0; }
+  .app.platform-android .proxy-status > button { flex: 1 1 105px; }
+}
+
 /* —— 自动收起与沉浸式：优先级高于上面的显示规则 —— */
 .app.platform-android.android-drawer.compact-bars .mobile-bottom { display: none; }
 .app.platform-android.immersive-page .toolbar,

@@ -128,3 +128,22 @@ test('revision-keyed index is reused for the same array and rebuilt when data or
   const grown = { ...state, bookmarks: [...state.bookmarks, { ...record('Lecture Video', 'video'), folder: '读书' }], bookmarkRevision: 8 };
   assert.ok(ui.suggestions('lecture', grown).some(row => row.title === 'Lecture Video'));
 });
+
+test('bookmark validation keeps stable invalid, stale and capacity codes without changing existing rows', async t => {
+  const stale = fn => assert.throws(fn, error => error.code === 'STALE_DOCUMENT');
+  const invalid = fn => assert.throws(fn, error => error.code === 'INVALID_INPUT');
+  stale(() => native.edit([plain], { ...notes }));
+  stale(() => native.removeByUrls([plain], [notes.url]));
+  stale(() => native.merge([plain], [plain]));
+  invalid(() => native.removeByUrls([plain], [plain.url, plain.url]));
+  invalid(() => native.moveByUrls([plain], [plain.url], 'x'.repeat(41)));
+  assert.throws(() => native.merge(Array(2000).fill(plain), [notes]), e => e.code === 'CAPACITY_EXCEEDED');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-bookmark-errors-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'file.json'), dialog = { showOpenDialog: async () => ({ filePaths: [file] }) };
+  fs.writeFileSync(file, Buffer.from([0xc3,0x28]));
+  await assert.rejects(native.pick(dialog), e => e.code === 'INVALID_INPUT');
+  fs.writeFileSync(file, Buffer.alloc(2*1024*1024+1));
+  await assert.rejects(native.pick(dialog), e => e.code === 'CAPACITY_EXCEEDED');
+  assert.deepEqual(native.moveByUrls([plain, notes], [plain.url], 'Work'), [{ ...plain, folder: 'Work' }, notes]);
+  assert.equal(plain.folder, undefined);
+});

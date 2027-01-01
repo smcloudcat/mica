@@ -1,6 +1,7 @@
 import type { NativeBridge, NativeEvent, Snapshot, UserScriptMetadata } from './types';
+import { ActionError, actionError, nativeActionError } from './action-errors';
 const listeners = new Set<(event: NativeEvent) => void>();
-const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+const pending = new Map<string, { action: string; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
 let seq = 0;
 if (window.MicaAndroid) {
   window.micaReceive = (raw) => {
@@ -10,7 +11,8 @@ if (window.MicaAndroid) {
       if (!request) return;
       clearTimeout(request.timer); pending.delete(msg.requestId);
       // Gson omits null map values. Reserve undefined for a failed UI invocation.
-      if (msg.error) request.reject(new Error(msg.error)); else request.resolve(msg.result ?? null);
+      if (msg.error) request.reject(typeof msg.error === 'string' ? actionError(msg.error, request.action) : nativeActionError(msg.error, request.action));
+      else request.resolve(msg.result ?? null);
     } else for (const listener of listeners) listener(msg as NativeEvent);
   };
   window.mica = {
@@ -18,8 +20,8 @@ if (window.MicaAndroid) {
       return new Promise((resolve, reject) => {
         const requestId = `r${++seq}`;
         // Give the system file picker more time than an ordinary bridge call.
-        const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('操作超时，请重试')); }, ['pickBookmarkFile','exportBookmarks','pickWallpaper','savePage','pickBackupFile','exportBackup'].includes(action) ? 300000 : 90000);
-        pending.set(requestId, { resolve, reject, timer });
+        const timer = setTimeout(() => { pending.delete(requestId); reject(new ActionError('TIMEOUT', action)); }, ['pickBookmarkFile','exportBookmarks','pickWallpaper','savePage','pickBackupFile','exportBackup','importCredentialCsv'].includes(action) ? 300000 : 90000);
+        pending.set(requestId, { action, resolve, reject, timer });
         try {
           window.MicaAndroid!.postMessage(JSON.stringify({ requestId, action, payload }));
         } catch (error) {
@@ -36,13 +38,13 @@ if (window.MicaAndroid) {
 const previewPlatform: 'android' | 'preview' =
   typeof location !== 'undefined' && new URLSearchParams(location.search).get('platform') === 'android' ? 'android' : 'preview';
 const previewState: Snapshot = {
-  platform: previewPlatform, version: '0.8.2', bookmarkRevision: 0, historyRevision: 0, searchQueryRevision: 0, credentialRevision: 0, credentialsLocked: false,
+  platform: previewPlatform, version: '0.8.4', bookmarkRevision: -1, historyRevision: -1, searchQueryRevision: -1, credentialRevision: 0, credentialsLocked: false,
   tabs: [{ id: 'home', title: '新标签页', url: 'mica://newtab' }], activeId: 'home',
   privateAvailable: false,
   adBlock: { enabled: true, custom: [], allow: [], builtIn: 0 },
   bookmarks: [], history: [], searchQueries: [], credentials: [], downloads: [], profiles: [], scripts: [],
   proxy: { enabled: false, status: '未连接', coreAvailable: false },
-  settings: { theme: 'system', connections: 8, searchEngine: 'bing', restoreSession: true, developerMode: false, webDebugging: false },
+  settings: { theme: 'system', connections: 8, searchEngine: 'bing', restoreSession: true, bookmarkBar: true, developerMode: false, webDebugging: false },
 };
 // UI-only demonstration: do not execute imported text or claim native validation.
 function previewUserScript(source: unknown): UserScriptMetadata {
@@ -165,6 +167,13 @@ const preview: NativeBridge = {
   },
   onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
 };
-export const bridge = window.mica ?? preview;
+const native = window.mica;
+export const bridge: NativeBridge = native ? {
+  async invoke(action, payload = {}) {
+    try { return await native.invoke(action, payload); }
+    catch (reason) { throw actionError(reason, action); }
+  },
+  onEvent(listener) { return native.onEvent(listener); },
+} : preview;
 export const isPreview = !window.mica;
 export { previewPlatform };

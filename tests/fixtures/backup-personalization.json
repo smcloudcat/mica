@@ -1,0 +1,32 @@
+{
+  "format": "mica-backup-v2",
+  "exported": 1798113600000,
+  "scripts": [
+    {
+      "id": "10000001-0000-4000-8000-000000000001",
+      "enabled": true,
+      "source": "// ==UserScript==\n// @name 阅读标记\n// @version 1.0\n// @description 迁移样本，无页面操作\n// @match https://read.mica.example/*\n// @grant none\n// ==/UserScript==\nvoid 0;"
+    },
+    {
+      "id": "10000002-0000-4000-8000-000000000002",
+      "enabled": false,
+      "source": "// ==UserScript==\n// @name 索引示例\n// @version 2.0\n// @description 含一份本地依赖，无页面操作\n// @match https://index.mica.example/*\n// @require https://assets.mica.example/demo.js\n// @grant none\n// ==/UserScript==\nvoid 0;",
+      "requires": [
+        {
+          "url": "https://assets.mica.example/demo.js",
+          "source": "void 0;",
+          "sha256": "4f56045c295617d094843daf46a0b666472d5613d232b9fe302224248ed4d362"
+        }
+      ]
+    }
+  ],
+  "startSettings": {
+    "layout": "compact",
+    "wallpaper": { "kind": "tide" },
+    "links": [
+      { "name": "阅读手册 · 上", "url": "https://read.mica.example/guide#first" },
+      { "name": "阅读手册 · 下", "url": "https://read.mica.example/guide#second" },
+      { "name": "资料索引", "url": "https://index.mica.example/list?sort=new&lang=zh" }
+    ]
+  }
+}

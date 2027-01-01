@@ -1,0 +1,44 @@
+.translation-panel { max-width: 720px; margin-inline: auto; display: grid; gap: 22px; padding-block: 8px 24px; }
+.translation-heading { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--text); }
+.translation-heading strong { font-size: 17px; overflow-wrap: anywhere; }
+.translation-heading svg { flex: none; color: var(--accent); }
+.translation-options { display: grid; gap: 20px; }
+.translation-options fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+.translation-options legend { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+.translation-segment { display: flex; border: 1px solid var(--color-line); border-radius: 6px; overflow: hidden; }
+.translation-segment button { flex: 1; min-width: 0; min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 0; border-radius: 0; background: transparent; color: var(--muted); padding: 8px; font-size: 13px; }
+.translation-segment button + button { border-inline-start: 1px solid var(--color-line); }
+.translation-segment button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.translation-language { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; align-items: center; font-size: 13px; }
+.translation-language select { width: 100%; min-width: 0; min-height: 40px; border: 1px solid var(--color-line); background: var(--surface); color: var(--text); border-radius: 6px; padding: 8px; }
+.translation-language > span { grid-column: 2; color: var(--muted); font-size: 12px; }
+.translation-consent { border-block: 1px solid var(--color-line); padding-block: 16px; }
+.translation-consent p { color: var(--muted); font-size: 13px; line-height: 1.8; margin: 0 0 12px; overflow-wrap: anywhere; }
+.translation-consent label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.translation-consent input { flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
+.translation-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.translation-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; max-width: 100%; white-space: normal; }
+.translation-status { display: grid; gap: 8px; font-size: 13px; color: var(--muted); }
+.translation-status progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.translation-result { padding-block: 18px; border-block: 1px solid var(--color-line); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; font-size: 16px; }
+.translation-error { font-size: 13px; color: var(--color-danger); overflow-wrap: anywhere; }
+.translation-error p { margin: 0 0 6px; line-height: 1.7; }
+.translation-error code, .translation-caption code { display: block; margin-top: 4px; font-size: 11px; }
+.translation-message { font-size: 13px; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+.translation-bar { flex: none; display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 3px 12px; border-bottom: 1px solid var(--color-line); background: var(--surface); color: var(--accent); }
+.translation-bar > svg { flex: none; }
+.translation-caption { flex: 1; min-width: 0; border: 0; background: transparent; text-align: start; font-size: 13px; color: var(--text); overflow-wrap: anywhere; padding: 6px 0; }
+.translation-bar-actions { display: flex; align-items: center; flex: none; }
+@media (max-width: 480px) {
+  .translation-panel { gap: 18px; }
+  .translation-bar { padding-inline: 8px; gap: 6px; }
+  .translation-segment button { min-height: 44px; }
+}
+.translation-service-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.translation-service-heading strong { min-width: 0; overflow-wrap: anywhere; }
+.translation-settings { display: grid; gap: 12px; border-block: 1px solid var(--color-line); padding-block: 16px; }
+.translation-settings > label:not(.translation-check) { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
+.translation-settings input:not([type="checkbox"]), .translation-settings select { width: 100%; min-width: 0; box-sizing: border-box; min-height: 40px; border: 1px solid var(--color-line); border-radius: 6px; padding: 8px 10px; background: var(--surface); color: var(--text); font: inherit; }
+.translation-settings p { font-size: 12px; line-height: 1.7; color: var(--color-text-muted); overflow-wrap: anywhere; margin: 0; }
+.translation-check { display: flex; align-items: flex-start; gap: 8px; line-height: 1.6; font-size: 13px; }
+.translation-check input { flex: 0 0 auto; width: 16px; height: 16px; margin-block: 2px 0; accent-color: var(--accent); }

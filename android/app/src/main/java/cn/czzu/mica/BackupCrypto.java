@@ -58,7 +58,7 @@ final class BackupCrypto {
         cipher.init(Cipher.DECRYPT_MODE, key(passphrase, salt), new GCMParameterSpec(128, iv));
         byte[] plain;
         try { plain = cipher.doFinal(combined); }
-        catch (Exception e) { throw new IllegalArgumentException("备份口令错误或文件已损坏"); }
+        catch (Exception e) { throw ActionErrors.invalid(ActionErrors.Code.DECRYPT_FAILED,"备份口令错误或文件已损坏"); }
         return new String(plain, StandardCharsets.UTF_8);
     }
     private static String str(com.google.gson.JsonObject obj, String key) {

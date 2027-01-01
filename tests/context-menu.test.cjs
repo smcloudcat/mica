@@ -1,13 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { contextMenuTemplate, safeUrl, MAX_COPY, MAX_TRANSLATE } = require('../desktop/context-menu.cjs');
+const { contextMenuTemplate, safeUrl, MAX_COPY } = require('../desktop/context-menu.cjs');
 
 const labels = (items) => items.map(i => i.label || i.type);
 const find = (items, label) => items.find(i => i.label === label);
 const ctx = {
   privateAvailable: true, developerMode: true, canGoBack: true, canGoForward: true, title: 'Example',
   searchSelection() {}, translateSelection() {}, openLink() {}, copy() {}, bookmarkLink() {},
-  download() {}, back() {}, forward() {}, reload() {}, savePage() {}, devTools() {},
+  download() {}, back() {}, forward() {}, reload() {}, savePage() {}, devTools() {}, viewSource() {}, pageToolsAvailable: true,
 };
 
 test('safeUrl accepts only syntactic public HTTP(S) destinations', () => {
@@ -26,13 +26,32 @@ test('selection menu searches, translates and copies without exposing privileged
     copy: (v) => calls.push(['copy', v]),
   });
   assert.deepEqual(labels(items), ['复制', '搜索“Mica browser”', '翻译选中文本',
-    'separator', '后退', '前进', '重新加载', '保存网页长截图', '保存网页 PDF', '收藏此页', '复制页面地址', '检查元素']);
+    'separator', '后退', '前进', '重新加载', '保存网页长截图', '保存网页 PDF', '收藏此页', '复制页面地址',
+    'separator', '翻译此页', '查看网页源代码', '检查元素']);
   find(items, '搜索“Mica browser”').click();
   find(items, '翻译选中文本').click();
-  assert.deepEqual(calls, [['search', 'Mica browser'], ['translate', 'Mica browser']]);
+  assert.deepEqual(calls, [['search', 'Mica browser'], ['translate', undefined]]);
   assert.equal(MAX_COPY, 8192);
-  assert.equal(MAX_TRANSLATE, 500);
   assert.equal(JSON.stringify(items).includes('require'), false);
+});
+
+test('source and inspect menus use the bound main document and the clicked coordinates only', () => {
+  const calls = [];
+  const params = { pageURL: 'https://example.com/', linkURL: 'https://other.example/', x: 31, y: 87 };
+  const hooks = { ...ctx, developerMode: false, viewSource: (...args) => calls.push(['source', ...args]),
+    devTools: (...args) => calls.push(['tools', ...args]) };
+  const items = contextMenuTemplate(params, hooks);
+  const source = find(items, '查看网页源代码');
+  const enable = find(items, '开启开发者模式并检查…');
+  assert.equal(source.accelerator, 'CmdOrCtrl+U');
+  assert.equal(enable.accelerator, 'F12');
+  source.click();
+  enable.click();
+  find(contextMenuTemplate(params, { ...hooks, developerMode: true }), '检查元素').click();
+  assert.deepEqual(calls, [['source'], ['tools', 31, 87], ['tools', 31, 87]]);
+  for (const options of [{ isPrivate: true }, { pageToolsAvailable: false }]) {
+    assert.ok(!labels(contextMenuTemplate(params, { ...hooks, ...options })).some(text => /开发者|源代码|检查元素/.test(text)));
+  }
 });
 
 test('link and image context menus validate destinations and honor private-tab limits', () => {
@@ -73,6 +92,10 @@ test('link and image context menus validate destinations and honor private-tab l
   assert.equal(find(privateItems, '下载图片'), undefined);
   assert.equal(find(privateItems, '保存网页长截图'), undefined);
   assert.equal(find(privateItems, '收藏此页'), undefined);
+  assert.equal(find(privateItems, '查看网页源代码'), undefined);
+  assert.equal(find(privateItems, '检查元素'), undefined);
+  assert.equal(find(privateItems, '翻译此页'), undefined);
+  assert.equal(find(contextMenuTemplate({ ...params, selectionText: 'hello' }, { ...hooks, isPrivate: true }), '翻译选中文本'), undefined);
 
   const unsafe = contextMenuTemplate({ ...params, linkURL: 'file:///C:/evil', srcURL: 'javascript:alert(1)' }, hooks);
   assert.equal(find(unsafe, '在新标签页打开链接'), undefined);
@@ -91,5 +114,8 @@ test('editable and subframe menus restrict roles and page-level actions', () => 
   assert.ok(find(subframe, '在新标签页打开链接'));
   assert.equal(find(subframe, '重新加载'), undefined);
   assert.equal(find(subframe, '保存网页长截图'), undefined);
+  assert.equal(find(subframe, '查看网页源代码'), undefined);
+  assert.equal(find(subframe, '检查元素'), undefined);
+  assert.equal(find(subframe, '翻译选中文本'), undefined);
   assert.ok(find(contextMenuTemplate({}, ctx), '重新加载'));
 });

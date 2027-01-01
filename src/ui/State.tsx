@@ -18,6 +18,7 @@ export function classifyConnectionCause(
   context: { proxyEnabled?: boolean; online?: boolean } = {},
 ): ConnectionCause | null {
   const text = String(error || '');
+  if (text.includes('WebRTC 直连保护')) return null;
   if (context.online === false) return 'network';
   if (context.proxyEnabled) return 'proxy';
   if (/解析|DNS/i.test(text)) return 'dns';

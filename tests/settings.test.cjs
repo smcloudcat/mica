@@ -202,12 +202,12 @@ test('settings home shows six groups with live summaries and routes into a secti
   assert.equal(summary('privacy'), '拦截开 · 密码本 1 条');
   assert.equal(summary('network'), '未连接 · 系统 DNS');
   assert.equal(summary('migration'), '加密 / 普通 JSON');
-  assert.equal(summary('advanced'), 'v0.7.2 · 稳定');
+  assert.equal(summary('advanced'), 'v0.7.2 · 本地构建');
   assert.match(textOf(byTestId(tree, 'settings-group-appearance')[0]), /外观与首页/);
   const lead = t => textOf(findBy(t, node => node.props?.className === 'settings-home-lead')[0]);
-  assert.match(lead(tree), /共 22 项设置与入口/, 'Windows 不把两条 Android 专属设置计入总数');
+  assert.match(lead(tree), /共 23 项设置与入口/, 'Windows 不把两条 Android 专属设置计入总数');
   const androidHome = app.render(jsx(SettingsPanel, panelProps(baseState({ platform: 'android' })).props));
-  assert.match(lead(androidHome), /共 24 项设置与入口/);
+  assert.match(lead(androidHome), /共 25 项设置与入口/);
   byTestId(tree, 'settings-group-network')[0].props.onClick();
   assert.deepEqual(calls.route, [['network', '']]);
   assert.equal(byTestId(tree, 'settings-section').length, 0, '首页不直接渲染分组卡片');
@@ -271,6 +271,14 @@ test('appearance section edits theme, start wallpaper, layout and links with per
   assert.equal(byTestId(tree, 'theme-options').length, 1);
   byTestId(tree, 'theme-dark')[0].props.onClick();
   assert.deepEqual(calls.invoke.at(-1), ['settings', { theme: 'dark' }]);
+  assert.equal(byTestId(tree, 'settings-bookmark-bar')[0].props['aria-checked'], true);
+  byTestId(tree, 'settings-bookmark-bar')[0].props.onClick();
+  assert.deepEqual(calls.invoke.at(-1), ['settings', { bookmarkBar: false }]);
+  state.settings.bookmarkBar = false;
+  tree = app.render(jsx(SettingsPanel, props));
+  assert.equal(byTestId(tree, 'settings-bookmark-bar')[0].props['aria-checked'], false);
+  byTestId(tree, 'settings-bookmark-bar')[0].props.onClick();
+  assert.deepEqual(calls.invoke.at(-1), ['settings', { bookmarkBar: true }]);
   const wallpaper = byTestId(tree, 'settings-wallpaper-tide')[0];
   assert.equal(wallpaper.props['aria-pressed'], false);
   wallpaper.props.onClick();
@@ -346,7 +354,7 @@ test('about page shows version channel, persistent update result and platform no
   const invoke = async action => (action === 'checkUpdate' ? checkResult : null);
   const windows = panelProps(baseState(), { route: 'about', invoke });
   let tree = app.render(jsx(SettingsPanel, windows.props));
-  assert.equal(textOf(byTestId(tree, 'about-channel')[0]), '稳定');
+  assert.equal(textOf(byTestId(tree, 'about-channel')[0]), '本地构建');
   assert.equal(byTestId(tree, 'about-unsigned').length, 1);
   assert.equal(byTestId(tree, 'about-android-channel').length, 0);
   await byTestId(tree, 'check-update')[0].props.onClick();
@@ -366,6 +374,20 @@ test('about page shows version channel, persistent update result and platform no
   assert.equal(textOf(byTestId(tree, 'about-channel')[0]), '预览');
 });
 
+test('about only labels an explicit stable build as stable and copies software diagnostics through native code', async () => {
+  const app = createRenderer(), calls = [];
+  const SettingsPanel = app.load(src('SettingsPanel.tsx')).default;
+  const state = baseState({build:{schemaVersion:1,version:'0.7.2',channel:'stable',id:'synthetic-build',builtAt:'2026-12-30T00:00:00.000Z',sourceSha256:'a'.repeat(64)},
+    runtime:{applicationId:'cn.czzu.mica',engine:'Chromium',engineVersion:'145.0.0',electron:'45.8.2'}});
+  const { props } = panelProps(state,{route:'about',invoke:async(action,payload)=>{calls.push([action,payload]);return {copied:true};}});
+  let tree=app.render(jsx(SettingsPanel,props));
+  assert.equal(textOf(byTestId(tree,'about-channel')[0]),'稳定');
+  assert.equal(textOf(byTestId(tree,'about-build-id')[0]),'synthetic-build');
+  await byTestId(tree,'copy-diagnostics')[0].props.onClick(); await flush();
+  assert.deepEqual(calls,[['copyDiagnostics',undefined]]);
+  tree=app.render(jsx(SettingsPanel,props)); assert.match(textOf(tree),/已复制/);
+});
+
 test('export card selects format and categories, estimates size, and only exports picked data', async () => {
   const app = createRenderer();
   const BackupSettings = app.load(src('BackupSettings.tsx')).default;
@@ -381,6 +403,7 @@ test('export card selects format and categories, estimates size, and only export
   assert.match(textOf(byTestId(tree, 'backup-estimate')[0]), /将导出 5 类/);
   assert.equal(byTestId(tree, 'export-category-credentials')[0].props.disabled, true, '普通格式不含密码本');
   assert.equal(byTestId(tree, 'export-category-startSettings')[0].props.checked, false, '首页设置默认不勾选');
+  assert.match(textOf(byTestId(tree, 'backup-export')[0]), /界面设置 7 项/, '临时网页调试开关不参与导出');
 
   byTestId(tree, 'export-category-bookmarks')[0].props.onChange({ target: { checked: false } });
   tree = app.render(jsx(BackupSettings, props));
@@ -422,9 +445,105 @@ test('export card selects format and categories, estimates size, and only export
   tree = app.render(jsx(BackupSettings, props));
   assert.equal(byTestId(tree, 'backup-message').length, 0, 'cancelled save writes nothing and shows no receipt');
 
+  reply = { file: '', bytes: 1024, encrypted: true };
+  await byTestId(tree, 'backup-export-encrypted')[0].props.onClick();
+  await flush();
+  tree = app.render(jsx(BackupSettings, props));
+  assert.match(textOf(byTestId(tree, 'backup-message')[0]), /^已导出备份（1\.0 KB，口令加密）/);
+
   const lockedTree = app.render(jsx(BackupSettings, { state: baseState({ credentialsLocked: true }), invoke, readOnly: false }));
   assert.equal(byTestId(lockedTree, 'backup-format-encrypted')[0].props.disabled, true);
   assert.match(textOf(lockedTree), /密码本已锁定/);
+});
+
+test('encrypted export and restore keep separate passphrases and visibility through preview and apply', async () => {
+  const app = createRenderer();
+  const BackupSettings = app.load(src('BackupSettings.tsx')).default;
+  const calls = [];
+  const invoke = async (action, payload) => {
+    calls.push([action, payload]);
+    if (action === 'pickBackupFile') return { token: 'test', encrypted: true, needsPassphrase: true };
+    if (action === 'previewBackup') return { token: 'test', encrypted: true, exported: Date.now(), counts: { bookmarks: 1 } };
+    if (action === 'exportBackup') return { file: 'new.json', bytes: 200, encrypted: true };
+    if (action === 'applyBackup') return { added: { bookmarks: 1 }, skipped: {}, duplicates: {}, capacity: {} };
+  };
+  const props = { state: baseState(), invoke, readOnly: false };
+  const get = id => byTestId(app.render(jsx(BackupSettings, props)), id)[0].props;
+  const click = async id => { get(id).onClick(); await flush(); };
+  const reveal = card => findBy(get(card).children, n => n.props?.['aria-label'] === '显示口令')[0].props.onClick();
+
+  await click('backup-format-encrypted');
+  get('passphrase-input').onChange({ target: { value: 'new-export' } });
+  reveal('backup-export');
+  await click('backup-import-pick');
+  assert.equal(get('restore-passphrase').value, '');
+  assert.equal(get('restore-passphrase').type, 'password');
+  get('restore-passphrase').onChange({ target: { value: 'old-restore' } });
+  assert.equal(get('passphrase-input').value, 'new-export');
+  await click('backup-preview');
+  assert.equal(calls.at(-1)[1].passphrase, 'old-restore');
+  await click('backup-export-encrypted');
+  assert.equal(calls.at(-1)[1].passphrase, 'new-export');
+  assert.equal(get('passphrase-input').value, '');
+  assert.equal(get('passphrase-input').type, 'password');
+  get('passphrase-input').onChange({ target: { value: 'another-export' } });
+  reveal('backup-export');
+  await click('backup-format-plain');
+  await click('backup-format-encrypted');
+  assert.equal(get('passphrase-input').value, '');
+  assert.equal(get('passphrase-input').type, 'password');
+  await click('backup-apply');
+  assert.equal(calls.at(-1)[0], 'applyBackup');
+  assert.equal(calls.at(-1)[1].passphrase, 'old-restore');
+  assert.equal('startSettings' in calls.find(([action]) => action === 'exportBackup')[1], false);
+});
+
+test('restore distinguishes scripts from replacing the whole home and only writes the selected categories', async () => {
+  const app = createRenderer();
+  const BackupSettings = app.load(src('BackupSettings.tsx')).default;
+  const { startSettings } = require('./fixtures/backup-personalization.json');
+  const home = 'mica.start.v1';
+  const old = JSON.stringify({ ...startSettings, layout: 'standard', links: [] });
+  storage.set(home, old);
+  const applied = [];
+  const invoke = async (action, payload) => {
+    if (action === 'pickBackupFile') return {
+      token: 'sample', encrypted: false, exported: Date.now(), counts: { scripts: 2, startSettings: 1 },
+      diff: { added: { scripts: 1 }, duplicates: { scripts: 1 }, capacity: { scripts: 0 } },
+    };
+    if (action === 'applyBackup') {
+      applied.push(payload.categories);
+      return { added: { scripts: 1 }, skipped: { scripts: 1 }, duplicates: { scripts: 1 }, capacity: { scripts: 0 }, errors: {}, startSettings };
+    }
+  };
+  const props = { state: baseState(), invoke, readOnly: false };
+  const get = id => byTestId(app.render(jsx(BackupSettings, props)), id)[0];
+  const click = async id => { get(id).props.onClick(); await flush(); };
+  const set = (key, checked) => get('restore-category-' + key).props.onChange({ target: { checked } });
+  const meta = () => textOf(get('backup-preview-meta'));
+  await click('backup-import-pick');
+  assert.equal(get('restore-category-startSettings').props.checked, false);
+  assert.equal(get('restore-category-scripts').props.checked, true);
+  assert.match(textOf(get('backup-preview-result')), /新增 1／重复 1／超额 0.*沿用备份中的启用状态/);
+  assert.doesNotMatch(meta(), /将替换/);
+  assert.equal(textOf(get('backup-apply')), '合并导入');
+  await click('backup-apply');
+  assert.equal(storage.get(home), old);
+  await click('backup-done');
+  await click('backup-import-pick');
+  set('startSettings', true);
+  assert.match(meta(), /预计新增 1 条，重复 1 条.*将替换本机首页/);
+  assert.equal(textOf(get('backup-apply')), '确认导入');
+  set('scripts', false);
+  assert.doesNotMatch(textOf(get('backup-preview-result')), /预计新增|沿用备份中的启用状态/);
+  assert.match(meta(), /将替换本机首页（布局、快捷网站和壁纸）/);
+  assert.equal(textOf(get('backup-apply')), '替换首页');
+  assert.equal(storage.get(home), old);
+  await click('backup-apply');
+  assert.deepEqual(applied, [['scripts'], ['startSettings']]);
+  assert.deepEqual(JSON.parse(storage.get(home)), startSettings);
+  assert.match(textOf(get('backup-receipt')), /首页快捷网站与壁纸已恢复/);
+  storage.delete(home);
 });
 
 test('restore runs choose → preview diff → receipt, keeps wrong passphrase inline and resets on cancel', async () => {
@@ -470,9 +589,17 @@ test('restore runs choose → preview diff → receipt, keeps wrong passphrase i
   byTestId(tree, 'restore-category-bookmarks')[0].props.onChange({ target: { checked: false } });
   tree = app.render(jsx(BackupSettings, props));
   assert.equal(byTestId(tree, 'backup-apply')[0].props.disabled, false, '仍勾选着浏览足迹');
+  assert.match(textOf(byTestId(tree, 'backup-preview-meta')[0]), /预计新增 1 条，重复 0 条，超出容量 0 条/);
   byTestId(tree, 'restore-category-history')[0].props.onChange({ target: { checked: false } });
   tree = app.render(jsx(BackupSettings, props));
   assert.equal(byTestId(tree, 'backup-apply')[0].props.disabled, true, '未勾选任何类别时禁用合并');
+  assert.match(textOf(byTestId(tree, 'backup-preview-meta')[0]), /预计新增 0 条，重复 0 条，超出容量 0 条/);
+  byTestId(tree, 'restore-category-settings')[0].props.onChange({ target: { checked: true } });
+  tree = app.render(jsx(BackupSettings, props));
+  assert.equal(textOf(byTestId(tree, 'backup-apply')[0]), '替换设置');
+  assert.match(textOf(byTestId(tree, 'backup-preview-meta')[0]), /将替换本机界面设置/);
+  byTestId(tree, 'restore-category-settings')[0].props.onChange({ target: { checked: false } });
+  tree = app.render(jsx(BackupSettings, props));
   byTestId(tree, 'restore-category-bookmarks')[0].props.onChange({ target: { checked: true } });
   tree = app.render(jsx(BackupSettings, props));
   await byTestId(tree, 'backup-apply')[0].props.onClick();
@@ -500,14 +627,18 @@ test('restore runs choose → preview diff → receipt, keeps wrong passphrase i
   tree = app.render(jsx(BackupSettings, props));
   assert.match(textOf(byTestId(tree, 'backup-error')[0]), /至少 8 位/);
   byTestId(tree, 'restore-passphrase')[0].props.onChange({ target: { value: 'wrong-pass' } });
-  previewResult = new Error('备份口令错误或文件已损坏');
+  previewResult = new Error("Error invoking remote method 'mica:invoke': Error: 备份口令错误或文件已损坏");
   tree = app.render(jsx(BackupSettings, props));
   await byTestId(tree, 'backup-preview')[0].props.onClick();
   await flush();
   tree = app.render(jsx(BackupSettings, props));
-  assert.match(textOf(byTestId(tree, 'backup-error')[0]), /备份口令错误或文件已损坏/);
+  assert.match(textOf(byTestId(tree, 'backup-error')[0]), /^解密未完成，请检查口令与文件格式后重试。/);
+  assert.equal(textOf(byTestId(tree, 'backup-error-code')[0]), 'DECRYPT_FAILED');
   assert.equal(byTestId(tree, 'restore-passphrase')[0].props.value, 'wrong-pass', '错误口令保留输入可原地重试');
   assert.equal(byTestId(tree, 'backup-import').length, 1, '仍停留在选择文件步骤');
+  await byTestId(tree, 'backup-export-plain')[0].props.onClick();
+  await flush(); tree = app.render(jsx(BackupSettings, props));
+  assert.equal(textOf(byTestId(tree, 'backup-error-code')[0]), 'DECRYPT_FAILED', '无关导出不能清除解密错误');
   previewResult = {
     token: 'tok-2', encrypted: true, exported, version: '0.7.2', counts: { credentials: 1 },
     diff: { added: { credentials: 1 }, duplicates: { credentials: 0 }, capacity: { credentials: 0 } },
@@ -550,4 +681,44 @@ test('exportDocument filters categories and plaintext backups never carry creden
   const all = buildBackup(exportDocument(doc, undefined), { encrypted: true });
   assert.equal(all.history.length, 1);
   assert.equal(all.startSettings.layout, 'compact');
+});
+
+test('partial restore UI keeps per-category safe codes and never automatically replays an import', async () => {
+  const app = createRenderer();
+  const BackupSettings = app.load(src('BackupSettings.tsx')).default;
+  let applied = 0, picks = 0, rollback = false;
+  const invoke = async action => {
+    if (action === 'pickBackupFile') {
+      picks++;
+      return { token: 'receipt', encrypted: false, needsPassphrase: false, exported: Date.now(), counts: { bookmarks: 1, scripts: 1 } };
+    }
+    if (action === 'applyBackup') {
+      applied++;
+      return { added: { bookmarks: rollback ? 0 : 1, scripts: 0 }, skipped: { bookmarks: rollback ? 1 : 0, scripts: 1 },
+        duplicates: { bookmarks: 0, scripts: 0 }, capacity: { bookmarks: 0, scripts: 0 },
+        errors: { scripts: { version: 1, code: rollback ? 'ROLLBACK_FAILED' : 'INVALID_INPUT', message: 'SECRET /private' } },
+        settingsRestored: false, settingsError: null };
+    }
+    return null;
+  };
+  const props = { state: baseState(), invoke, readOnly: false };
+  const get = id => byTestId(app.render(jsx(BackupSettings, props)), id)[0];
+  const click = async id => { get(id).props.onClick(); await flush(); };
+  await click('backup-import-pick'); await click('backup-apply');
+  assert.equal(textOf(get('backup-receipt-title')), '导入部分完成');
+  assert.match(textOf(get('backup-receipt-bookmarks')), /新增 1/);
+  assert.match(textOf(get('backup-receipt-scripts')), /未写入 1.*INVALID_INPUT/);
+  assert.doesNotMatch(textOf(get('backup-receipt')), /SECRET|private/);
+  await click('backup-export-plain');
+  assert.equal(textOf(get('backup-receipt-title')), '导入部分完成');
+  assert.equal(applied, 1);
+  await click('backup-retry');
+  assert.equal(picks, 2);
+  assert.equal(applied, 1, 'Reselecting a file cannot apply it automatically');
+  rollback = true;
+  await click('backup-apply');
+  assert.equal(textOf(get('backup-receipt-title')), '导入结果待核对');
+  assert.equal(byTestId(app.render(jsx(BackupSettings, props)), 'backup-retry').length, 0);
+  assert.match(textOf(get('backup-error')), /暂勿重复导入/);
+  assert.equal(applied, 2);
 });

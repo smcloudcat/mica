@@ -48,6 +48,7 @@ public class BackupCommitTest {
         assertTrue(result.ok);
         assertEquals("", result.stage);
         assertFalse(result.rollbackFailed);
+        assertNull(result.code);
         assertArrayEquals("new-scripts".getBytes(StandardCharsets.UTF_8), sink.stored);
         assertEquals(1, sink.scriptWrites);
         assertEquals(1, sink.prefWrites);
@@ -61,6 +62,7 @@ public class BackupCommitTest {
         BackupCommit.Result result = BackupCommit.commit(sink, prefs(), "new-scripts".getBytes(StandardCharsets.UTF_8));
         assertFalse(result.ok);
         assertEquals("scripts", result.stage);
+        assertEquals(ActionErrors.Code.DISK_FULL, result.code);
         assertFalse(result.rollbackFailed);
         assertEquals(0, sink.prefWrites);
         assertEquals(0, sink.restores);
@@ -74,6 +76,7 @@ public class BackupCommitTest {
         BackupCommit.Result result = BackupCommit.commit(sink, prefs(), "new-scripts".getBytes(StandardCharsets.UTF_8));
         assertFalse(result.ok);
         assertEquals("prefs", result.stage);
+        assertEquals(ActionErrors.Code.SAVE_FAILED, result.code);
         assertFalse(result.rollbackFailed);
         assertEquals(1, sink.restores);
         assertArrayEquals("old-scripts".getBytes(StandardCharsets.UTF_8), sink.stored);
@@ -88,6 +91,7 @@ public class BackupCommitTest {
         assertFalse(result.ok);
         assertEquals("prefs", result.stage);
         assertTrue(result.rollbackFailed);
+        assertEquals(ActionErrors.Code.ROLLBACK_FAILED, result.code);
         assertEquals(1, sink.restores);
         assertArrayEquals("new-scripts".getBytes(StandardCharsets.UTF_8), sink.stored);
     }

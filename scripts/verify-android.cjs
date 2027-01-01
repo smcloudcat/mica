@@ -40,7 +40,29 @@ function parseVerification(badging, signatures, expected, development = false, l
   }
   return { package: metadata[1], version: metadata[3], versionCode: Number(metadata[2]), debuggable, certificateSha256, v2Verified: true, v3Verified: !development, channel: development ? "development" : "release-signed-preview" };
 }
-function verify(apk, development = false) {
+async function checkWebAssets(entries, expected) {
+  const remaining = new Map(expected);
+  if (!remaining.has('assets/web/index.html')) throw new Error('Build the shared UI first.');
+  for (const entry of entries) {
+    if (entry.type === 'Directory' || !entry.path.startsWith('assets/web/')) continue;
+    const bytes = remaining.get(entry.path);
+    if (!bytes) throw new Error(`Unexpected or duplicate APK web asset: ${entry.path}`);
+    if (entry.uncompressedSize !== bytes.length || !bytes.equals(await entry.buffer())) {
+      throw new Error(`APK web asset differs from the current build: ${entry.path}`);
+    }
+    remaining.delete(entry.path);
+  }
+  if (remaining.size) throw new Error(`Missing APK web asset: ${remaining.keys().next().value}`);
+  return expected.size;
+}
+async function checkTranslationAsset(entries, expected, name = 'translation-page.js') {
+  const matches = entries.filter(entry => entry.path === 'assets/' + name);
+  if (matches.length !== 1 || matches[0].uncompressedSize !== expected.length || !expected.equals(await matches[0].buffer()))
+    throw new Error('APK bundled script is missing, duplicated or different from the current source: ' + name);
+  return true;
+}
+
+async function verify(apk, development = false) {
   apk = path.resolve(apk);
   const { aapt, signer } = tools();
   const { validateReleaseInputs } = require("./verify-release.cjs");
@@ -51,15 +73,40 @@ function verify(apk, development = false) {
   const signatures = run(java, ["-jar", signer, "verify", "--verbose", "--print-certs", apk]);
   const legacySignatures = development ? null : run(java, ["-jar", signer, "verify", "--verbose", "--print-certs", "--min-sdk-version", "24", "--max-sdk-version", "27", apk]);
   const result = parseVerification(badging, signatures, expected, development, legacySignatures);
+  const dist = path.join(root, 'dist');
+  const assets = new Map();
+  for (const name of fs.readdirSync(dist, { recursive: true })) {
+    const file = path.join(dist, name);
+    if (fs.statSync(file).isFile()) assets.set('assets/web/' + name.split(path.sep).join('/'), fs.readFileSync(file));
+  }
+  assets.set('assets/web/THIRD_PARTY_NOTICES.txt', fs.readFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md')));
+  for (const component of ['commons-csv', 'commons-io', 'commons-codec']) {
+    for (const notice of ['LICENSE.txt', 'NOTICE.txt']) {
+      const name = `${component}-${notice}`;
+      assets.set('assets/web/licenses/' + name, fs.readFileSync(path.join(root, 'resources/licenses', name)));
+    }
+  }
+  const archive = await require('unzipper').Open.file(apk);
+  const decoders = archive.files.filter(entry => entry.path === 'lib/arm64-v8a/libsubscription.so');
+  const decoder = fs.readFileSync(path.join(root, 'android/app/src/main/jniLibs/arm64-v8a/libsubscription.so'));
+  if (decoders.length !== 1 || decoders[0].uncompressedSize !== decoder.length || !decoder.equals(await decoders[0].buffer())) {
+    throw new Error('APK subscription decoder missing or different from the current build.');
+  }
+  result.webAssetsVerified = await checkWebAssets(archive.files, assets);
+  result.translationAssetVerified = await checkTranslationAsset(archive.files, fs.readFileSync(path.join(root, 'shared/translation-page.js')));
+  result.credentialMonitorAssetVerified = await checkTranslationAsset(archive.files, fs.readFileSync(path.join(root, 'shared/credential-monitor.js')), 'credential-monitor.js');
+  result.credentialFormAssetVerified = await checkTranslationAsset(archive.files, fs.readFileSync(path.join(root, 'shared/credential-form.js')), 'credential-form.js');
   result.bytes = fs.statSync(apk).size;
   result.sha256 = crypto.createHash("sha256").update(fs.readFileSync(apk)).digest("hex");
   return result;
 }
 if (require.main === module) {
-  try {
-    const apk = process.argv[2];
-    if (!apk) throw new Error("Usage: node scripts/verify-android.cjs <APK> [--debug]");
-    console.log("ANDROID_APK_VERIFIED", JSON.stringify(verify(apk, process.argv.includes("--debug"))));
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+  const apk = process.argv[2];
+  if (!apk) {
+    console.error("Usage: node scripts/verify-android.cjs <APK> [--debug]");
+    process.exitCode = 1;
+  } else verify(apk, process.argv.includes("--debug"))
+    .then(result => console.log("ANDROID_APK_VERIFIED", JSON.stringify(result)))
+    .catch(error => { console.error(error.message); process.exitCode = 1; });
 }
-module.exports = { parseVerification, verify, tools };
+module.exports = { parseVerification, checkWebAssets, checkTranslationAsset, verify, tools };

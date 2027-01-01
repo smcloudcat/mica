@@ -259,13 +259,14 @@ function desktopHarness(t) {
     },
     __dirname: path.resolve(__dirname, "../desktop"),
     Buffer, TextDecoder, URL, console: { warn() {}, error() {}, log() {} },
-    process: { argv: ["node", "test"], env: {}, pid: process.pid, platform: "win32" },
+    process: { argv: ["node", "test"], env: {}, pid: process.pid, platform: "win32", versions: {chrome:'145.0.0',electron:'45.8.2'} },
     setTimeout, clearTimeout,
   };
   vm.createContext(context);
   const main = fs.readFileSync(mainPath, "utf8");
   vm.runInContext(main + `\nglobalThis.mainTest = {
     dispatch, snapshot, loadUserScripts, saveUserScripts, createMicaMenu, developerShortcut, injectUserScripts,
+    pageToolTarget, requestPageTool,
     loadUserScriptValues, saveUserScriptValues, flushUserScriptTab,
     setTabs(tabs) { state.tabs = tabs; state.activeId = tabs[0]?.id || ''; },
     setWindow(win) { mainWindow = win; },
@@ -349,7 +350,7 @@ test("desktop developer mode and shortcuts can only inspect an active untrusted 
     openDevTools: () => { pageDevtools = true; }, closeDevTools: () => { pageDevtools = false; },
     isDevToolsOpened: () => pageDevtools,
   };
-  const trustedWc = { send() {}, openDevTools() { uiInspected = true; } };
+  const trustedWc = { isDestroyed: () => false, send() {}, openDevTools() { uiInspected = true; } };
   api.setWindow({ isDestroyed: () => false, webContents: trustedWc, setBackgroundColor() {} });
   const tab = { id: "tab", url: "https://example.com/", view: { webContents: wc, setBackgroundColor() {} } };
   api.setTabs([tab]);
@@ -364,7 +365,8 @@ test("desktop developer mode and shortcuts can only inspect an active untrusted 
   assert.equal(uiInspected, false);
   const menu = api.createMicaMenu();
   assert.equal(JSON.stringify(menu).includes("toggleDevTools"), false);
-  assert.equal(Menu.template[4].submenu.at(-1).enabled, true);
+  assert.equal(Menu.template[4].submenu.at(-1).label, '当前网页开发者工具');
+  assert.equal(Menu.template[4].submenu.at(-1).accelerator, 'CmdOrCtrl+Shift+I');
   await api.dispatch("settings", { developerMode: false, webDebugging: true });
   assert.equal(pageDevtools, false);
   assert.equal(api.snapshot().settings.webDebugging, false);
@@ -379,6 +381,58 @@ test("desktop developer mode and shortcuts can only inspect an active untrusted 
     await api.dispatch("settings", { theme });
     assert.equal(nativeTheme.themeSource, theme);
   }
+});
+
+test('native developer shortcuts confirm once, reject stale pages and never enable debugging on cancellation', async (t) => {
+  const { api, dialog, dir } = desktopHarness(t);
+  const url = 'https://feature.mica.example/demo?private=fixture';
+  const inspections = [];
+  const wc = { isDestroyed: () => false, getURL: () => url, isLoadingMainFrame: () => false,
+    openDevTools: options => inspections.push(options.mode), inspectElement: (x, y) => inspections.push([x, y]),
+    isDevToolsOpened: () => false };
+  const tab = { id: 'fixture', url, documentRevision: 1, view: { webContents: wc, setBackgroundColor() {} } };
+  api.setWindow({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send() {} }, setBackgroundColor() {} });
+  api.setTabs([tab]);
+  const press = input => api.developerShortcut({ preventDefault() {} }, input);
+  assert.equal(press({ key: 'u', shift: true, control: true }), false);
+  assert.equal(press({ key: 'u', control: true, isComposing: true }), false);
+  assert.equal(press({ key: 'i', shift: true, control: true, alt: true }), false);
+  assert.equal(press({ key: 'F12', isAutoRepeat: true }), true);
+  assert.equal(dialog.confirmations.length, 0);
+  assert.equal(press({ key: 'F12' }), true);
+  assert.equal(press({ key: 'i', shift: true, control: true }), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dialog.confirmations.length, 1);
+  const confirm = dialog.confirmations[0];
+  assert.equal(confirm.defaultId, 0);
+  assert.equal(confirm.cancelId, 0);
+  assert.match(confirm.message, /feature\.mica\.example/);
+  assert.doesNotMatch(JSON.stringify(confirm), /private=fixture/);
+  assert.equal(api.snapshot().settings.developerMode, false);
+  dialog.response = 1;
+  const target = api.pageToolTarget();
+  const changed = api.requestPageTool('inspect', target);
+  tab.documentRevision++;
+  await changed;
+  assert.equal(api.snapshot().settings.developerMode, false);
+  await api.requestPageTool('inspect', target);
+  assert.equal(dialog.confirmations.length, 2);
+  assert.deepEqual(inspections, []);
+  await api.requestPageTool('inspect', api.pageToolTarget(), {x: 41, y: 55});
+  assert.equal(api.snapshot().settings.developerMode, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'browser.json'), 'utf8')).settings.developerMode, true);
+  press({ key: 'I', shift: true, control: true });
+  assert.deepEqual(inspections, ['detach', [41, 55], 'detach']);
+  assert.equal(dialog.confirmations.length, 3);
+  await api.dispatch('settings', { developerMode: false });
+  for (const override of [{ isPrivate: true }, { error: 'offline' }, { url: 'mica://newtab' }, { url: url + '/changed' }]) {
+    api.setTabs([{ ...tab, ...override }]);
+    assert.equal(api.pageToolTarget(), null);
+    assert.equal(press({ key: 'F12' }), true);
+    assert.equal(press({ key: 'u', control: true }), true);
+  }
+  assert.equal(dialog.confirmations.length, 3);
+  assert.equal(api.snapshot().settings.developerMode, false);
 });
 
 test("desktop injection skips home/error/private destinations, disabled scripts and changing documents", async (t) => {

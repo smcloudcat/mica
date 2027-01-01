@@ -245,7 +245,9 @@ function loadProfileNodes(text) {
     throw new Error("订阅须小于 2 MB");
   if (/(^|\s)[&*][\w-]+/.test(text))
     throw new Error("为防止别名展开，不接受 YAML 锚点／别名；请使用纯节点订阅");
-  const config = YAML.load(text, { schema: YAML.JSON_SCHEMA, json: false });
+  let config;
+  try { config = YAML.load(text, { schema: YAML.JSON_SCHEMA, json: false }); }
+  catch { throw new Error("Clash YAML 格式不正确或包含不安全结构"); }
   if (
     !config ||
     !Array.isArray(config.proxies) ||
@@ -253,7 +255,7 @@ function loadProfileNodes(text) {
     config.proxies.length > 3000
   )
     throw new Error(
-      "订阅需包含 1–3000 个 proxies 节点；暂不支持仅含 proxy-providers 或 Base64 链接的订阅",
+      "订阅需包含 1–3000 个 proxies 节点；暂不支持仅含 proxy-providers 的订阅",
     );
   return config.proxies;
 }
@@ -302,7 +304,7 @@ function parseProfileImport(text) {
   if (!candidates.length) throw new Error("订阅中的节点均要求关闭证书校验，已全部拒绝；请修复节点证书配置");
   return { nodes: sanitizeProfileNodes(candidates), excludedUnsafeTls };
 }
-const IP_DOH_BOOTSTRAP = ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"];
+const IP_DOH_BOOTSTRAP = Object.freeze(["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"]);
 function dnsServers(value) {
   if (value === undefined || value === null || value === "") return [];
   if (typeof value !== "string" || value.length > 500) throw new Error("自定义 DNS 地址无效");
@@ -475,6 +477,7 @@ module.exports = {
   parseProfile,
   parseProfileImport,
   runtimeConfig,
+  IP_DOH_BOOTSTRAP,
   dnsServers,
   plainDnsServers,
   mihomoDns,

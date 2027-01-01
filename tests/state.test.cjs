@@ -98,6 +98,7 @@ test('classifyConnectionCause separates network, DNS and proxy causes', () => {
   assert.equal(classifyConnectionCause('ERR_CONNECTION_REFUSED'), 'network');
   // 代理开启时，连接失败优先归为代理（订阅不可用），避免让用户误以为是本机断网
   assert.equal(classifyConnectionCause('无法解析此网站地址，请检查网络或代理设置。', { proxyEnabled: true }), 'proxy');
+  assert.equal(classifyConnectionCause('无法启用 WebRTC 直连保护，已停止加载网页', { proxyEnabled: true }), null);
   // 非连接类失败不强行归因
   assert.equal(classifyConnectionCause('网页渲染进程异常，请重新载入。'), null);
   assert.equal(classifyConnectionCause(''), null);

@@ -10,6 +10,27 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class BrowserLibraryTest {
+    @Test public void moveAndFailureCodesPreserveWholeBatch() {
+        JsonArray urls = new JsonArray(); urls.add("https://old.example/");
+        List<Map<String,Object>> moved = BrowserLibrary.moveByUrls(existing,urls," Work ");
+        assertEquals("Work",moved.get(0).get("folder")); assertFalse(old.containsKey("folder"));
+        assertFalse(BrowserLibrary.moveByUrls(moved,urls,"").get(0).containsKey("folder"));
+        urls.add("https://missing.example/");
+        assertEquals(ActionErrors.Code.STALE_DOCUMENT,ActionErrors.classify(assertThrows(IllegalArgumentException.class,
+            () -> BrowserLibrary.moveByUrls(existing,urls,"Work"))));
+        assertEquals(1,existing.size());
+    }
+    @Test public void failedBookmarkPersistenceRestoresPreviousPreferenceAndReportsOriginalCode() {
+        java.util.ArrayList<String> writes = new java.util.ArrayList<>();
+        ActionErrors.Failure failure = assertThrows(ActionErrors.Failure.class,() -> BrowserLibrary.persist("old","new",value -> {
+            writes.add(value); if (value.equals("new")) throw new SecurityException("PRIVATE path"); return true;
+        }));
+        assertEquals(ActionErrors.Code.PERMISSION_DENIED,failure.code); assertEquals(List.of("new","old"),writes);
+        assertEquals(ActionErrors.Code.ROLLBACK_FAILED,assertThrows(ActionErrors.Failure.class,
+            () -> BrowserLibrary.persist("old","new",value -> false)).code);
+        assertEquals(ActionErrors.Code.SAVE_FAILED,assertThrows(ActionErrors.Failure.class,
+            () -> BrowserLibrary.persist("old","new",value -> value.equals("old"))).code);
+    }
     private final Map<String,Object> old = BrowserLibrary.record("https://old.example/","旧收藏",123L,"");
     private final List<Map<String,Object>> existing = List.of(old);
     private JsonObject row(String url) {

@@ -125,7 +125,7 @@ function desktopHarness(t) {
     },
     __dirname: path.resolve(__dirname, "../desktop"),
     Buffer, TextDecoder, URL, AbortController, console: { warn() {}, error() {}, log() {} },
-    process: { argv: ["node", "test"], env: {}, pid: process.pid, platform: "win32" },
+    process: { argv: ["node", "test"], env: {}, pid: process.pid, platform: "win32", versions: {chrome:'145.0.0',electron:'45.8.2'} },
     setTimeout, clearTimeout,
   };
   vm.createContext(context);

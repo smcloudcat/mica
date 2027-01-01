@@ -100,8 +100,28 @@
     Push "$INSTDIR"
     Call un.micaCheckFiles
   ${EndIf}
+  ReadRegStr $0 SHELL_CONTEXT "Software\Classes\Mica.Url\shell\open\command" ""
+  ${If} $0 == '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\" -- $\"%1$\"'
+    DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "Mica"
+    DeleteRegKey SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica"
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\Mica.Url"
+  ${EndIf}
 !macroend
 
 !macro customInstall
   DetailPrint "Mica uses isolated Chromium tabs and a local, browser-only proxy."
+  ; Advertise only supported web protocols. Windows owns the user's default choice.
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Mica.Url" "" "Mica web link"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Mica.Url" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Mica.Url\DefaultIcon" "" '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\",0'
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Mica.Url\shell\open\command" "" '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\" -- $\"%1$\"'
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica" "" "Mica"
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica\DefaultIcon" "" '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\",0'
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica\shell\open\command" "" '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\"'
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica\Capabilities" "ApplicationName" "Mica"
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica\Capabilities" "ApplicationDescription" "Mica web browser"
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica\Capabilities" "ApplicationIcon" '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\",0'
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica\Capabilities\URLAssociations" "http" "Mica.Url"
+  WriteRegStr SHELL_CONTEXT "Software\Clients\StartMenuInternet\Mica\Capabilities\URLAssociations" "https" "Mica.Url"
+  WriteRegStr SHELL_CONTEXT "Software\RegisteredApplications" "Mica" "Software\Clients\StartMenuInternet\Mica\Capabilities"
 !macroend

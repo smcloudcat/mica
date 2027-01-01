@@ -5,24 +5,28 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.Reader;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 /** Immutable, Android-independent rule snapshots, also safe on WebView's IO thread. */
 final class AdBlock {
-    private final List<String> builtIn, custom, allow;
+    private final Set<String> builtIn;
+    private final List<String> custom, allow;
     private final Set<String> denied, allowed;
     private final boolean enabled;
 
     static AdBlock defaults(Reader input) {
         return new AdBlock(builtIn(JsonParser.parseReader(input)), true, List.of(), List.of());
     }
-    private AdBlock(List<String> builtIn, boolean enabled, List<String> custom, List<String> allow) {
+    private AdBlock(Set<String> builtIn, boolean enabled, List<String> custom, List<String> allow) {
         this.builtIn = builtIn; this.enabled = enabled; this.custom = custom; this.allow = allow;
-        denied = new HashSet<>(builtIn); denied.addAll(custom); allowed = new HashSet<>(allow);
+        // The large, privately created immutable index is shared across policy snapshots.
+        denied = new HashSet<>(custom); allowed = new HashSet<>(allow);
     }
     AdBlock updated(JsonObject data) {
         JsonElement on = data == null ? null : data.get("enabled");
@@ -39,38 +43,34 @@ final class AdBlock {
         if (value == null) return "";
         int length = value.length();
         if (length == 0 || length > 254) return "";
-        StringBuilder host = new StringBuilder(length);
-        for (int i = 0; i < length; i++) {
-            char c = value.charAt(i);
-            if (c >= 'A' && c <= 'Z') c = (char) (c + 32);
-            else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return "";
-            host.append(c);
-        }
-        if (host.charAt(length - 1) == '.') host.setLength(length - 1);
-        int hostLength = host.length();
-        if (hostLength == 0 || hostLength > 253) return "";
+        if (value.charAt(length - 1) == '.') length--;
+        if (length == 0 || length > 253) return "";
         int labels = 0, start = 0;
-        boolean alpha = false, lastAlpha = false;
-        for (int i = 0; i <= hostLength; i++) {
-            if (i == hostLength || host.charAt(i) == '.') {
+        boolean alpha = false, uppercase = false;
+        for (int i = 0; i <= length; i++) {
+            if (i == length || value.charAt(i) == '.') {
                 int labelLength = i - start;
                 if (labelLength < 1 || labelLength > 63) return "";
-                if (host.charAt(start) == '-' || host.charAt(i - 1) == '-') return "";
+                if (value.charAt(start) == '-' || value.charAt(i - 1) == '-') return "";
+                if (i == length && !alpha) return "";
                 labels++;
-                if (i == hostLength) lastAlpha = alpha;
                 alpha = false;
                 start = i + 1;
             } else {
-                char c = host.charAt(i);
-                if (c >= 'a' && c <= 'z') alpha = true;
+                char c = value.charAt(i);
+                if (c >= 'A' && c <= 'Z') { alpha = true; uppercase = true; }
+                else if (c >= 'a' && c <= 'z') alpha = true;
+                else if (!((c >= '0' && c <= '9') || c == '-')) return "";
             }
         }
-        return labels >= 2 && lastAlpha ? host.toString() : "";
+        if (labels < 2) return "";
+        String host = length == value.length() ? value : value.substring(0, length);
+        return uppercase ? host.toLowerCase(Locale.ROOT) : host;
     }
-    private static List<String> builtIn(JsonElement input) {
+    private static Set<String> builtIn(JsonElement input) {
         if (input == null || !input.isJsonArray())
             throw new IllegalArgumentException("内置规则必须为域名列表");
-        Set<String> result = new LinkedHashSet<>();
+        Set<String> result = new HashSet<>();
         JsonArray array = input.getAsJsonArray();
         for (int i = 0; i < array.size(); i++) {
             JsonElement item = array.get(i);
@@ -78,7 +78,7 @@ final class AdBlock {
             if (host.isEmpty()) throw new IllegalArgumentException("内置规则第 " + (i+1) + " 条无效");
             result.add(host);
         }
-        return List.copyOf(result);
+        return Collections.unmodifiableSet(result);
     }
     private static List<String> list(JsonElement input, String name) {
         if (input == null || !input.isJsonArray() || input.getAsJsonArray().size() > 256)
@@ -99,7 +99,7 @@ final class AdBlock {
         if (!site.isEmpty() && (site.equals(pausedHost) || allowed.contains(site))) return false;
         String candidate = domain(resource);
         for (int dot; (dot = candidate.indexOf('.')) >= 0; candidate = candidate.substring(dot + 1)) {
-            if (denied.contains(candidate)) return true;
+            if (builtIn.contains(candidate) || denied.contains(candidate)) return true;
         }
         return false;
     }

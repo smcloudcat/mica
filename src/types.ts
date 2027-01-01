@@ -41,6 +41,7 @@ export type Profile = {
   count: number;
   updated: number;
   nodes: string[];
+  selected?: string;
   excludedUnsafeTls?: number;
 };
 export type UserScriptMetadata = {
@@ -57,9 +58,15 @@ export type UserScriptSummary = UserScriptMetadata & {
   id: string;
   enabled: boolean;
 };
+export type BuildInfo = { schemaVersion: 1; version: string; id: string; builtAt: string;
+  sourceSha256: string; channel: 'local' | 'dev' | 'stable' };
+export type RuntimeInfo = { applicationId: string; engine: 'Chromium' | 'WebView'; engineVersion: string; electron?: string };
 export type Snapshot = {
   platform: "windows" | "android" | "preview";
   version: string;
+  build?: BuildInfo | null;
+  runtime?: RuntimeInfo;
+  downloadCapabilities?: { maxItems: number; maxBatch: number; commands: ('pause' | 'resume' | 'retry' | 'removeCompleted')[] };
   privateAvailable: boolean;
   adBlock: { enabled: boolean; custom: string[]; allow: string[]; builtIn: number };
   tabs: Tab[];
@@ -86,12 +93,20 @@ export type Snapshot = {
     profileId?: string;
     node?: string;
     coreAvailable: boolean;
+    webRtcPolicy?: "disable_non_proxied_udp";
+    blocked?: boolean;
+    connecting?: boolean;
+    secureDns?: boolean;
+    killSwitch?: boolean;
+    dnsProtection?: boolean;
   };
   settings: {
     theme: "light" | "dark" | "system";
     connections: number;
     searchEngine: string;
     restoreSession: boolean;
+    bookmarkBar?: boolean;
+    credentialHints?: boolean;
     developerMode: boolean;
     webDebugging: boolean;
     edgeSwipe?: boolean;
@@ -113,7 +128,7 @@ export type NativeEvent =
       ({ type: 'bars'; hidden: boolean } | { type: 'immersive'; enabled: boolean }))
   | { type: "toast"; message: string; global?: boolean }
   | { type: "findResult"; tabId: string; token: string; active: number; total: number }
-  | { type: "ui"; command: "find" | "focusAddress" | "downloads" | "scripts" | "history" | "bookmarks" | "backOverlay" | "escape" | "showTab" };
+  | { type: "ui"; command: "find" | "focusAddress" | "downloads" | "scripts" | "history" | "bookmarks" | "translate" | "translateSelection" | "backOverlay" | "escape" | "showTab" };
 export interface NativeBridge {
   invoke(action: string, payload?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (event: NativeEvent) => void): () => void;

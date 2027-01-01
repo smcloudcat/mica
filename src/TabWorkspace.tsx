@@ -15,7 +15,7 @@ type Props = {
   onShowTab: () => void;
   onPrivate: () => void;
 };
-type SidebarProps = Props & { panelOpen: boolean; onOverview: () => void };
+type SidebarProps = Props & { panelOpen: boolean; rail: boolean; onOverview: () => void };
 const MAX_TABS = 40;
 
 // Both surfaces use the same redacted labels, including tooltips and accessible names.
@@ -195,7 +195,8 @@ export function TabSidebar(props: SidebarProps) {
   const [query, setQuery] = useState('');
   const dragId = useRef('');
   const [drop, setDrop] = useState<{ id: string; edge: 'before' | 'after' }>();
-  const needle = query.trim().toLowerCase();
+  // The rail hides the search field. Keep its draft for expansion without hiding tabs.
+  const needle = props.rail ? '' : query.trim().toLowerCase();
   const filtering = needle.length > 0;
   const visible = useMemo(() => filtering
     ? tabs.filter(tab => `${tab.title} ${tab.site}`.toLowerCase().includes(needle))
@@ -209,7 +210,7 @@ export function TabSidebar(props: SidebarProps) {
   useLayoutEffect(() => {
     endDrag();
     if (!panelOpen) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [state.activeId, panelOpen]);
+  }, [state.activeId, panelOpen, filtering]);
   function focusTab(event: KeyboardEvent, index: number) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const nodes = list.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
@@ -263,7 +264,7 @@ export function TabSidebar(props: SidebarProps) {
     </div>
     {filtering && visible.length === 0
       ? <div className="tw-empty" role="status" data-testid="tab-search-empty">
-          <p>没有匹配“{query.trim()}”的标签页</p>
+          <p>没有匹配{!ui.windows && `“${query.trim()}”`}的标签页</p>
           <button type="button" onClick={() => clearSearch()}>清除搜索</button>
         </div>
       : <div className="tab-list tw-list" role="tablist" aria-orientation="vertical" aria-label="浏览器标签页" ref={list}>

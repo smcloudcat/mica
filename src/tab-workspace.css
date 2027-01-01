@@ -36,6 +36,11 @@
 .tw-empty p { flex: none; margin: 0; overflow-wrap: anywhere; }
 .tw-empty button { flex: none; min-height: 32px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--tw-blue); font-size: var(--font-size-xs); }
 .tw-empty button:hover { background: var(--tw-hover); }
+.platform-windows .tw-empty { flex-shrink: 1; min-height: 0; overflow-y: auto; }
+.platform-windows .tw-empty button { min-height: var(--touch-windows); }
+@media (max-height: 600px) {
+  .platform-windows .tw-empty { padding-block: 0; gap: 2px; }
+}
 .section-label.tw-header {
   flex-shrink: 0;
   align-items: center;

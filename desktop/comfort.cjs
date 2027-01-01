@@ -1,6 +1,5 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { isIP } = require('node:net');
 const reader = fs.readFileSync(path.join(__dirname, '../shared/reader.js'), 'utf8');
 const iconScript = fs.readFileSync(path.join(__dirname, 'icon.js'), 'utf8');
 const imageLimit = 12 * 1024 * 1024;
@@ -31,20 +30,6 @@ async function requestIcon(tab, wc, send) {
     if (typeof icon === 'string' && icon.length <= 12000 && /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(icon))
       send({ type:'siteIcon', tabId:id, documentRevision, url, icon });
   } catch { /* Icons are optional; never surface their URLs in notifications. */ }
-}
-
-// Do not forward the query, fragment, user info, a local host or an IP. The
-// fixed provider gets only the path shown in the second confirmation step.
-function translationUrl(url, {source, target}) {
-  const value = new URL(url);
-  const host = value.hostname;
-  if (value.protocol !== 'https:' || !host.includes('.') || host.endsWith('.') || isIP(host) || host.includes(':') ||
-      /^(?:https:\/\/)[^/?#]*@/i.test(url) || /(?:^|\.)(localhost|internal|local|home|lan|test|invalid|example|localdomain|onion|arpa|corp|private|intranet|alt|appassets\.androidplatform\.net)$/.test(host) ||
-      !['zh-CN','zh-TW','en','ja'].includes(target) || source !== url.split(/[?#]/, 1)[0] || source.length > 1600)
-    throw new Error('请确认当前公开 HTTPS 网址和翻译语言');
-  const dest = new URL('https://translate.google.com/translate');
-  dest.searchParams.set('sl', 'auto'); dest.searchParams.set('tl',target); dest.searchParams.set('u',source);
-  return dest.href;
 }
 
 // Inspect raster dimensions before handing the user's chosen file to the
@@ -98,4 +83,4 @@ async function pickWallpaper(dialog, owner, nativeImage, isCurrent) {
   finally { await handle?.close().catch(()=>{}); }
   throw new Error('请选择不超过 12 MiB、3200 万像素的 JPEG 或 PNG 图片');
 }
-module.exports = { readArticle, requestIcon, translationUrl, dimensions, pickWallpaper };
+module.exports = { readArticle, requestIcon, dimensions, pickWallpaper };

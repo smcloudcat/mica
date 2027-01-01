@@ -1,7 +1,8 @@
 const crypto = require('node:crypto');
+const { NativeActionError } = require('./action-errors.cjs');
 const { httpUrl } = require('./core.cjs');
 const { cleanQuery, MAX_HISTORY, MAX_SEARCH_QUERIES } = require('./history.cjs');
-const { normalizeVault } = require('./credentials.cjs');
+const { normalizeVault, MAX_CREDENTIALS } = require('./credentials.cjs');
 
 const BACKUP_FORMAT = 'mica-backup-v2';
 const ENCRYPTED_FORMAT = 'mica-encrypted-backup-v1';
@@ -13,7 +14,7 @@ const MAX_PASSPHRASE = 128;
 const CATEGORIES = ['bookmarks', 'history', 'searchQueries', 'credentials', 'scripts', 'settings', 'startSettings'];
 const SETTINGS_KEYS = new Set([
   'theme', 'connections', 'searchEngine', 'searchTemplate', 'downloadLimit', 'restoreSession',
-  'developerMode', 'dns', 'autoSleep', 'autoSleepMinutes', 'sleepAllow', 'edgeSwipe', 'autoHide',
+  'developerMode', 'dns', 'autoSleep', 'autoSleepMinutes', 'sleepAllow', 'edgeSwipe', 'autoHide', 'bookmarkBar',
 ]);
 const folds = (s) => String(s).normalize('NFKC').toLowerCase();
 const clean = (value, max) => typeof value === 'string'
@@ -30,7 +31,7 @@ function canonicalUrl(value) {
 
 function checkPassphrase(value) {
   if (typeof value !== 'string' || value.length < MIN_PASSPHRASE || value.length > MAX_PASSPHRASE)
-    throw new Error(`备份口令须为 ${MIN_PASSPHRASE}–${MAX_PASSPHRASE} 个字符`);
+    throw new NativeActionError('INVALID_INPUT', `备份口令须为 ${MIN_PASSPHRASE}–${MAX_PASSPHRASE} 个字符`);
   return value;
 }
 
@@ -100,7 +101,7 @@ function normalizeSettings(value) {
     else if (key === 'searchEngine' && ['bing', 'duckduckgo', 'custom'].includes(v)) out.searchEngine = v;
     else if (key === 'searchTemplate' && typeof v === 'string' && v.length <= 2048) out.searchTemplate = v;
     else if (key === 'downloadLimit' && Number.isSafeInteger(v) && v >= 0) out.downloadLimit = v;
-    else if (['restoreSession', 'developerMode', 'autoSleep', 'edgeSwipe', 'autoHide'].includes(key) && typeof v === 'boolean') out[key] = v;
+    else if (['restoreSession', 'developerMode', 'autoSleep', 'edgeSwipe', 'autoHide', 'bookmarkBar'].includes(key) && typeof v === 'boolean') out[key] = v;
     else if (key === 'dns' && typeof v === 'string' && v.length <= 200) out.dns = v;
     else if (key === 'autoSleepMinutes' && [5, 15, 30, 60].includes(v)) out.autoSleepMinutes = v;
     else if (key === 'sleepAllow' && Array.isArray(v) && v.length <= 256 && v.every(x => typeof x === 'string' && x.length <= 253)) out.sleepAllow = v;
@@ -196,7 +197,7 @@ function decryptBackup(raw, passphrase) {
   decipher.setAuthTag(tag);
   let text;
   try { text = Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8'); }
-  catch { throw new Error('备份口令错误或文件已损坏'); }
+  catch { throw new NativeActionError('DECRYPT_FAILED', '备份口令错误或文件已损坏'); }
   return validateBackupDocument(text, true);
 }
 
@@ -257,7 +258,7 @@ function mergeBackup(current, data, categories = CATEGORIES) {
     r => canonicalUrl(r.url));
   if (pick.has('searchQueries')) mergeRows('searchQueries', current.searchQueries, data.searchQueries, MAX_SEARCH_QUERIES,
     r => folds(r.text));
-  if (pick.has('credentials')) mergeRows('credentials', current.credentials, data.credentials, 500,
+  if (pick.has('credentials')) mergeRows('credentials', current.credentials, data.credentials, MAX_CREDENTIALS,
     r => String(r.id));
   if (pick.has('scripts')) mergeRows('scripts', current.scripts, data.scripts, 50,
     r => String(r.id).toLowerCase());

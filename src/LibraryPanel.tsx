@@ -2,6 +2,10 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, ChevronRight, Clock3, Clapperboard, Folder, FolderPlus, Globe2, MoreHorizontal, Pencil, Repeat2, Search, Star, Trash2, X } from 'lucide-react';
 import { filterRecords, filterSearchQueries, historyGroup, label, localDayStart, nextDayRefreshDelay, PAGE_SIZE, previewImport, webAddress, type Order, type Range } from './library';
 import { EmptyState } from './ui/State';
+import { Notice } from './ui/Notice';
+import { RefreshCw } from 'lucide-react';
+import { useLibraryActions } from './library-actions';
+import { ActionError } from './action-errors';
 import type { Bookmark, Snapshot } from './types';
 
 type WatchTab = { count: number; enabled: boolean; node: ReactNode };
@@ -43,11 +47,15 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
   const tab = historyTab ?? internalTab;
   const setTab = onHistoryTab ?? setInternalTab;
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const [busy, setBusy] = useState(false);
+  const [localBusy, setBusy] = useState(false);
+  const active = state.tabs.find(row => row.id === state.activeId);
+  const mutations = useLibraryActions(`${kind}:${state.activeId}:${active?.documentRevision}:${active?.url}:${readOnly}`,
+    revision, readOnly || state.platform === 'preview');
+  const busy = localBusy || !!mutations.pending;
   const [message, setMessage] = useState('');
   const [edit, setEdit] = useState<(Bookmark & {revision:number}) | null>(null);
   const [moveFolder, setMoveFolder] = useState('');
-  const [moveTarget, setMoveTarget] = useState<string | null>(null);
+  const [moveTarget, setMoveTarget] = useState<{url:string;revision:number} | null>(null);
   const [moveTo, setMoveTo] = useState('');
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
@@ -61,7 +69,12 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
   const chosenQueries = querySelection.revision === queryRevision ? querySelection.indices : new Set<number>();
   const choice = (indices: number[]) => setSelection({revision, indices:new Set(indices)});
   const chooseQueries = (indices: number[]) => setQuerySelection({revision:queryRevision, indices:new Set(indices)});
-  const folders = useMemo(() => [...new Set(state.bookmarks.map(b => b.folder ?? '').filter(Boolean))].sort(), [state.bookmarks]);
+  const folderCounts = useMemo(() => {
+    const counts = new Map<string,number>();
+    for (const row of state.bookmarks) { const name = row.folder ?? ''; counts.set(name,(counts.get(name) ?? 0) + 1); }
+    return counts;
+  }, [state.bookmarks]);
+  const folders = useMemo(() => [...folderCounts.keys()].filter(Boolean).sort(), [folderCounts]);
   const activeFolder = folder && !folders.includes(folder) ? null : folder;
   // 跨午夜或退到后台隔天回前台时，资料数组引用可能完全不变，不能只靠 rows/range 记忆 now。
   // 本地日未变化时保持同一个 Date 引用，避免普通切窗或定时兜底唤醒触发不必要的重算。
@@ -126,27 +139,19 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
     if (readOnly || busy || !selected.size || state.platform === 'preview') return;
     const urls = matches.filter(m => selected.has(m.index)).map(m => m.item.url);
     if (!urls.length) return;
-    setBusy(true); setMessage('');
-    try {
-      const result = await invoke('moveBookmarks', {revision,tabId:state.activeId, urls, folder:label(moveFolder,40)});
-      if (result !== undefined) {
+    setMessage('');
+    await mutations.run('move', 'moveBookmarks', {revision,tabId:state.activeId, urls, folder:label(moveFolder,40)}, rows.length, x => x, () => {
         setMessage(`已将 ${urls.length} 条收藏移动到${moveFolder.trim() ? `「${label(moveFolder,40)}」` : '未分类'}。`);
         choice([]); setMoveFolder('');
-      }
-    } catch (error) { setMessage(error instanceof Error ? error.message : '移动失败'); }
-    finally { setBusy(false); }
+    });
   }
   async function moveOne(url: string) {
     if (readOnly || busy) return;
-    setBusy(true); setMessage('');
-    try {
-      const result = await invoke('moveBookmarks', {revision,tabId:state.activeId, urls:[url], folder:label(moveTo,40)});
-      if (result !== undefined) {
+    setMessage('');
+    await mutations.run('move', 'moveBookmarks', {revision:moveTarget?.revision,tabId:state.activeId, urls:[url], folder:label(moveTo,40)}, rows.length, x => x, () => {
         setMessage(`已移动到${moveTo.trim() ? `「${label(moveTo,40)}」` : '未分类'}。`);
         setMoveTarget(null); setMoveTo('');
-      }
-    } catch (error) { setMessage(error instanceof Error ? error.message : '移动失败'); }
-    finally { setBusy(false); }
+    });
   }
   function createFolder() {
     const name = label(newFolderName, 40);
@@ -155,26 +160,26 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
     setMessage(`新文件夹「${name}」已就绪：勾选收藏后用「移动」归入，或编辑收藏时填写此名称。`);
   }
   async function transfer(action: 'pickBookmarkFile' | 'exportBookmarks') {
-    setMessage(''); setBusy(true); setEdit(null); setMenu(null);
-    try {
-      const result = await invoke(action,{revision,tabId:state.activeId});
-      if (result == null) return;
+    if (busy || readOnly) return;
+    setMessage(''); setMenu(null);
+    await mutations.run(action === 'pickBookmarkFile' ? 'import' : 'export', action, {revision,tabId:state.activeId}, rows.length,
+      result => {
+        if (action !== 'pickBookmarkFile') return result;
+        try { return previewImport(result as string, rows); }
+        catch (reason) { throw new ActionError(/超过|过大/.test(String(reason)) ? 'CAPACITY_EXCEEDED' : 'INVALID_INPUT', action); }
+      }, result => {
       if (action === 'exportBookmarks') setMessage(`已导出 ${result} 条收藏。备份未加密，请妥善保管。`);
-      else setPrompt({ action:'importBookmarks', revision, preview:previewImport(String(result), rows) });
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '文件无法读取');
-    } finally { setBusy(false); }
+      else setPrompt({ action:'importBookmarks', revision, preview:result as ReturnType<typeof previewImport> });
+    });
   }
   async function importChrome() {
-    setMessage(''); setBusy(true); setEdit(null); setPrompt(null); setMenu(null);
-    try {
-      const result = await invoke('importChromeBookmarks', {revision,tabId:state.activeId}) as {added:number;duplicate:number;invalid:number;source:string} | null | undefined;
-      if (result == null) return;
+    if (busy || readOnly) return;
+    setMessage(''); setMenu(null);
+    await mutations.run('import', 'importChromeBookmarks', {revision,tabId:state.activeId}, rows.length,
+      result => result as {added:number;duplicate:number;invalid:number;source:string}, result => {
       setMessage(result.added ? `已从 ${result.source} 新增 ${result.added} 条收藏，跳过重复 ${result.duplicate} 条。`
         : `没有可新增的收藏（重复 ${result.duplicate} 条、无效 ${result.invalid} 条）。`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '无法读取 Chrome／Edge 书签');
-    } finally { setBusy(false); }
+    });
   }
   async function apply() {
     if (!prompt || stale || busy || readOnly) return;
@@ -183,6 +188,18 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
     if (prompt.action === 'removeBookmark') payload.url = prompt.item.url;
     if (prompt.action === 'removeBookmarks') payload.urls = prompt.urls;
     if (prompt.action === 'importBookmarks') payload.records = prompt.preview.records;
+    if (!history) {
+      const currentPrompt = prompt;
+      const count = currentPrompt.action === 'removeBookmarks' ? rows.length - currentPrompt.urls.length : rows.length;
+      await mutations.run(currentPrompt.action === 'importBookmarks' ? 'import' : 'remove', currentPrompt.action, payload, count, x => x, () => {
+        setPrompt(null); choice([]); setEdit(null);
+        if (currentPrompt.action === 'importBookmarks') {
+          setQuery(''); setFolder(null); setLimit(PAGE_SIZE);
+          setMessage(`已新增 ${currentPrompt.preview.records.length} 条收藏，原有收藏未修改。`);
+        } else setMessage(currentPrompt.action === 'removeBookmarks' ? `已移除 ${currentPrompt.urls.length} 条收藏。` : '已移除收藏。');
+      });
+      return;
+    }
     setBusy(true);
     try {
       if (await invoke(prompt.action,payload) === undefined) return;
@@ -200,13 +217,10 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
   async function saveEdit() {
     if (!edit || busy || readOnly || !edit.title.trim()) return;
     const name = label(edit.folder ?? '',40);
-    setBusy(true);
-    try {
-      const result = await invoke('editBookmark', {tabId:state.activeId, revision:edit.revision, url:edit.url, title:label(edit.title,160), folder:name});
-      if (result === undefined) return;
+    await mutations.run('edit', 'editBookmark', {tabId:state.activeId, revision:edit.revision, url:edit.url, title:label(edit.title,160), folder:name}, rows.length, x => x, () => {
       setEdit(null); setMessage(name ? `已保存到「${name}」。` : '已保存到未分类。');
       if (activeFolder !== null && name !== activeFolder) setFolder(null);
-    } finally { setBusy(false); }
+    });
   }
   function ask(next: Prompt) { setEdit(null); setMessage(''); setMenu(null); setMoveTarget(null); setPrompt(next); }
   const locked = busy || !!prompt;
@@ -294,7 +308,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
             : {action:'removeBookmarks',urls:matches.filter(m=>selected.has(m.index)).map(m=>m.item.url),revision})}>
           <Trash2 size={14}/>删除所选{activeSelected.size ? ` (${activeSelected.size})` : ''}
         </button>
-        {!history && state.platform === 'windows' && <span className="library-move">
+        {!history && <span className="library-move">
           <input list="library-move-folders" maxLength={40} placeholder="移动到文件夹" aria-label="移动到文件夹" disabled={locked || !selected.size}
             value={moveFolder} onChange={e => setMoveFolder(e.target.value)}/>
           <button className="subtle" disabled={locked || !selected.size} onClick={() => void moveSelected()}>移动</button>
@@ -314,7 +328,19 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
         </button>}
       </div>
     </div>}
-    {message && <p role="status" className="library-message">{message}</p>}
+    {mutations.pending && <p role="status" data-testid="library-pending">正在处理…</p>}
+    {!history && Object.entries(mutations.failures).map(([scope, failure]) => <Notice key={scope} tone="error" className="library-action-error"
+      title={{import:'收藏导入未完成',export:'收藏导出未完成',edit:'收藏保存未完成',move:'收藏移动未完成',remove:'收藏删除未完成'}[scope]}
+      testId={`library-${scope}-error`} actions={<>
+        {scope === 'import' && failure.error.code !== 'ROLLBACK_FAILED' && <button className="subtle" disabled={busy} data-testid="library-import-retry"
+          onClick={() => { setPrompt(null); if (failure.action === 'importChromeBookmarks') void importChrome(); else void transfer('pickBookmarkFile'); }}><RefreshCw size={14}/>重新选择来源</button>}
+        <button className="subtle" disabled={busy} aria-label="关闭错误提示" onClick={() => mutations.dismiss(scope as keyof typeof mutations.failures)}><X size={14}/></button>
+      </>}>
+      <p>{failure.error.code === 'BRIDGE_UNAVAILABLE' ? '结果尚待核对，请先检查收藏列表，不要直接重复提交。' : failure.error.message}</p>
+      <small data-testid={`library-${scope}-error-code`}>编号：{failure.error.code}</small>
+      {['edit','move','remove'].includes(scope) && <p>已保留尚有效的选择与草稿；核对后重新确认。</p>}
+    </Notice>)}
+    {message && <p role="status" className="library-message" data-testid="library-message">{message}</p>}
     {!prompt && history && ((selection.indices.size > 0 && selection.revision !== revision) || (querySelection.indices.size > 0 && querySelection.revision !== queryRevision)) && <p role="status" className="library-message">列表已更新，请重新勾选。</p>}
     {!activeMatches.length && <EmptyState
       className="library-empty"
@@ -338,10 +364,10 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
       </button>
       {foldersOpen && <div className="folder-group-list">
         {folders.map(name => <button type="button" className="folder-group-row" key={name} data-testid="folder-group" onClick={() => { setFolder(name); resetFilter(); }}>
-          <Folder size={16}/><span>{name}</span><small>{rows.filter(b => (b.folder ?? '') === name).length} 条</small><ChevronRight size={15}/>
+          <Folder size={16}/><span>{name}</span><small>{folderCounts.get(name) ?? 0} 条</small><ChevronRight size={15}/>
         </button>)}
         <button type="button" className="folder-group-row" data-testid="folder-group-uncategorized" onClick={() => { setFolder(''); resetFilter(); }}>
-          <Folder size={16}/><span>未分类</span><small>{rows.filter(b => !(b.folder ?? '')).length} 条</small><ChevronRight size={15}/>
+          <Folder size={16}/><span>未分类</span><small>{folderCounts.get('') ?? 0} 条</small><ChevronRight size={15}/>
         </button>
       </div>}
     </section>}
@@ -370,7 +396,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
       {shown.map(({item,index},i) => {
         const group = history && historyGroup(item.time,now);
         const editing = edit && edit.url === item.url;
-        const moving = moveTarget === item.url;
+        const moving = moveTarget?.url === item.url;
         const validTime = item.time > 0 && item.time <= 8640000000000000;
         const open = menu === item.url;
         return <Fragment key={item.url}>
@@ -379,14 +405,19 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
             <label>收藏标题<input autoFocus required maxLength={160} autoComplete="off" value={edit.title} disabled={busy} onChange={e => setEdit({...edit,title:e.target.value})}/></label>
             <label>文件夹<input list="library-folders" maxLength={40} placeholder="输入新名称，留空为未分类" autoComplete="off" value={edit.folder ?? ''} disabled={busy} onChange={e => setEdit({...edit,folder:e.target.value})}/></label>
             <small dir="ltr">{item.url}</small>
-            {edit.revision !== revision && <p>收藏列表已更新，请取消后重新编辑。</p>}
+            {edit.revision !== revision && <p>收藏列表已更新，草稿仍保留。
+              {state.bookmarks.some(row => row.url === edit.url) && <button type="button" className="subtle" disabled={busy}
+                data-testid="bookmark-edit-recheck" onClick={() => setEdit({...edit,revision})}><RefreshCw size={14}/>重新核对</button>}</p>}
             <div className="library-actions"><button type="button" className="subtle" disabled={busy} onClick={() => setEdit(null)}>取消</button>
             <button className="primary" disabled={busy || edit.revision !== revision || !edit.title.trim()}><Check size={15}/>保存</button></div>
           </form> : moving ? <form className="library-edit library-move-form" data-testid="bookmark-move-form" onSubmit={e => { e.preventDefault(); void moveOne(item.url); }}>
             <label>移动到文件夹<input autoFocus list="library-folders" maxLength={40} placeholder="输入新名称，留空为未分类" autoComplete="off" value={moveTo} disabled={busy} onChange={e => setMoveTo(e.target.value)}/></label>
             <small dir="ltr">{item.title || item.url}</small>
             <div className="library-actions"><button type="button" className="subtle" disabled={busy} onClick={() => { setMoveTarget(null); setMoveTo(''); }}>取消</button>
-            <button className="primary" disabled={busy}>移动</button></div>
+            {moveTarget?.revision !== revision && <p>收藏列表已更新，目标文件夹仍保留。
+              {state.bookmarks.some(row => row.url === item.url) && <button type="button" className="subtle" disabled={busy}
+                onClick={() => setMoveTarget({url:item.url,revision})}><RefreshCw size={14}/>重新核对</button>}</p>}
+            <button className="primary" disabled={busy || moveTarget?.revision !== revision}>移动</button></div>
           </form> : <div className={`collection-item${selected.has(index) ? ' checked' : ''}${open ? ' menu-open' : ''}`}>
             <button disabled={locked} onClick={() => navigate(item.url)} title={item.url}>
               <span className="collection-icon">{history ? <Globe2 size={18}/> : <Star size={17}/>}</span>
@@ -410,7 +441,7 @@ export default function LibraryPanel({ kind, state, readOnly, navigate, invoke, 
               {!history && <button type="button" role="menuitem" data-testid="bookmark-row-edit" aria-label="编辑收藏"
                 onClick={() => { setMenu(null); setMessage(''); setEdit({...item,revision}); }}><Pencil size={15}/>编辑收藏</button>}
               {!history && <button type="button" role="menuitem" data-testid="bookmark-row-move"
-                onClick={() => { setMenu(null); setMoveTarget(item.url); setMoveTo(item.folder ?? ''); setMessage(''); }}><Folder size={15}/>移动到…</button>}
+                onClick={() => { setMenu(null); setMoveTarget({url:item.url,revision}); setMoveTo(item.folder ?? ''); setMessage(''); }}><Folder size={15}/>移动到…</button>}
               <button type="button" role="menuitem" className="danger" data-testid={history ? 'history-row-remove' : 'bookmark-row-remove'}
                 onClick={() => ask(history ? { action:'removeHistory', indices:[index], revision } : {action:'removeBookmark', item, revision})}><Trash2 size={15}/>{history ? '删除此记录' : '移除收藏'}</button>
             </div>}

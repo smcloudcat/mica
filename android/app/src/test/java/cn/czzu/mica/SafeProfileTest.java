@@ -48,6 +48,42 @@ public class SafeProfileTest {
         assertEquals("secret.txt",SafeHttp.filename("../../secret.txt"));
         assertEquals("some_name",SafeHttp.filename("some:name"));
     }
+    private static String legacyUrl(String raw, boolean httpsOnly) {
+        if (raw == null || raw.length() > 8192 || raw.matches("(?s).*\\p{Cntrl}.*")) throw new IllegalArgumentException();
+        okhttp3.HttpUrl value = okhttp3.HttpUrl.parse(raw.trim());
+        if (value == null || !(httpsOnly ? value.isHttps() : value.scheme().equals("http") || value.isHttps())
+            || !value.username().isEmpty() || !value.password().isEmpty() || value.host().isEmpty()) throw new IllegalArgumentException();
+        return value.toString();
+    }
+    @Test public void repeatedUrlValidationKeepsOriginalCharacterAndAuthorityRules() {
+        java.util.List<String> corpus = new java.util.ArrayList<>(java.util.Arrays.asList(null, "", " ",
+            " https://EXAMPLE.com/path?q=1#fragment ", "http://localhost:3007/login", "https://[::1]/", "https://example.com./",
+            "https://user:password@example.com/", "https://user@example.com/", "https://example.com:65536/", "javascript:alert(1)",
+            "file:///sdcard/path", "https://example.com/" + "x".repeat(8172), "https://example.com/" + "x".repeat(8173)));
+        for (int c = 0; c <= 0x9f; c++) {
+            corpus.add("https://example.com/a" + (char)c + "b"); corpus.add((char)c + "https://example.com/");
+        }
+        for (String special : new String[]{"\u00a0", "\u202e", "\u2067", "\ud83d\ude42", "\u4e2d\u6587"}) corpus.add("https://example.com/" + special);
+        for (boolean httpsOnly : new boolean[]{false, true}) for (String raw : corpus) {
+            String expected;
+            try { expected = legacyUrl(raw, httpsOnly); }
+            catch (IllegalArgumentException invalid) { assertThrows(String.valueOf(raw), IllegalArgumentException.class, () -> SafeHttp.url(raw, httpsOnly)); continue; }
+            assertEquals(expected, SafeHttp.url(raw, httpsOnly).toString()); assertTrue(SafeHttp.webUrl(raw));
+        }
+    }
+    @Test public void restoredTitleCleaningKeepsControlReplacementFallbackAndLimit() throws Exception {
+        java.lang.reflect.Method clean = MainActivity.class.getDeclaredMethod("cleanTitle", String.class, String.class); clean.setAccessible(true);
+        java.util.List<String> titles = new java.util.ArrayList<>(java.util.Arrays.asList(null, "", "  ", " Title ", "x".repeat(170), "\u4e2d\u6587\u202e\ud83d\ude42"));
+        for (int c = 0; c <= 0x9f; c++) titles.add("a" + (char)c + "b");
+        for (String url : new String[]{"https://example.com/path", "mica://newtab"}) for (String title : titles) {
+            String expected = title;
+            if (expected == null || expected.isBlank()) {
+                try { expected = SafeHttp.url(url, false).host(); } catch (IllegalArgumentException invalid) { expected = "新标签页"; }
+            }
+            expected = expected.replaceAll("[\\p{Cntrl}]", " "); expected = expected.substring(0, Math.min(160, expected.length()));
+            assertEquals(expected, clean.invoke(null, title, url));
+        }
+    }
     @Test public void comparesSemanticVersions() {
         String[] ordered = {"1.0.0-alpha","1.0.0-alpha.1","1.0.0-alpha.beta","1.0.0-beta","1.0.0-beta.2","1.0.0-beta.11","1.0.0-rc.1","1.0.0"};
         for (int i = 1; i < ordered.length; i++) { assertTrue(MainActivity.compareVersions(ordered[i-1],ordered[i]) < 0); assertTrue(MainActivity.compareVersions(ordered[i],ordered[i-1]) > 0); }

@@ -10,9 +10,15 @@ function safeError(error) {
     "INVALID_TRACE_BODY", "TRACE_RESPONSE_NOT_VERIFIED", "CONTROLLER_SELECTION_MISMATCH",
     "CONTROLLER_TRAFFIC_NOT_OBSERVED", "PROXIED_DOWNLOAD_FAILED", "PROXIED_DOWNLOAD_TIMEOUT",
     "DOWNLOAD_EGRESS_MISMATCH", "PRIVATE_PROXY_TEST_FAILED",
+    "DISCONNECT_FAILED", "SWITCH_FAILED",
   ]);
   if (allowed.has(error?.code)) return error.code;
   if (allowed.has(error?.message)) return error.message;
+  if (/解密失败|需要解密密码/.test(error?.message || "")) return "DECRYPTION_FAILED";
+  if (/节点链接格式/.test(error?.message || "")) return "UNSUPPORTED_URI";
+  if (/节点类型/.test(error?.message || "")) return "UNSUPPORTED_PROTOCOL";
+  if (/Clash YAML|proxies 节点/.test(error?.message || "")) return "INVALID_PROFILE";
+  if (/关闭证书校验/.test(error?.message || "")) return "UNSAFE_TLS";
   const status = /HTTP (\d{3})/.exec(error?.message || "");
   if (status) return `HTTP_${status[1]}`;
   if (/超时|timed?\s*out|timeout/i.test(error?.message || "")) return "REQUEST_TIMEOUT";
@@ -33,7 +39,9 @@ function trace(text) {
 async function run(context) {
   const { dispatch, activeTab, navigateTab, partition, controller, downloads, profileById } = context;
   let source = context.subscription;
+  let password = context.password || "";
   delete context.subscription;
+  delete context.password;
   requireTrue(typeof source === "string" && source.startsWith("https://"), "MISSING_PRIVATE_SUBSCRIPTION");
   let profileId, testDownloadId;
   const report = { platform: "windows", mode: "private-live-proxy", version: context.version, importAccepted: false, attempts: [], passed: false };
@@ -49,9 +57,9 @@ async function run(context) {
   }
   try {
     try {
-      const profile = await dispatch("importProfile", { name: "Private subscription test", url: source });
+      const profile = await dispatch("importProfile", { name: "Private subscription test", url: source, password });
       profileId = profile.id;
-    } finally { source = null; }
+    } finally { source = null; password = null; }
     const profile = profileById(profileId);
     report.importAccepted = true;
     report.nodeCount = profile.nodes.length;
@@ -67,7 +75,14 @@ async function run(context) {
       report.attempts.push(attempt);
       stage = "connect";
       try {
-        await context.startCore(profile, profile.nodes[index].name);
+        if (context.snapshot().proxy.enabled) {
+          stage = "select-node";
+          await dispatch("selectNode", { node: profile.nodes[index].name });
+          requireTrue(context.snapshot().proxy.node === profile.nodes[index].name, "SWITCH_FAILED");
+          attempt.switched = true;
+        } else {
+          await context.startCore(profile, profile.nodes[index].name);
+        }
         await partition.closeAllConnections();
         const selected = await controller("GET", "/proxies/Mica");
         requireTrue(selected.now === profile.nodes[index].name, "CONTROLLER_SELECTION_MISMATCH");
@@ -99,7 +114,7 @@ async function run(context) {
         attempt.downloadMatchesPageEgress = true;
         attempt.passed = true;
         report.passed = true;
-        break;
+        if (attempt.switched) { report.switchVerified = true; break; }
       } catch (error) { attempt.stage = stage; attempt.failure = safeError(error); }
       finally {
         if (testDownloadId) {
@@ -109,10 +124,13 @@ async function run(context) {
           testDownloadId = null;
         }
         await navigateTab(tab, "mica://newtab").catch(() => {});
-        await context.stopCore();
         await partition.closeAllConnections();
       }
     }
+    stage = "disconnect";
+    await dispatch("disconnectProxy", {});
+    report.disconnectVerified = !context.snapshot().proxy.enabled && !context.snapshot().proxy.node;
+    requireTrue(report.disconnectVerified, "DISCONNECT_FAILED");
   } catch (error) { report.stage = stage; report.failure = safeError(error); }
   finally {
     source = null;
@@ -120,6 +138,7 @@ async function run(context) {
     try { await context.stopCore(); } catch { clean = false; }
     try { if (profileId) await dispatch("removeProfile", { id: profileId }); } catch { clean = false; }
     report.privateProfileRemoved = clean;
+    report.passed = report.passed && clean && report.disconnectVerified === true && (report.nodeCount === 1 || report.switchVerified === true);
   }
   console.log("MICA_PRIVATE_LIVE_RESULT " + JSON.stringify(report));
   if (!report.passed) throw new Error("PRIVATE_PROXY_TEST_FAILED");

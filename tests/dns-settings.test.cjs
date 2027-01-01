@@ -1,6 +1,31 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { dnsServers, plainDnsServers, mihomoDns, runtimeConfig } = require('../shared/core.cjs');
+const { proxyDns, resolverOptions, routeMatches, inspectWebRTC } = require('../desktop/network-privacy.cjs');
+
+test('proxy protection filters unencrypted upstreams and never supplies a plaintext fallback', () => {
+  const defaults = resolverOptions(true);
+  assert.equal(defaults.secureDnsMode, 'secure');
+  assert.equal(defaults.enableBuiltInResolver, true);
+  for (const raw of ['', '1.1.1.1', 'tcp://223.5.5.5']) {
+    const dns = mihomoDns(proxyDns(raw, true));
+    assert.deepEqual(dns.nameserver, defaults.secureDnsServers);
+    for (const key of ['nameserver', 'default-nameserver', 'proxy-server-nameserver', 'direct-nameserver']) {
+      assert.ok(dns[key].length && dns[key].every(value => value.startsWith('https://')));
+    }
+    assert.deepEqual(dns.fallback, []);
+    assert.equal(proxyDns(raw, false), raw);
+  }
+  assert.equal(proxyDns('tcp://1.1.1.1,https://doh.pub,8.8.8.8', true), 'https://doh.pub/dns-query');
+  assert.equal(resolverOptions(false).secureDnsMode, 'automatic');
+});
+
+test('self-check does not pass a DIRECT fallback, failed inspection or a missing page', async () => {
+  assert.equal(await routeMatches({ resolveProxy: async () => 'PROXY 127.0.0.1:8080; DIRECT' }, 8080), false);
+  assert.equal(await routeMatches({ resolveProxy: async () => { throw new Error(); } }, 8080), false);
+  assert.equal(inspectWebRTC([]), 'idle');
+  assert.equal(inspectWebRTC([{ view: { webContents: { isDestroyed: () => false, getWebRTCIPHandlingPolicy: () => 'default' } } }]), 'failed');
+});
 
 test('custom DNS accepts 1-3 unique public IPs, TCP DNS and HTTPS DoH URLs', () => {
   assert.deepEqual(dnsServers(''), []);

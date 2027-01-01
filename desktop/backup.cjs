@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { MAX_BACKUP_BYTES } = require('../shared/backup.cjs');
+const { NativeActionError, classifyActionError } = require('../shared/action-errors.cjs');
 
 const PENDING_MS = 5 * 60 * 1000;
 let pending = null; // { raw, token, expires } — never written to disk.
@@ -26,7 +27,8 @@ function write(file, text) {
   try { fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 }); }
   catch (error) {
     if (error.code === 'EEXIST') throw new Error('文件已存在，请换一个文件名');
-    throw new Error('无法写入备份文件，请检查位置和可用空间');
+    const code = classifyActionError(error);
+    throw new NativeActionError(code === 'OPERATION_FAILED' ? 'SAVE_FAILED' : code, '无法写入备份文件，请检查位置和可用空间');
   }
   return { file: path.basename(file), bytes };
 }
@@ -37,7 +39,8 @@ async function writeAsync(file, text) {
   try { await fs.promises.writeFile(file, text, { flag: 'wx', mode: 0o600 }); }
   catch (error) {
     if (error.code === 'EEXIST') throw new Error('文件已存在，请换一个文件名');
-    throw new Error('无法写入备份文件，请检查位置和可用空间');
+    const code = classifyActionError(error);
+    throw new NativeActionError(code === 'OPERATION_FAILED' ? 'SAVE_FAILED' : code, '无法写入备份文件，请检查位置和可用空间');
   }
   return { file: path.basename(file), bytes };
 }
@@ -50,7 +53,8 @@ async function pick(dialog, owner) {
   const handle = await fs.promises.open(choice.filePaths[0], 'r');
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_BACKUP_BYTES) throw new Error('请选择不超过 8 MiB 的备份文件');
+    if (!stat.isFile()) throw new NativeActionError('INVALID_INPUT', '请选择备份文件');
+    if (stat.size > MAX_BACKUP_BYTES) throw new NativeActionError('CAPACITY_EXCEEDED', '请选择不超过 8 MiB 的备份文件');
     const buffer = Buffer.alloc(stat.size + 1);
     let offset = 0;
     while (offset < buffer.length) {
@@ -70,7 +74,7 @@ function stash(raw) {
 }
 function take(token, consume = false) {
   if (!pending || !token || token !== pending.token || Date.now() > pending.expires)
-    throw new Error('备份选择已过期，请重新选择文件');
+    throw new NativeActionError('STALE_DOCUMENT', '备份选择已过期，请重新选择文件');
   const raw = pending.raw;
   if (consume) clear();
   return raw;

@@ -21,6 +21,12 @@ async function main() {
   const { build, Platform, Arch } = require("electron-builder");
   const { verifyAndSync } = require("./verify-build-inputs.cjs");
   const inputs = verifyAndSync();
+  const { parseBuildInfo } = require('../shared/build-info.cjs');
+  const { sourceDigest } = require('./build-identity.cjs');
+  const identity = parseBuildInfo(JSON.parse(fs.readFileSync(path.join(root, 'dist/build-info.json'), 'utf8')),
+    require('../package.json').version);
+  if (!identity || identity.sourceSha256 !== sourceDigest(root))
+    throw new Error('Build identity is missing or stale. Rebuild the shared UI.');
   const output = createOutputDirectory();
   console.log("WINDOWS_BUILD_DIRECTORY", output);
   process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
@@ -38,6 +44,9 @@ async function main() {
     throw new Error("Installer missing or unexpectedly small; build not verified.");
   if (!fs.existsSync(path.join(output, "win-unpacked", "Mica.exe")))
     throw new Error("Packaged Mica executable missing.");
+  if (await digest(path.join(output, 'win-unpacked/resources/mihomo/subscription.exe')) !==
+      await digest(path.join(root, 'resources/mihomo/windows/subscription.exe')))
+    throw new Error('Packaged subscription decoder differs from the current build.');
   const sha256 = await digest(installer);
   const md5 = await digest(installer, "md5");
   fs.writeFileSync(`${installer}.sha256`, `${sha256}  ${path.basename(installer)}\n`);
@@ -59,6 +68,7 @@ async function main() {
     sha256,
     md5,
     sourceSha256: inputs.source.sha256,
+    build: identity,
     builtAt: new Date().toISOString(),
   };
   fs.writeFileSync(path.join(output, "build-manifest.json"), JSON.stringify(manifest, null, 2));

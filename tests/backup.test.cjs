@@ -85,6 +85,54 @@ test('backup merge deduplicates by category without overwriting existing data', 
   assert.equal(onlyBookmarks.settingsRestored, false);
 });
 
+test('encrypted backup and merge preserve more than 500 credentials without truncating recovered accounts', () => {
+  const template = document().credentials[0];
+  const credentials = Array.from({ length: 553 }, (_, n) => ({ ...template, id: 'credential-' + n, username: 'user-' + n }));
+  const backup = encryptBackup(buildBackup({ credentials }, { encrypted: true }), 'fixture-backup-passphrase');
+  const restored = parseBackup(backup, 'fixture-backup-passphrase');
+  assert.equal(restored.counts.credentials, 553);
+  assert.deepEqual(restored.data.credentials, credentials);
+  const current = credentials.slice(0, 500);
+  const merged = mergeBackup({ credentials: current }, restored.data, ['credentials']);
+  assert.equal(merged.added.credentials, 53);
+  assert.equal(merged.duplicates.credentials, 500);
+  assert.equal(merged.capacity.credentials, 0);
+  assert.deepEqual(merged.next.credentials, credentials);
+  assert.deepEqual(current, credentials.slice(0, 500));
+  assert.equal(mergeBackup(merged.next, restored.data, ['credentials']).added.credentials, 0);
+});
+
+test('personalization backup preserves offline scripts and ordered links without replacing same-ID scripts', () => {
+  const { parseUserScript, validateUserScriptRequires } = require('../shared/userscripts.cjs');
+  const { exportDocument } = require('../shared/backup.cjs');
+  const sample = require('./fixtures/backup-personalization.json');
+  const onlyScripts = buildBackup(exportDocument(sample, ['scripts']));
+  assert.equal(onlyScripts.startSettings, null);
+  assert.deepEqual(onlyScripts.scripts, sample.scripts);
+  const all = buildBackup(sample);
+  for (const raw of [JSON.stringify(all), encryptBackup(all, 'test-personalization')]) {
+    const { counts, data } = parseBackup(raw, 'test-personalization');
+    assert.equal(counts.startSettings, 1);
+    assert.equal(counts.scripts, 2);
+    assert.deepEqual(data.startSettings, sample.startSettings);
+    assert.deepEqual(data.scripts, sample.scripts);
+    for (const row of data.scripts) {
+      assert.deepEqual(validateUserScriptRequires(parseUserScript(row.source), row.requires), row.requires ?? []);
+    }
+    const local = { ...sample.scripts[0], enabled: false, source: sample.scripts[0].source.replace('1.0', '1.1') };
+    const first = mergeBackup({ scripts: [local] }, data, ['scripts']);
+    assert.deepEqual(first.next.scripts, [local, sample.scripts[1]]);
+    assert.equal(first.added.scripts, 1);
+    assert.equal(first.duplicates.scripts, 1);
+    assert.equal(first.startSettings, null);
+    const repeat = mergeBackup(first.next, data, ['scripts', 'startSettings']);
+    assert.deepEqual(repeat.next.scripts, first.next.scripts);
+    assert.equal(repeat.added.scripts, 0);
+    assert.equal(repeat.duplicates.scripts, 2);
+    assert.deepEqual(repeat.startSettings, sample.startSettings);
+  }
+});
+
 test('chapter fragments survive wire format, newest history and queries get available slots without evicting local rows', () => {
   const visit = i => ({url:`https://books.example/#${i}`, time:i, title:`Chapter ${i}`});
   const history = Array.from({length:5001}, (_, i) => visit(i+1));

@@ -9,13 +9,20 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.google.gson.JsonArray;
@@ -49,8 +56,13 @@ public final class MicaInstrumentation extends Instrumentation {
     private WebView chrome;
     private final java.util.concurrent.atomic.AtomicInteger fixtureBlockedAds = new java.util.concurrent.atomic.AtomicInteger();
     private String liveSubscription;
+    private boolean livePipe, subscriptionCheck, credentialCheck, credentialTouch, credentialIme, installedAcceptance, translationCheck;
     private boolean liveRequested, featureRequested, upgradeRequested, privacyRequested, migrationRequested, perfRequested, summaryOnly, stopOnly, auditOnly, cleanTestHosts, dnsWebOnly, shellRequested;
-    private String migrationStage;
+    private String migrationStage, networkStage;
+    private String uxStage;
+    private long vaultCreateWallNanos, vaultCreateCpuNanos, vaultUiReadyNanos;
+    private StartupSamples startupSamples;
+    private CountDownLatch startupGate;
     private String upgradeStage, expectedUpgradeVersion = "0.7.1", expectedUpgradeVersionCode = "10";
     private String liveStep = "bootstrap", featureStep = "bootstrap", upgradeStep = "bootstrap";
     private String sessionStage, sessionStep = "bootstrap";
@@ -60,8 +72,24 @@ public final class MicaInstrumentation extends Instrumentation {
     private static final String UPGRADE_SIGNER = "eef8a7ea" + "6e4d7f30" + "77bf54af" + "c5bc5607" + "2598fee3" + "40121ba0" + "f4609107" + "405182ff";
     private final StringBuilder log = new StringBuilder();
     @Override public void onCreate(Bundle arguments) {
+        uxStage = arguments == null ? null : arguments.getString("uxStage");
+        if (uxStage != null) require(arguments.size() == 1 && BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev"),
+            "uxStage requires an exclusive isolated debug invocation");
+        installedAcceptance = arguments != null && "true".equals(arguments.getString("installedAcceptance"));
+        if (installedAcceptance) require(arguments.size() == 1 && !BuildConfig.DEBUG && "cn.czzu.mica".equals(BuildConfig.APPLICATION_ID),
+            "installedAcceptance requires the signed production target and an exclusive invocation");
+        translationCheck = arguments != null && "true".equals(arguments.getString("translationCheck"));
+        if (translationCheck) require(arguments.size()==1 && BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev"),"translationCheck requires an isolated debug invocation");
         privacyRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("privacyTest","false"));
-        liveRequested = arguments != null && arguments.containsKey("liveSubscription");
+        livePipe = arguments != null && "true".equals(arguments.getString("livePipe"));
+        subscriptionCheck = arguments != null && "true".equals(arguments.getString("subscriptionCheck"));
+        networkStage = arguments == null ? null : arguments.getString("networkStage");
+        if (networkStage != null) require(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev") && arguments.size() == 1
+            && List.of("connect", "failure", "verify").contains(networkStage), "networkStage requires an isolated debug run");
+        credentialIme = arguments != null && "true".equals(arguments.getString("credentialIme"));
+        credentialTouch = credentialIme || arguments != null && "true".equals(arguments.getString("credentialTouch"));
+        credentialCheck = credentialTouch || arguments != null && "true".equals(arguments.getString("credentialCheck"));
+        liveRequested = livePipe || arguments != null && arguments.containsKey("liveSubscription");
         featureRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("featureTest","false"));
         upgradeRequested = arguments != null && arguments.containsKey("upgradeStage");
         upgradeStage = upgradeRequested ? arguments.getString("upgradeStage","") : null;
@@ -80,23 +108,69 @@ public final class MicaInstrumentation extends Instrumentation {
         shellRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("shellTest","false"));
         perfRequested = arguments != null && "true".equalsIgnoreCase(arguments.getString("perfTest","false"));
         liveSubscription = liveRequested ? arguments.getString("liveSubscription") : null;
-        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); arguments.remove("dnsWebOnly"); arguments.remove("shellTest"); arguments.remove("perfTest"); }
+        if (arguments != null) { arguments.remove("liveSubscription"); arguments.remove("featureTest"); arguments.remove("credentialCheck"); arguments.remove("upgradeStage"); arguments.remove("expectedVersion"); arguments.remove("expectedVersionCode"); arguments.remove("migrationStage"); arguments.remove("summaryOnly"); arguments.remove("stopOnly"); arguments.remove("auditOnly"); arguments.remove("cleanTestHosts"); arguments.remove("dnsWebOnly"); arguments.remove("shellTest"); arguments.remove("perfTest"); }
+        if (arguments != null) { arguments.remove("credentialIme"); arguments.remove("credentialTouch"); arguments.remove("installedAcceptance"); arguments.remove("translationCheck"); }
         super.onCreate(arguments); start();
     }
     @Override public void onStart() { new Thread(this::runSmoke,"mica-device-smoke").start(); }
+    @Override public void callActivityOnCreate(Activity target, Bundle saved) {
+        if (target instanceof MainActivity && uxStage != null && (uxStage.startsWith("startup-") || uxStage.startsWith("readiness-"))) {
+            // Queue before MainActivity schedules route initialization, without blocking the UI thread.
+            CountDownLatch gate = startupGate = new CountDownLatch(1);
+            try {
+                ((ExecutorService)privateField(target,"operations")).execute(() -> {
+                    try { gate.await(45,TimeUnit.SECONDS); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                });
+            } catch (Exception failure) { throw new IllegalStateException(failure); }
+        }
+        if (target instanceof MainActivity && uxStage != null && (uxStage.startsWith("vault-") || uxStage.startsWith("launch-"))) {
+            if (uxStage.equals("launch-profiled")) startupSamples = new StartupSamples(Thread.currentThread());
+            long wall = SystemClock.elapsedRealtimeNanos(), cpu = android.os.Debug.threadCpuTimeNanos();
+            if (startupSamples != null) startupSamples.start(wall);
+            try { super.callActivityOnCreate(target,saved); }
+            finally {
+                vaultCreateWallNanos = SystemClock.elapsedRealtimeNanos() - wall;
+                vaultCreateCpuNanos = android.os.Debug.threadCpuTimeNanos() - cpu;
+                if (startupSamples != null) startupSamples.stop();
+            }
+        } else super.callActivityOnCreate(target,saved);
+    }
+    Map<String,Object> vaultStartupTiming() {
+        return Map.of("onCreateWallMs", vaultCreateWallNanos / 1000000.0, "onCreateCpuMs", vaultCreateCpuNanos / 1000000.0,
+            "launchToTrustedUiMs", vaultUiReadyNanos / 1000000.0);
+    }
+    Map<String,Object> startupSamples() { return startupSamples == null ? Map.of() : startupSamples.result(); }
     private void runSmoke() {
         Bundle result = new Bundle();
         try {
+            if (credentialTouch) {
+                require(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev") && android.os.Build.VERSION.SDK_INT >= 30,
+                    "credential touch tests require isolated debug package and Android 11+");
+                require(!liveRequested && !subscriptionCheck && !privacyRequested && !featureRequested && !upgradeRequested && !migrationRequested
+                    && sessionStage == null && !shellRequested && !perfRequested && !summaryOnly && !auditOnly && !stopOnly && !cleanTestHosts && !dnsWebOnly,
+                    "credential touch tests run alone");
+            }
             if (upgradeRequested) {
                 require(!featureRequested && !liveRequested,"upgrade stages are mutually exclusive with other tests");
                 require(List.of("prepare","verify","cleanup").contains(upgradeStage),"upgrade stage must be explicit");
                 note("UPGRADE_START stage=" + upgradeStage);
             } else note("DEVICE_SMOKE_START");
             Intent intent = new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            long launchStarted = SystemClock.elapsedRealtimeNanos();
             activity = (MainActivity) startActivitySync(intent); waitForIdleSync(); note("ACTIVITY_RESUMED");
+            if ((livePipe || uxStage != null) && BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev")) {
+                runOnMainSync(() -> activity.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+            }
             runOnMainSync(() -> { ViewGroup content = activity.findViewById(android.R.id.content); ViewGroup root = (ViewGroup) content.getChildAt(0); for (int i=0;i<root.getChildCount();i++) if (root.getChildAt(i) instanceof WebView) { WebView candidate = (WebView)root.getChildAt(i); if (candidate.getUrl()!=null&&candidate.getUrl().startsWith("https://appassets.androidplatform.net/")) chrome=candidate; } });
-            if (!privacyRequested && android.os.Build.VERSION.SDK_INT>=33) getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
+            if (!privacyRequested && uxStage == null && android.os.Build.VERSION.SDK_INT>=33) getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),android.Manifest.permission.POST_NOTIFICATIONS);
             await("trusted UI ready", "typeof window.mica==='object'&&document.querySelector('.app')!==null", 25000);
+            vaultUiReadyNanos = SystemClock.elapsedRealtimeNanos() - launchStarted;
+            if (uxStage != null) {
+                new AndroidUxAcceptance(this,activity,chrome).run(uxStage,startupGate);
+                note("MICA_ANDROID_UX_OK stage=" + uxStage + " package=isolated-debug externalNetwork=false");
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             if (summaryOnly) {
                 require(!migrationRequested && !perfRequested && !upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null,"summaryOnly is exclusive");
                 JsonObject s = invoke("snapshot","{}").getAsJsonObject();
@@ -147,6 +221,55 @@ public final class MicaInstrumentation extends Instrumentation {
             }
             JsonElement initial = invoke("snapshot","{}"); require(initial.isJsonObject(),"snapshot returns complete object");
             JsonObject state = initial.getAsJsonObject(); require(state.getAsJsonArray("tabs").size() >= 1 && state.get("platform").getAsString().equals("android"),"valid Android initial state");
+            if (installedAcceptance) {
+                require(state.getAsJsonArray("credentials").isEmpty() && !state.get("credentialsLocked").getAsBoolean(),"acceptance requires an empty unlocked vault");
+                require(!state.getAsJsonObject("proxy").get("enabled").getAsBoolean() && !state.getAsJsonObject("proxy").get("blocked").getAsBoolean(),"acceptance requires a disconnected, unblocked proxy");
+                for (JsonElement row : state.getAsJsonArray("history")) {
+                    android.net.Uri uri = android.net.Uri.parse(row.getAsJsonObject().get("url").getAsString());
+                    require(!List.of("feature.mica.example","feature-other.mica.example","translation.mica.example.org").contains(uri.getHost())
+                        && !"mica 浏览器".equals(uri.getQueryParameter("q")),"existing fixture records must not be removed");
+                }
+                runInstalledMenuAcceptance(state);
+                runCredentialCheck(invoke("snapshot","{}").getAsJsonObject());
+                JsonObject end = invoke("snapshot","{}").getAsJsonObject();
+                for (String key : List.of("bookmarks","searchQueries","credentials","settings"))
+                    require(state.get(key).equals(end.get(key)),"acceptance preserves " + key);
+                require(state.getAsJsonArray("history").size()==end.getAsJsonArray("history").size(),"acceptance preserves history count");
+                for(JsonElement row:state.getAsJsonArray("history")){
+                    JsonObject old=row.getAsJsonObject(), found=null;
+                    for(JsonElement candidate:end.getAsJsonArray("history"))if(old.get("url").equals(candidate.getAsJsonObject().get("url")))found=candidate.getAsJsonObject();
+                    require(found!=null,"acceptance preserves each history record");
+                    for(String field:old.keySet())if(!List.of("time","visits").contains(field))require(old.get(field).equals(found.get(field)),"acceptance preserves history metadata");
+                }
+                require(state.getAsJsonArray("tabs").size() == end.getAsJsonArray("tabs").size() && state.get("activeId").equals(end.get("activeId")),"acceptance preserves tabs and active tab");
+                note("MICA_INSTALLED_ACCEPTANCE_OK menu=native-visible translation=config-only credentials=post-submit data=preserved");
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (translationCheck) {
+                require(state.getAsJsonArray("credentials").isEmpty() && state.getAsJsonArray("history").isEmpty(),"translationCheck requires empty fixture data");
+                runTranslationAcceptance(state);
+                note("MICA_ANDROID_TRANSLATION_ACCEPTANCE_OK package=isolated-debug network=none");
+                result.putString("stream",log.toString());finish(Activity.RESULT_OK,result);return;
+            }
+            if (networkStage != null) {
+                runNetworkCheck();
+                note("MICA_ANDROID_NETWORK_OK stage=" + networkStage);
+                result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (credentialCheck) {
+                require(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev") && !liveRequested, "isolated debug package required");
+                runCredentialCheck(state);
+                if (credentialTouch) {
+                    require(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("credentials").isEmpty(),"fixture removed");
+                    note((credentialIme ? "MICA_ANDROID_CREDENTIAL_IME_OK" : "MICA_ANDROID_CREDENTIAL_TOUCH_OK") + " cleanup=true");
+                }
+                note("MICA_ANDROID_CREDENTIAL_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
+            if (subscriptionCheck) {
+                require(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev") && !liveRequested, "isolated debug package required");
+                runSubscriptionCheck(state);
+                note("MICA_ANDROID_SUBSCRIPTION_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result); return;
+            }
             if (shellRequested) {
                 require(!upgradeRequested && !featureRequested && !liveRequested && !privacyRequested && sessionStage == null && migrationStage == null && !dnsWebOnly && !perfRequested,"shell test is exclusive");
                 require(BuildConfig.APPLICATION_ID.endsWith(".dev"),"shellTest runs only on isolated .dev package");
@@ -231,7 +354,10 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonElement profile = invoke("importProfile","{\"name\":\"On-device test\",\"yaml\":\"proxies:\\n  - name: Test node\\n    type: trojan\\n    server: example.com\\n    port: 443\\n    password: dummy-device-test\\n\"}");
             require(profile.isJsonObject(),"plain Clash nodes import");
             String profileId = profile.getAsJsonObject().get("id").getAsString();
-            if (!state.getAsJsonObject("proxy").get("coreAvailable").getAsBoolean()) reject("connectProxy","{\"id\":\""+profileId+"\"}");
+            if (!state.getAsJsonObject("proxy").get("coreAvailable").getAsBoolean()) {
+                reject("connectProxy","{\"id\":\""+profileId+"\"}");
+                invoke("disconnectProxy","{}");
+            }
             else {
                 invoke("connectProxy","{\"id\":\""+profileId+"\"}");
                 JsonObject connected=invoke("snapshot","{}").getAsJsonObject(); require(connected.getAsJsonObject("proxy").get("enabled").getAsBoolean(),"real mihomo controller and WebView proxy startup");
@@ -262,12 +388,14 @@ public final class MicaInstrumentation extends Instrumentation {
             JsonObject updateReply = SafeHttp.JSON.fromJson(evaluate(chrome,"window.__nativeUpdateCheck"),JsonObject.class);
             require(updateReply.get("ok").getAsBoolean(),"real stable update request succeeds: "+updateReply);
             JsonObject update = updateReply.getAsJsonObject("value");
-            require(!update.get("available").getAsBoolean(),"current 0.8.2-dev does not advertise a newer Android update");
+            require(!update.get("available").getAsBoolean(),"release candidate does not advertise a newer Android update");
             require("stable".equals(update.get("channel").getAsString()),"only stable latest channel is checked");
-            require("https://github.com/smcloudcat/mica/releases/tag/v0.8.2".equals(update.get("url").getAsString()),"latest stable release page is official");
-            // Release build matches the stable APK; a .dev build has no matching dev asset on v0.8.2 yet.
+            // Before publication /latest still points to the previous release.
+            String stableTag = update.get("version").getAsString();
+            require(stableTag.matches("v[0-9]+\\.[0-9]+\\.[0-9]+") && MainActivity.compareVersions(stableTag,BuildConfig.VERSION_NAME.replaceFirst("-dev$","")) <= 0,"stable version is not ahead of this candidate");
+            require(("https://github.com/smcloudcat/mica/releases/tag/" + stableTag).equals(update.get("url").getAsString()),"latest stable release page is official");
             String updateStatus = update.get("message").getAsString();
-            boolean devNoAsset = updateStatus.contains("暂未提供有效的 Android arm64 .dev 开发安装包");
+            boolean devNoAsset = BuildConfig.DEBUG && updateStatus.contains("暂未提供有效的 Android arm64 .dev 开发安装包");
             require(updateStatus.contains("当前已是最新") || devNoAsset,"already-current or dev-channel status is reported: " + updateStatus);
             require(!update.get("notes").getAsString().isEmpty() && !update.get("notes").getAsString().equals(updateStatus),"status is separate from release notes");
             String expectedStatus = devNoAsset ? "暂未提供有效的 Android arm64 .dev 开发安装包" : "当前已是最新";
@@ -275,14 +403,14 @@ public final class MicaInstrumentation extends Instrumentation {
             note("UPDATE_CURRENT_STABLE_OK "+update); screenshot("settings-update-current");
             note("MICA_DEVICE_SMOKE_OK"); result.putString("stream",log.toString()); finish(Activity.RESULT_OK,result);
         } catch (Throwable error) {
-            note("ERROR_MESSAGE " + String.valueOf(error));
+            if (!liveRequested) note("ERROR_MESSAGE " + String.valueOf(error));
             for (StackTraceElement frame : error.getStackTrace()) {
                 if (frame.getClassName().startsWith("cn.czzu.mica")) note("ERROR_FRAME " + frame);
                 if (frame.getClassName().equals("cn.czzu.mica.MicaInstrumentation")) break;
             }
             note(privacyRequested ? "MICA_DEVICE_PRIVACY_FAILED errorKind=" + errorKind(error) : sessionStage != null ? "SESSION_RESTART_FAILED stage=" + sessionStage + " step=" + sessionStep + " errorKind=" + errorKind(error) : upgradeRequested ? "UPGRADE_FAILED stage=" + (List.of("prepare","verify","cleanup").contains(upgradeStage) ? upgradeStage : "invalid") + " step=" + upgradeStep + " errorKind=" + errorKind(error) : (perfRequested ? "MICA_ANDROID_PERF_FAILED" : featureRequested ? "MICA_DEVICE_FEATURES_FAILED stage=" + featureStep : liveRequested ? "MICA_DEVICE_LIVE_PROXY_FAILED stage=" + liveStep : "MICA_DEVICE_SMOKE_FAILED") + " errorType=" + errorKind(error));
             result.putString("stream",log.toString()); finish(Activity.RESULT_CANCELED,result);
-        } finally { liveSubscription = null; }
+        } finally { if (startupGate != null) startupGate.countDown(); liveSubscription = null; }
     }
 
     private void requireCaptureProtection(boolean expected) {
@@ -765,7 +893,7 @@ public final class MicaInstrumentation extends Instrumentation {
         String attribute = "data-mica-feature-" + UUID.randomUUID().toString().replace("-","");
         String source = "// ==UserScript==\n// @name Mica on-device feature test\n// @version 1.0\n// @description Benign exact-host attribute counter\n// @match https://feature.mica.example/*\n// @grant none\n// @run-at document-end\n// @noframes\n// ==/UserScript==\n" +
             "document.documentElement.setAttribute(" + SafeHttp.JSON.toJson(attribute) + ",String(Number(document.documentElement.getAttribute(" + SafeHttp.JSON.toJson(attribute) + ")||0)+1));";
-        boolean scriptRemoved = false, tabRemoved = false, settingsRestored = false;
+        boolean scriptRemoved = false, tabRemoved = false, settingsRestored = false, credentialRemoved = false;
         try {
             require(initial.has("scripts") && initial.get("scripts").isJsonArray(),"script summaries exist");
             require(!savedSettings.get("webDebugging").getAsBoolean(),"remote inspection is off on startup");
@@ -952,13 +1080,438 @@ public final class MicaInstrumentation extends Instrumentation {
                 try { JsonObject close = new JsonObject(); close.addProperty("id",testTab); invoke("closeTab",close.toString()); JsonObject restore = new JsonObject(); restore.addProperty("id",originalTab); invoke("switchTab",restore.toString()); tabRemoved = true; }
                 catch (Exception | AssertionError ignored) { }
             }
+            try { if (credentialId != null) removeFeatureCredential(credentialId); credentialRemoved = true; }
+            catch (Exception | AssertionError ignored) { }
             try { savedSettings.addProperty("webDebugging",false); invoke("settings",savedSettings.toString()); settingsRestored = !nativeDebugging(); }
             catch (Exception | AssertionError ignored) { }
             cleanupFixtureData();
             try { evaluate(chrome,"(()=>{delete window.__micaFeatureReply;delete window.__nativeTest;delete window.__lastNativeSnapshot;return true})()"); }
             catch (Exception | AssertionError ignored) { }
             note("FEATURE_CLEANUP ownScriptRemoved=" + scriptRemoved + " ownTabClosed=" + tabRemoved + " settingsRestored=" + settingsRestored);
-            require(scriptRemoved && tabRemoved && settingsRestored,"feature cleanup completed");
+            require(scriptRemoved && tabRemoved && settingsRestored && credentialRemoved,"feature cleanup completed");
+        }
+    }
+    private void removeFeatureCredential(String id) throws Exception {
+        JsonObject remove = new JsonObject(); remove.addProperty("id",id);
+        remove.add("revision",invoke("snapshot","{}").getAsJsonObject().get("credentialRevision"));
+        invoke("removeCredential",remove.toString());
+    }
+    private void runInstalledMenuAcceptance(JsonObject initial) throws Exception {
+        SharedPreferences prefs=(SharedPreferences)privateField(activity,"preferences");
+        boolean had=prefs.contains("translationConfig");String encoded=prefs.getString("translationConfig","");
+        Object saved=privateField(activity,"translationConfig");
+        String tabId=invoke("newTab","{\"isPrivate\":false}").getAsString();
+        try {
+            installFeatureFixture(tabId);invoke("navigate","{\"input\":\"https://translation.mica.example.org/installed\"}");
+            WebView page=awaitFeaturePage("translation.mica.example.org");
+            awaitPage(page,"document.body?.innerText.includes('Mica translation acceptance') && document.readyState==='complete'",10000);
+            awaitVisible(page);acceptanceNativeMenu(page);
+            clickShell("[data-testid=open-translate]");await("translation settings panel","!!document.querySelector('[data-testid=translation-panel]')",5000);
+            clickShell("[data-testid=translation-settings-toggle]");setShellValue("select[aria-label=翻译服务]","ai");
+            await("custom AI fields","!!document.querySelector('input[aria-label=\"AI 翻译接口\"]')",5000);
+            setShellValue("input[aria-label='AI 翻译接口']","https://api.translation.example.org/v1/chat/completions");
+            setShellValue("input[aria-label='AI 翻译模型']","fixture-model");setShellValue("input[aria-label='AI 翻译密钥']","fixture-device-key");
+            clickShell("[data-testid=translation-settings-save]");
+            await("encrypted settings","document.querySelector('[data-testid=translation-settings-message]')?.textContent.includes('加密保存')",5000);
+            JsonObject config=invoke("translationSettings","{\"operation\":\"get\"}").getAsJsonObject();
+            require(config.get("hasKey").getAsBoolean() && !config.has("apiKey") && !prefs.getString("translationConfig","").contains("fixture-device-key"),"production settings use encrypted key storage");
+            require("true".equals(evaluate(chrome,"(()=>{const p=document.querySelector('[data-testid=translation-settings]');return p.scrollWidth<=p.clientWidth})()")),"AI settings fit the device");
+            note("MICA_INSTALLED_TRANSLATION_CONFIG_OK encrypted=true keyReadback=false pageTraffic=none");
+        } finally {
+            runOnMainSync(()->{try{Field f=MainActivity.class.getDeclaredField("translationConfig");f.setAccessible(true);f.set(activity,saved);
+                if(had)prefs.edit().putString("translationConfig",encoded).commit();else prefs.edit().remove("translationConfig").commit();
+            }catch(Exception e){throw new IllegalStateException(e);}});
+            invoke("closeTab",SafeHttp.JSON.toJson(Map.of("id",tabId)));invoke("switchTab",SafeHttp.JSON.toJson(Map.of("id",initial.get("activeId").getAsString())));
+            cleanupTranslationFixture();
+        }
+    }
+    private void acceptanceNativeMenu(WebView page) throws Exception {
+        credentialTap(credentialBounds(chrome,"[data-testid=more-menu-button]"));
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        while(privateField(activity,"moreMenu")==null && System.nanoTime()<deadline)liveTick();
+        require(privateField(activity,"moreMenu")!=null && onMainVisible(page),"native menu leaves website visible");verifyFixturePixels(page);
+        runOnMainSync(()->{try{((android.widget.PopupMenu)privateField(activity,"moreMenu")).dismiss();}catch(Exception e){throw new IllegalStateException(e);}});
+        awaitVisible(page);
+        for(int i=0;i<20 && !activity.hasWindowFocus();i++)liveTick();
+        for(int i=0;i<3;i++)liveTick();
+        credentialTap(credentialBounds(chrome,"[data-testid=more-menu-button]"));
+        boolean selected=false;deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        while(!selected && System.nanoTime()<deadline){AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null)for(AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText("页面工具")){
+                if(!"页面工具".contentEquals(node.getText()==null?"":node.getText()))continue;
+                Rect bounds=new Rect();node.getBoundsInScreen(bounds);if(!bounds.isEmpty()){credentialTap(bounds);selected=true;break;}}
+            if(!selected)liveTick();}
+        require(selected,"native menu item is touch accessible");await("tools from native menu","!!document.querySelector('[data-testid=open-translate]')",5000);
+    }
+    private void cleanupTranslationFixture() throws Exception {
+        JsonObject snap=invoke("snapshot","{}").getAsJsonObject();JsonArray indices=new JsonArray();
+        for(int i=0;i<snap.getAsJsonArray("history").size();i++)if("translation.mica.example.org".equals(android.net.Uri.parse(snap.getAsJsonArray("history").get(i).getAsJsonObject().get("url").getAsString()).getHost()))indices.add(i);
+        if(!indices.isEmpty()){JsonObject rm=new JsonObject();rm.add("indices",indices);rm.add("revision",snap.get("historyRevision"));rm.add("tabId",snap.get("activeId"));invoke("removeHistory",rm.toString());}
+        ((SharedPreferences)privateField(activity,"preferences")).edit().commit();
+    }
+    /** Opt-in signed-package acceptance. All page and provider traffic stays in memory. */
+    private void runTranslationAcceptance(JsonObject initial) throws Exception {
+        SharedPreferences prefs = (SharedPreferences)privateField(activity,"preferences");
+        boolean hadConfig = prefs.contains("translationConfig");
+        String storedConfig = prefs.getString("translationConfig","");
+        Object savedConfig = privateField(activity,"translationConfig"), route = SafeHttp.translationRoute();
+        require(route != null,"network route available");
+        Field dnsField = route.getClass().getDeclaredField("dns"), clientField = route.getClass().getDeclaredField("management");
+        dnsField.setAccessible(true); clientField.setAccessible(true);
+        Object savedDns = dnsField.get(route), savedClient = clientField.get(route);
+        java.util.concurrent.atomic.AtomicInteger google = new java.util.concurrent.atomic.AtomicInteger(), ai = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicBoolean unsafe = new AtomicBoolean();
+        List<String> sent = Collections.synchronizedList(new ArrayList<>());
+        OkHttpClient client = new OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).addInterceptor(chain -> {
+            Request request = chain.request(); String host = request.url().host(), text;
+            if (!List.of("translate.googleapis.com","api.translation.example.org").contains(host)) throw new java.io.IOException("fixture host rejected");
+            if ("translate.googleapis.com".equals(host)) {
+                okhttp3.FormBody form = (okhttp3.FormBody)request.body(); text = "";
+                for (int i=0;i<form.size();i++) if (form.name(i).equals("q")) text=form.value(i);
+                if (request.header("Authorization") != null) unsafe.set(true);
+                google.incrementAndGet();
+            } else {
+                okio.Buffer body = new okio.Buffer(); request.body().writeTo(body);
+                JsonObject json = SafeHttp.JSON.fromJson(body.readUtf8(),JsonObject.class);
+                text = json.getAsJsonArray("messages").get(1).getAsJsonObject().get("content").getAsString();
+                if (!"Bearer fixture-device-key".equals(request.header("Authorization")) || !"fixture-model".equals(json.get("model").getAsString())) unsafe.set(true);
+                ai.incrementAndGet();
+            }
+            if (text.contains("PRIVATE_") || request.header("Cookie") != null || request.header("Referer") != null || text.contains("translation.mica")) unsafe.set(true);
+            sent.add(text);
+            String body = host.equals("translate.googleapis.com") ? "[[[\"Translated fixture.\"]]]" : "{\"choices\":[{\"message\":{\"content\":\"AI translated fixture.\"},\"finish_reason\":\"stop\"}]}";
+            return new Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(okhttp3.ResponseBody.create(body,okhttp3.MediaType.get("application/json"))).build();
+        }).build();
+        String tabId = invoke("newTab","{\"isPrivate\":false}").getAsString();
+        try {
+            dnsField.set(route,(okhttp3.Dns)host -> {
+                if (!List.of("translate.googleapis.com","api.translation.example.org").contains(host)) throw new java.net.UnknownHostException("fixture only");
+                return List.of(InetAddress.getByAddress(new byte[]{8,8,8,8}));
+            });
+            clientField.set(route,client);
+            invoke("translationSettings","{\"operation\":\"save\",\"settings\":{\"provider\":\"google\",\"endpoint\":\"\",\"model\":\"\",\"clearKey\":true,\"autoTranslate\":false}}");
+            installFeatureFixture(tabId);
+            invoke("navigate","{\"input\":\"https://translation.mica.example.org/article\"}");
+            WebView page = awaitFeaturePage("translation.mica.example.org");
+            awaitPage(page,"document.body?.innerText.includes('Mica translation acceptance') && document.readyState==='complete'",10000);
+            awaitVisible(page);
+            require("\"undefined\"".equals(evaluate(page,"typeof window.MicaAndroid")),"no translation bridge on website");
+            require(sent.isEmpty(),"translation sends nothing before consent");
+            acceptanceNativeMenu(page);
+            clickShell("[data-testid=open-translate]");
+            await("translation panel","!!document.querySelector('[data-testid=translation-panel]')",5000);
+            clickShell("[data-testid=translation-consent]"); clickShell("[data-testid=confirm-translate]");
+            await("Google translation","document.querySelector('[data-testid=translation-status]')?.textContent.includes('翻译完成')",12000);
+            require("3".equals(evaluate(page,"document.querySelectorAll('[data-mica-translation]').length")),"bilingual paragraphs applied in same page");
+            require(google.get()==2 && sent.size()==2 && !unsafe.get(),"deduplication and private-field exclusions");
+            clickShell("[data-testid=restore-translate]");
+            awaitPage(page,"document.querySelectorAll('[data-mica-translation]').length===0",5000);
+            clickShell("[data-testid=translation-settings-toggle]");
+            setShellValue("select[aria-label=翻译服务]","ai");
+            await("custom AI fields","!!document.querySelector('input[aria-label=\"AI 翻译接口\"]')",5000);
+            setShellValue("input[aria-label='AI 翻译接口']","https://api.translation.example.org/v1/chat/completions");
+            setShellValue("input[aria-label='AI 翻译模型']","fixture-model");
+            setShellValue("input[aria-label='AI 翻译密钥']","fixture-device-key");
+            clickShell("[data-testid=translation-settings-save]");
+            await("encrypted AI configuration","document.querySelector('[data-testid=translation-settings-message]')?.textContent.includes('加密保存')",5000);
+            JsonObject config = invoke("translationSettings","{\"operation\":\"get\"}").getAsJsonObject();
+            require(config.get("hasKey").getAsBoolean() && !config.has("apiKey") && !prefs.getString("translationConfig","").contains("fixture-device-key"),"key encrypted and never returned to UI");
+            int beforeTest = sent.size(); clickShell("[data-testid=translation-settings-test]");
+            await("AI synthetic connection test","document.querySelector('[data-testid=translation-settings-message]')?.textContent.includes('连接成功')",10000);
+            require(sent.size()==beforeTest+1 && "Hello world.".equals(sent.get(sent.size()-1)),"connection test uses no page text");
+            clickShell("[data-testid=translation-consent]"); clickShell("[data-testid=confirm-translate]");
+            await("AI page translation","document.querySelector('[data-testid=translation-status]')?.textContent.includes('翻译完成')",12000);
+            require("3".equals(evaluate(page,"document.querySelectorAll('[data-mica-translation]').length")),"AI applies to same page");
+            clickShell("[data-testid=restore-translate]");
+            await("restored AI page","document.querySelector('[data-testid=translation-status]')?.textContent.includes('尚未翻译') && !document.querySelector('[data-testid=translation-automatic]').disabled",5000);
+            clickShell("[data-testid=translation-automatic]");
+            await("automatic checkbox enabled","document.querySelector('[data-testid=translation-automatic]').checked",5000);
+            confirmAutomaticSave(false);
+            require(!invoke("translationSettings","{\"operation\":\"get\"}").getAsJsonObject().get("autoTranslate").getAsBoolean(),"cancelled opt-in stays disabled");
+            confirmAutomaticSave(true);
+            boolean enabled=false;
+            for(int i=0;i<30 && !enabled;i++){enabled=invoke("translationSettings","{\"operation\":\"get\"}").getAsJsonObject().get("autoTranslate").getAsBoolean();if(!enabled)liveTick();}
+            require(enabled,"automatic translation opt-in saved");
+            require(invoke("translationSettings","{\"operation\":\"get\"}").getAsJsonObject().get("autoTranslate").getAsBoolean(),"automatic opt-in saved");
+            clickShell("[data-testid=translation-return]");
+            invoke("navigate","{\"input\":\"https://translation.mica.example.org/automatic\"}");
+            page=awaitFeaturePage("translation.mica.example.org");
+            awaitPage(page,"location.pathname==='/automatic' && document.querySelectorAll('[data-mica-translation]').length===3",15000);
+            JsonObject binding=translationBinding(); binding.addProperty("operation","restore"); invoke("translatePage",binding.toString());
+            int afterRestore=sent.size(); for(int i=0;i<25;i++) liveTick();
+            require(afterRestore==sent.size(),"restore does not automatically retranslate same document");
+            invoke("translationSettings","{\"operation\":\"save\",\"settings\":{\"autoTranslate\":false}}");
+            invoke("navigate","{\"input\":\"https://translation.mica.example.org/disabled\"}");
+            page=awaitFeaturePage("translation.mica.example.org");
+            awaitPage(page,"location.pathname==='/disabled' && document.readyState==='complete'",10000);
+            for(int i=0;i<25;i++) liveTick();
+            require(afterRestore==sent.size() && !unsafe.get(),"disabled auto translation and private exclusions");
+            note("MICA_ANDROID_TRANSLATION_OK menu=touch-visible google=3 ai=3 dedupe=true formExcluded=true encryptedKey=true auto=opt-in-off-verified requests="+sent.size());
+        } finally {
+            runOnMainSync(() -> { try {
+                Object translations=privateField(activity,"translations"); if(translations!=null)((Translation)translations).cancelAll();
+                Field field=MainActivity.class.getDeclaredField("translationConfig");field.setAccessible(true);field.set(activity,savedConfig);
+                if(hadConfig)prefs.edit().putString("translationConfig",storedConfig).commit();else prefs.edit().remove("translationConfig").commit();
+                dnsField.set(route,savedDns);clientField.set(route,savedClient);
+            } catch(Exception e){throw new IllegalStateException(e);} });
+            client.dispatcher().cancelAll();client.dispatcher().executorService().shutdownNow();client.connectionPool().evictAll();
+            invoke("closeTab",SafeHttp.JSON.toJson(Map.of("id",tabId)));
+            invoke("switchTab",SafeHttp.JSON.toJson(Map.of("id",initial.get("activeId").getAsString())));
+            cleanupTranslationFixture();
+        }
+    }
+    private JsonObject translationBinding() throws Exception {
+        JsonObject snap=invoke("snapshot","{}").getAsJsonObject(), binding=new JsonObject();
+        binding.add("tabId",snap.get("activeId"));binding.add("viewportRevision",snap.get("viewportRevision"));
+        for(JsonElement row:snap.getAsJsonArray("tabs"))if(row.getAsJsonObject().get("id").equals(snap.get("activeId"))){binding.add("expectedUrl",row.getAsJsonObject().get("url"));binding.add("documentRevision",row.getAsJsonObject().get("documentRevision"));}
+        return binding;
+    }
+    private void confirmAutomaticSave(boolean accept) throws Exception {
+        runOnMainSync(()->chrome.evaluateJavascript("document.querySelector('[data-testid=translation-settings-save]').click()",null));
+        boolean clicked=false;long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        while(!clicked && System.nanoTime()<deadline){
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null && !root.findAccessibilityNodeInfosByText("开启自动翻译后").isEmpty()){
+                for(AccessibilityNodeInfo button:root.findAccessibilityNodeInfosByViewId(accept?"android:id/button1":"android:id/button2")){
+                    if(button.isEnabled()){clicked=button.performAction(AccessibilityNodeInfo.ACTION_CLICK);if(clicked)break;}
+                }
+            }
+            if(!clicked)liveTick();
+        }
+        require(clicked,"automatic translation exposes a native consent decision");
+        await("native automatic decision settled","!document.querySelector('[data-testid=translation-settings-save]').disabled",5000);
+    }
+    private void setShellValue(String selector,String value) throws Exception {
+        evaluate(chrome,"(()=>{const e=document.querySelector("+SafeHttp.JSON.toJson(selector)+");if(!e)throw Error('fixture field missing');Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,"+SafeHttp.JSON.toJson(value)+");e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));return true})()");
+        liveTick();
+    }
+    private void verifyFixturePixels(WebView page) throws Exception {
+        Bitmap image=getUiAutomation().takeScreenshot();require(image!=null,"device screenshot available");
+        Rect rect=new Rect();runOnMainSync(()->{int[] xy=new int[2];page.getLocationOnScreen(xy);rect.set(xy[0],xy[1],xy[0]+page.getWidth(),xy[1]+page.getHeight());});
+        require(rect.intersect(0,0,image.getWidth(),image.getHeight()) && rect.width()>100 && rect.height()>100,"fixture viewport framed");
+        java.util.Set<Integer> colors=new java.util.HashSet<>();
+        for(int y=rect.top;y<rect.bottom;y+=5)for(int x=rect.left;x<rect.right;x+=5)colors.add(image.getPixel(x,y));
+        require(colors.size()>8,"native page screenshot is not blank");
+        Bitmap crop=Bitmap.createBitmap(image,rect.left,rect.top,rect.width(),rect.height());
+        File directory=new File(activity.getExternalFilesDir(null),"acceptance");require(directory.isDirectory()||directory.mkdirs(),"fixture screenshot directory");
+        try(FileOutputStream out=new FileOutputStream(new File(directory,"installed-menu-page.png"))){crop.compress(Bitmap.CompressFormat.PNG,100,out);}finally{crop.recycle();image.recycle();}
+        note("MICA_ANDROID_MENU_PIXELS_OK colors="+colors.size()+" pageVisible=true");
+    }
+    private void runCredentialCheck(JsonObject initial) throws Exception {
+        require(initial.getAsJsonArray("credentials").size() == 0 && !initial.get("credentialsLocked").getAsBoolean(),"use a clean test vault");
+        evaluate(chrome,"(()=>{(document.querySelector('[data-testid=translation-return]')||document.querySelector('[data-testid=panel-back]'))?.click();return true})()");
+        for(int i=0;i<3;i++)liveTick();
+        String tabId = invoke("newTab","{\"isPrivate\":false}").getAsString();
+        String origin = "https://feature.mica.example";
+        String confirm = "[data-testid=credential-confirm]", prompt = "[data-testid=credential-prompt]";
+        String fill = "[data-testid=credential-quick-fill]";
+        try {
+            installFeatureFixture(tabId);
+            WebView page = credentialFixture(origin + "/register", "new-password", "fixture-initial");
+            require("true".equals(evaluate(chrome,"!document.querySelector('" + prompt + "')")),"typing must not prompt to save");
+            credentialSubmit(page);
+            await("save confirmation", "!!document.querySelector('" + confirm + "')",5000);
+            credentialAction(page,"[data-testid=credential-dismiss]",false);
+            await("dismissed", "!document.querySelector('" + prompt + "')",5000);
+            require(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("credentials").isEmpty(),"cancel must leave the vault empty");
+
+            page = credentialFixture(origin + "/register-confirm", "new-password", "fixture-initial");
+            credentialSubmit(page);
+            await("save confirmation again", "!!document.querySelector('" + confirm + "')",5000);
+            require(invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("credentials").isEmpty(),"submission is not a save");
+            credentialAction(page,confirm,false);
+            await("saved", "document.querySelector('" + prompt + "')?.textContent.includes('已加密保存到本机')",5000);
+            JsonObject first = invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("credentials").get(0).getAsJsonObject();
+            require(!first.has("password") && (origin + "/").equals(first.get("url").getAsString()),"metadata has no password or deep link");
+            note("MICA_ANDROID_CREDENTIAL_SAVE_OK cancel=true");
+
+            page = credentialFixture(origin + "/login", "current-password", "fixture-updated");
+            await("login hint", "!!document.querySelector('" + fill + "')",8000);
+            credentialSubmit(page);
+            await("update confirmation", "document.querySelector('" + confirm + "')?.textContent.includes('确认更新')",5000);
+            credentialAction(page,confirm,false);
+            await("updated", "document.querySelector('" + prompt + "')?.textContent.includes('密码已更新')",5000);
+            JsonArray after = invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("credentials");
+            require(after.size()==1 && after.get(0).getAsJsonObject().get("id").equals(first.get("id")),"update keeps the original ID");
+
+            page = credentialFixture(origin + "/failed-login", "current-password", "fixture-rejected");
+            evaluate(page,"document.forms[0].onsubmit=e=>{e.preventDefault();window.submits++;document.body.insertAdjacentHTML('beforeend','<p role=alert>Login failed</p>')};true");
+            credentialSubmit(page);
+            awaitPage(page,"window.submits===1 && !!document.querySelector('[role=alert]')",5000);
+            for (int i=0;i<12;i++) liveTick();
+            require("true".equals(evaluate(chrome,"!document.querySelector('" + confirm + "')")),"failed login must not prompt to save");
+
+            page = credentialFixture(origin + "/return", "current-password", "");
+            await("fill on return", "!!document.querySelector('" + fill + "')",8000);
+            require("true".equals(evaluate(page,"document.querySelector('[name=pw]').value===''")),"no unsolicited fill");
+            credentialAction(page,fill,true);
+            awaitPage(page,"document.querySelector('[name=pw]').value==='fixture-updated' && document.querySelector('[name=login]').value==='feature-user' && window.submits===0",5000);
+            note("MICA_ANDROID_CREDENTIAL_RETURN_OK fillSubmit=false saveAfterSubmit=true failedLogin=excluded");
+
+            page = credentialFixture(origin + "/cross-site", "current-password", "");
+            evaluate(page,"document.forms[0].action='https://feature-other.mica.example/login'");
+            JsonObject state = invoke("snapshot","{}").getAsJsonObject();
+            JsonObject args = new JsonObject();
+            args.addProperty("tabId",tabId); args.addProperty("expectedUrl",origin + "/cross-site");
+            args.add("viewportRevision",state.get("viewportRevision")); args.add("id",first.get("id")); args.addProperty("focused",true);
+            for (JsonElement item : state.getAsJsonArray("tabs")) if (tabId.equals(item.getAsJsonObject().get("id").getAsString()))
+                args.add("documentRevision",item.getAsJsonObject().get("documentRevision"));
+            require(invoke("credentialHint",args.toString()).isJsonNull(),"cross-origin form has no hint");
+            reject("fillCredential",args.toString());
+        } finally {
+            try {
+                for (JsonElement v : invoke("snapshot","{}").getAsJsonObject().getAsJsonArray("credentials")) {
+                    JsonObject row = v.getAsJsonObject();
+                    if ((origin + "/").equals(row.get("url").getAsString()) && "feature-user".equals(row.get("username").getAsString()))
+                        removeFeatureCredential(row.get("id").getAsString());
+                }
+            } finally {
+                invoke("closeTab",SafeHttp.JSON.toJson(Map.of("id",tabId)));
+                invoke("switchTab",SafeHttp.JSON.toJson(Map.of("id",initial.get("activeId").getAsString())));
+                cleanupFixtureData();
+            }
+        }
+    }
+    private WebView credentialFixture(String url, String autocomplete, String password) throws Exception {
+        invoke("navigate",SafeHttp.JSON.toJson(Map.of("input",url)));
+        WebView page = awaitFeaturePage("feature.mica.example");
+        awaitPage(page,"location.href===" + SafeHttp.JSON.toJson(url) + " && document.readyState==='complete' && document.body?.innerText.includes('Mica in-memory feature fixture')",10000);
+        runOnMainSync(page::requestFocus);
+        String html = "<form><input name=login autocomplete=username><input name=pw type=password autocomplete=" + autocomplete + ">"
+            + (autocomplete.equals("new-password") ? "<input name=confirm type=password autocomplete=new-password>" : "")
+            + "<button type=submit style='min-width:100px;min-height:48px'>" + (autocomplete.equals("new-password") ? "Register" : "Log in") + "</button></form>";
+        if (credentialTouch) html = "<style>input{display:block;box-sizing:border-box;width:min(360px,96%);height:48px;margin:8px auto;font-size:18px}</style>" + html;
+        evaluate(page,"document.body.insertAdjacentHTML('beforeend'," + SafeHttp.JSON.toJson(html) + ");window.submits=0;document.forms[0].onsubmit=e=>{e.preventDefault();window.submits++;e.target.remove();document.body.insertAdjacentHTML('beforeend','<p>Signed in</p>')};true");
+        if (credentialTouch) {
+            awaitVisible(page);
+            credentialField(page,"login",password.isEmpty() ? "" : "feature-user");
+            if (!password.isEmpty()) {
+                credentialField(page,"pw",password);
+                if (autocomplete.equals("new-password")) credentialField(page,"confirm",password);
+            }
+        } else {
+            evaluate(page,"for(const input of document.forms[0].querySelectorAll('input'))input.value=input.name==='login'?" + (password.isEmpty() ? "''" : "'feature-user'") + ":" + SafeHttp.JSON.toJson(password) + ";document.querySelector('[name=login]').focus()");
+        }
+        return page;
+    }
+
+    private void credentialSubmit(WebView page) throws Exception {
+        runOnMainSync(() -> activity.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(page.getWindowToken(),0));
+        evaluate(page,"document.activeElement.blur();document.querySelector('button[type=submit]').scrollIntoView({block:'center'});true");
+        for (int i=0;i<5;i++) liveTick();
+        credentialTap(credentialBounds(page,"button[type=submit]"));
+    }
+
+    private void credentialField(WebView page,String name,String text) throws Exception {
+        String selector = "input[name=" + name + "]";
+        liveTick();
+        credentialTap(credentialBounds(page,selector));
+        String focused = "location.origin==='https://feature.mica.example' && document.hasFocus() && document.activeElement.matches('" + selector + "')";
+        awaitPage(page,focused,4000);
+        if (credentialIme) {
+            Rect keyboard = awaitCredentialKeyboard(page);
+            require(credentialBounds(page,selector).bottom<=keyboard.top,"keyboard covers " + name);
+        } else {
+            // DOM focus can move before the soft keyboard has rebound to the new editor.
+            InputMethodManager input = activity.getSystemService(InputMethodManager.class);
+            int ready = 0;
+            for (int i=0;i<40 && ready<3;i++) {
+                liveTick();
+                ready = input.isActive(page) && input.isAcceptingText() ? ready+1 : 0;
+            }
+            require(ready==3,"input connection unavailable: " + name);
+        }
+        if (!text.isEmpty()) {
+            // Keep synthetic key events inside this WebView, independent of the user's IME composition mode.
+            KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
+            require(events != null,"fixture requires representable keys");
+            AtomicBoolean sent = new AtomicBoolean();
+            runOnMainSync(() -> {
+                if (!page.hasWindowFocus() || !page.hasFocus() || page.getUrl()==null || !page.getUrl().startsWith("https://feature.mica.example/")) return;
+                for (KeyEvent event : events) page.dispatchKeyEvent(event);
+                sent.set(true);
+            });
+            require(sent.get(),"fixture lost native focus: " + name);
+            try { awaitPage(page,focused + " && document.activeElement.value===" + SafeHttp.JSON.toJson(text),4000); }
+            catch (AssertionError failure) {
+                note("CREDENTIAL_INPUT_FAILED field=" + name + " focused=" + evaluate(page,focused) + " length=" + evaluate(page,"document.querySelector('" + selector + "').value.length"));
+                throw failure;
+            }
+        }
+    }
+
+    // Ignore floating keyboards and hardware suggestion strips. Wait for insets to settle across the animation.
+    private Rect awaitCredentialKeyboard(WebView page) throws InterruptedException {
+        Rect last = new Rect();
+        int stable = 0;
+        for (int i=0;i<50;i++) {
+            liveTick();
+            Rect keyboard = new Rect();
+            runOnMainSync(() -> {
+                WindowInsets insets = page.getRootWindowInsets();
+                if (insets == null || !insets.isVisible(WindowInsets.Type.ime())) return;
+                int height = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                if (height < 100 * page.getResources().getDisplayMetrics().density) return;
+                keyboard.set(activity.getWindowManager().getCurrentWindowMetrics().getBounds());
+                keyboard.top = keyboard.bottom - height;
+            });
+            stable = !keyboard.isEmpty() && last.equals(keyboard) ? stable+1 : 0;
+            if (stable==2) return keyboard;
+            last.set(keyboard);
+        }
+        throw new AssertionError("docked soft keyboard not visible; check hardware keyboard setting");
+    }
+
+    private void credentialAction(WebView page,String selector,boolean checkKeyboard) throws Exception {
+        if (!credentialTouch) { clickShell(selector); return; }
+        if (checkKeyboard) {
+            Rect keyboard = credentialIme ? awaitCredentialKeyboard(page) : null;
+            Rect field = credentialBounds(page,"input:focus"), prompt = credentialBounds(chrome,"[data-testid=credential-prompt]");
+            int gap = field.top - prompt.bottom;
+            require(gap>=0,"credential prompt covers the focused field");
+            if (keyboard!=null) {
+                int clearance = keyboard.top - field.bottom;
+                require(clearance>=0,"IME covers the focused field");
+                note("CREDENTIAL_IME_LAYOUT widthPx=" + keyboard.width() + " heightPx=" + keyboard.bottom + " imePx=" + keyboard.height() + " promptGapPx=" + gap + " fieldGapPx=" + clearance);
+            }
+        }
+        credentialTap(credentialBounds(chrome,selector));
+    }
+
+    // The page and the browser controls are separate WebViews with distinct origins on screen.
+    private Rect credentialBounds(WebView view,String selector) throws Exception {
+        String script = String.format(Locale.ROOT,"""
+            (()=>{const e=document.querySelector(%s), v=visualViewport;
+              if(!e || e.disabled) return null;
+              const r=e.getBoundingClientRect();
+              if(!e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))) return null;
+              return [r.left-v.offsetLeft,r.top-v.offsetTop,r.right-v.offsetLeft,r.bottom-v.offsetTop,v.width];
+            })()
+            """,SafeHttp.JSON.toJson(selector));
+        float[] rect = SafeHttp.JSON.fromJson(evaluate(view,script),float[].class);
+        require(rect!=null && rect[4]>0,"missing or covered control: " + selector);
+        Rect visible = new Rect(), result = new Rect();
+        runOnMainSync(() -> {
+            if (!activity.hasWindowFocus() || !view.isShown()) return;
+            Rect window = activity.getWindowManager().getCurrentWindowMetrics().getBounds();
+            if (window.left!=0 || window.top!=0 || activity.isInMultiWindowMode()) return;
+            int[] xy = new int[2]; view.getLocationOnScreen(xy);
+            float scale = view.getWidth()/rect[4];
+            result.set(Math.round(rect[0]*scale),Math.round(rect[1]*scale),Math.round(rect[2]*scale),Math.round(rect[3]*scale));
+            result.offset(xy[0],xy[1]);
+            view.getWindowVisibleDisplayFrame(visible);
+            if (!visible.intersect(xy[0],xy[1],xy[0]+view.getWidth(),xy[1]+view.getHeight())) visible.setEmpty();
+        });
+        require(!result.isEmpty() && visible.contains(result),"control outside visible WebView: " + selector + " " + result + " in " + visible);
+        return result;
+    }
+
+    private void credentialTap(Rect target) {
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,target.exactCenterX(),target.exactCenterY(),0);
+            try { sendPointerSync(event); } finally { event.recycle(); }
         }
     }
     /** Test APK only: intercept exact reserved fixture hosts, preserving production lifecycle callbacks. */
@@ -985,8 +1538,14 @@ public final class MicaInstrumentation extends Instrumentation {
                                 return new android.webkit.WebResourceResponse("application/javascript","UTF-8",200,"OK",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream("window.micaAdLoaded=true;".getBytes(StandardCharsets.UTF_8)));
                             }
                         }
-                        boolean fixture="https".equals(uri.getScheme()) && ("feature.mica.example".equals(host)||"feature-other.mica.example".equals(host));
-                        String html=fixture ? "<!doctype html><meta charset=utf-8><title>Mica feature fixture</title><body>Mica in-memory feature fixture</body>" : "Blocked by isolated test fixture";
+                        boolean article=(installedAcceptance || translationCheck) && "translation.mica.example.org".equals(host);
+                        boolean fixture="https".equals(uri.getScheme()) && ("feature.mica.example".equals(host)||"feature-other.mica.example".equals(host)||article);
+                        String viewport = credentialTouch ? "<meta name=viewport content='width=device-width,initial-scale=1'>" : "";
+                        String html=fixture ? "<!doctype html><meta charset=utf-8>" + viewport + "<title>Mica feature fixture</title><body>Mica in-memory feature fixture</body>" : "Blocked by isolated test fixture";
+                        if (article) html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Mica translation fixture</title>"
+                            + "<style>body{font:24px sans-serif;color:#172a22;background:#fff;padding:32px}input{display:block}</style><body><main><h1>Mica translation acceptance</h1>"
+                            + "<p>A synthetic article for translation.</p><p>A synthetic article for translation.</p></main>"
+                            + "<form><input value=PRIVATE_FORM><input type=password value=PRIVATE_PASSWORD></form><pre>PRIVATE_CODE</pre><p translate=no>PRIVATE_NO_TRANSLATE</p><p hidden>PRIVATE_HIDDEN</p></body>";
                         if (privacyRequested && fixture) html += "<script src='https://ads.doubleclick.net/fixture.js'></script>";
                         return new android.webkit.WebResourceResponse("text/html","UTF-8",fixture?200:403,fixture?"OK":"Blocked",Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                     }
@@ -1063,28 +1622,183 @@ public final class MicaInstrumentation extends Instrumentation {
         throw new AssertionError("feature webpage assertion timed out");
     }
 
+    private void checkDnsTimeout() throws Exception {
+        java.util.Set<String> requests = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        OkHttpClient client = new OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).addInterceptor(chain -> {
+            requests.add(chain.request().method() + " " + chain.request().url());
+            throw new java.net.SocketTimeoutException("fixture");
+        }).build();
+        try {
+            SafeHttp.encryptedDns(client).lookup("example.com");
+            throw new AssertionError("encrypted resolver must fail closed");
+        } catch (java.net.UnknownHostException expected) {
+            require(SafeHttp.error(expected).contains("未回退") && requests.equals(java.util.Set.of(
+                "POST https://223.5.5.5/dns-query", "POST https://1.12.12.12/dns-query")), "encrypted-only retries");
+            note("NETWORK_DOH_TIMEOUT_OK endpoints=2 network=none");
+        } finally { client.dispatcher().executorService().shutdownNow(); }
+    }
+
+    private JsonObject networkReport(String expected) throws Exception {
+        JsonObject report = invoke("checkNetworkPrivacy", "{}").getAsJsonObject();
+        for (String key : List.of("webView", "management", "downloads"))
+            require(expected.equals(report.get(key).getAsString()), expected + " " + key);
+        require(!report.has("rtc") && !report.has("quicOff") && !report.has("profileId") && !report.has("node"), "bounded report");
+        return report;
+    }
+
+    private void runNetworkCheck() throws Exception {
+        String fixture = "1afa2a31-8034-477f-954a-2299f8953be4";
+        String id = "{\"id\":\"" + fixture + "\"}";
+        boolean verify = "verify".equals(networkStage), connect = "connect".equals(networkStage);
+        networkReport(verify ? "blocked" : "system"); // Wait behind startup profile loading and WebView restoration.
+        JsonObject state = invoke("snapshot", "{}").getAsJsonObject();
+        require(state.getAsJsonArray("tabs").size() == 1 && "mica://newtab".equals(state.getAsJsonArray("tabs").get(0).getAsJsonObject().get("url").getAsString())
+            && state.getAsJsonArray("downloads").isEmpty() && state.getAsJsonObject("settings").get("dns").getAsString().isEmpty(), "empty test profile required");
+        JsonArray profiles = state.getAsJsonArray("profiles");
+        JsonObject status = state.getAsJsonObject("proxy");
+        require(status.get("killSwitch").getAsBoolean() && status.get("dnsProtection").getAsBoolean(), "both protections on");
+        if (!verify) {
+            require(profiles.isEmpty(), "new test profile required");
+            checkDnsTimeout();
+            invoke("settings", "{\"proxyKillSwitch\":false,\"proxyDnsProtection\":false}");
+            JsonObject off = invoke("snapshot", "{}").getAsJsonObject().getAsJsonObject("proxy");
+            require(!off.get("killSwitch").getAsBoolean() && !off.get("dnsProtection").getAsBoolean(), "opt out while disconnected");
+            invoke("settings", "{\"proxyKillSwitch\":true,\"proxyDnsProtection\":true}");
+            String privateTab = state.get("privateAvailable").getAsBoolean() ? invoke("newTab", "{\"isPrivate\":true}").getAsString() : null;
+            // Fixture is in memory; no subscription or external service is contacted.
+            MicaProxy.Profile profile = MicaProxy.parse("proxies:\n  - name: Fixture\n    type: http\n    server: 1.1.1.1\n    port: 443\n", "Network fixture");
+            profile.id = fixture;
+            if (!connect) profile.nodes.get(0).put("server", "127.0.0.1");
+            @SuppressWarnings("unchecked") List<MicaProxy.Profile> items = (List<MicaProxy.Profile>)privateField(activity, "profiles");
+            items.add(profile);
+            if (connect) {
+                invoke("connectProxy", id);
+                JsonObject report = networkReport("proxy");
+                require(report.get("secureDns").getAsBoolean() && report.get("core").getAsBoolean() && report.get("armed").getAsBoolean(), "controller and guard active");
+                reject("settings", "{\"dns\":\"8.8.8.8\"}");
+                Process owned = (Process)privateField(privateField(activity, "proxy"), "process");
+                require(owned != null && owned.isAlive(), "owned core running");
+                owned.destroy();
+                await("core exit blocks requests", "window.__lastNativeSnapshot?.proxy.blocked===true", 10000);
+            } else reject("connectProxy", id);
+            reject("removeProfile", id);
+            if (privateTab != null) invoke("closeTab", "{\"id\":\"" + privateTab + "\"}");
+            note("NETWORK_GUARD private=" + (privateTab != null) + " coreExit=" + connect);
+        } else {
+            require(profiles.size() <= 1 && (profiles.isEmpty() || fixture.equals(profiles.get(0).getAsJsonObject().get("id").getAsString()))
+                && fixture.equals(status.get("profileId").getAsString()), "restart fixture only");
+        }
+        require(networkReport("blocked").get("armed").getAsBoolean(), "guard armed");
+        reject("settings", "{\"proxyKillSwitch\":false}");
+        reject("settings", "{\"dns\":\"8.8.8.8\"}");
+        reject("download", "{\"url\":\"https://network.invalid/file\"}");
+        reject("importProfile", "{\"url\":\"https://network.invalid/sub\"}");
+        reject("checkUpdate", "{}");
+        checkNetworkPanel();
+        if (!verify) return;
+        evaluate(chrome, "window.confirm=()=>false; document.querySelector('[data-testid=proxy-unlock]').click()");
+        require(networkReport("blocked").get("armed").getAsBoolean(), "cancel keeps guard");
+        evaluate(chrome, "window.confirm=()=>true; document.querySelector('[data-testid=proxy-unlock]').click()");
+        await("confirmed unlock", "window.__lastNativeSnapshot?.proxy.blocked===false && !document.querySelector('[data-testid=proxy-unlock]')", 8000);
+        require(!networkReport("system").get("armed").getAsBoolean(), "marker removed");
+        if (!profiles.isEmpty()) invoke("removeProfile", id);
+    }
+
+    private void checkNetworkPanel() throws Exception {
+        await("blocked home", "document.querySelector('[data-testid=start-proxy]')?.textContent.includes('已阻止直连')", 8000);
+        evaluate(chrome, "document.querySelector('[data-testid=start-proxy]').click()");
+        await("network panel", "!!document.querySelector('[data-testid=privacy-check]') && document.querySelector('[data-testid=proxyKillSwitch]').disabled", 5000);
+        evaluate(chrome, "document.querySelector('[data-testid=privacy-check]').click()");
+        await("eight checks", "document.querySelectorAll('.network-checks dt').length===8 && document.querySelectorAll('.network-checks [data-result=ok]').length===4", 8000);
+        require("true".equals(evaluate(chrome, "[...document.querySelectorAll('.network-privacy,.network-item,.proxy-status,.network-checks>div')].every(e=>e.scrollWidth<=e.clientWidth+1)")), "no horizontal overflow");
+        await("transient notices cleared", "!document.querySelector('[role=alert],.toast')", 10000);
+        screenshot("network-" + networkStage);
+        evaluate(chrome, "document.querySelector('.network-checked').scrollIntoView({block:'end'})");
+        screenshot("network-results-" + networkStage);
+    }
+
+    private void runSubscriptionCheck(JsonObject initial) throws Exception {
+        String encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            "trojan://fixture@node.example:443#Safe\ntrojan://fixture@unsafe.example:443?allowInsecure=1#Unsafe".getBytes(StandardCharsets.UTF_8));
+        JsonObject input = new JsonObject(); input.addProperty("format", "base64"); input.addProperty("yaml", encoded);
+        JsonObject result = invoke("importProfile", input.toString()).getAsJsonObject();
+        try {
+            require(result.get("count").getAsInt() == 1 && result.get("excludedUnsafeTls").getAsInt() == 1, "decoded URI filtering");
+            require(!result.toString().contains("fixture") && !result.toString().contains("node.example"), "summary privacy");
+        } finally { invoke("removeProfile", "{\"id\":\"" + result.get("id").getAsString() + "\"}"); }
+        // Generated from synthetic .example nodes by Node crypto and filippo.io/age (scrypt logN=18).
+        for (String mode : List.of("aes", "age")) {
+            boolean aes = mode.equals("aes");
+            input.addProperty("yaml", aes ?
+                "AwMDAwMDAwMDAwMDAwMDA6YtixY6g/lTwNurPnpvdkyemBXr08fhaMSmErEkpw5E2xC7dd2WtcXBHIiv+hmhcCxnWDlaxPUlRo8rl8RXaFB6MytgKQRtAOWA6kLLKQUV" :
+                "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCB2MFZIN0NYTXNBYlRhT1RNWmtOL05RIDE4CnBTL2d1MHo3WHRmYWdXSElCeVRvbWRzc1pRYUxRdXNObzFUWmJxWmdsUlEKLS0tIGlpVDZUNjBKcmtYOGE3ZUh2WVMyd2Rkb2F1b3Q4T0JkTjc5VU9mR0JQRG8KfhPFh3Vm64t9vTmqkedoDa6lhNKKv/+BsC/7fuC12rQNSz/9neyjK+y7Nng17u7cZ4ouUurVpO15qJUbqY/oERXxdA==");
+            input.addProperty("format", mode); input.addProperty("password", "invalid-test-secret");
+            reject("importProfile", input.toString());
+            input.addProperty("password", aes ? "local fixture only" : "synthetic-fixture");
+            JsonObject imported = invoke("importProfile", input.toString()).getAsJsonObject();
+            try {
+                require(imported.get("count").getAsInt() == 1 && !imported.has("password"), "encrypted subscription import");
+                note("SUBSCRIPTION_FORMAT_OK " + mode);
+            } finally { invoke("removeProfile", "{\"id\":\"" + imported.get("id").getAsString() + "\"}"); }
+        }
+        require(invoke("snapshot", "{}").getAsJsonObject().getAsJsonArray("profiles").size() == initial.getAsJsonArray("profiles").size(), "failed import does not persist");
+    }
+
+    // The only live test input is a one-shot pipe inside the isolated debug
+    // application's private cache. Neither argument nor log contains a secret.
+    private JsonObject readLivePipe() throws Exception {
+        require(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".dev"), "debug test package required");
+        File pipe = new File(activity.getCacheDir(), "mica-live.fifo");
+        require(android.system.OsConstants.S_ISFIFO(android.system.Os.lstat(pipe.getPath()).st_mode), "private FIFO required");
+        java.io.FileDescriptor fd = android.system.Os.open(pipe.getPath(), android.system.OsConstants.O_RDONLY | android.system.OsConstants.O_NONBLOCK | android.system.OsConstants.O_NOFOLLOW, 0);
+        try {
+            require(android.system.OsConstants.S_ISFIFO(android.system.Os.fstat(fd).st_mode), "private FIFO required");
+            byte[] data = new byte[16384]; int used = 0;
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (used < data.length && System.nanoTime() < end) {
+                try { used += android.system.Os.read(fd, data, used, data.length - used); }
+                catch (android.system.ErrnoException ex) { if (ex.errno != android.system.OsConstants.EAGAIN) throw ex; }
+                if (used > 0 && data[used - 1] == '\n') {
+                    String request = new String(data, 0, used, StandardCharsets.UTF_8);
+                    java.util.Arrays.fill(data, (byte) 0);
+                    return SafeHttp.JSON.fromJson(request, JsonObject.class);
+                }
+                liveTick();
+            }
+            throw new AssertionError("test input unavailable");
+        } finally { android.system.Os.close(fd); pipe.delete(); }
+    }
+
     /** Opt-in only. No subscription, node, controller response or trace body is ever sent to instrumentation output. */
     private void runLiveProxy(JsonObject initial) throws Exception {
         String originalTab = initial.get("activeId").getAsString(), testTab = null, profileId = null;
         JsonObject summary = null;
         List<String> testDownloads = new ArrayList<>();
-        boolean attempted = false, passed = false;
+        boolean attempted = false, passed = false, switched = false;
         try {
             liveStep = "import";
-            require(liveSubscription != null && !liveSubscription.isBlank(), "live subscription argument is required");
             require(!initial.getAsJsonObject("proxy").get("enabled").getAsBoolean(), "live test needs a disconnected application proxy");
-            JsonObject payload = new JsonObject(); payload.addProperty("name", "Private subscription test"); payload.addProperty("url", liveSubscription);
+            JsonObject payload = new JsonObject(); payload.addProperty("name", "Private subscription test");
+            if (livePipe) {
+                JsonObject request = readLivePipe();
+                liveSubscription = request.get("url").getAsString();
+                payload.addProperty("password", request.get("password").getAsString());
+            }
+            require(liveSubscription != null && liveSubscription.startsWith("https://"), "live subscription argument is required");
+            payload.addProperty("url", liveSubscription);
             try { summary = liveInvoke("importProfile", payload.toString()).getAsJsonObject(); }
             catch (LiveBridgeFailure error) { liveStep = error.phase; throw error; }
-            finally { payload.remove("url"); liveSubscription = null; }
+            finally { payload.remove("url"); payload.remove("password"); liveSubscription = null; }
             profileId = summary.get("id").getAsString(); require(testId(profileId), "live import returns a test profile id");
             JsonArray nodes = summary.getAsJsonArray("nodes"); int count = summary.get("count").getAsInt();
             require(nodes != null && count > 0 && nodes.size() == count, "live profile summary has nodes and count");
             note("LIVE_IMPORT_OK count=" + count + " excludedUnsafeTls=" + (summary.has("excludedUnsafeTls") ? summary.get("excludedUnsafeTls").getAsInt() : 0));
             liveStep = "start";
             require(initial.getAsJsonObject("proxy").get("coreAvailable").getAsBoolean(), "live proxy core is available");
+            liveStep = "new-tab";
             testTab = liveInvoke("newTab", "{}").getAsString(); require(testId(testTab), "live tab id is valid");
             liveInvoke("disconnectProxy", "{}");
+            liveStep = "attach";
             // Attach a fresh, disposable native page before disabling its cache. Never clear another tab's cache or history.
             JsonObject setup = new JsonObject(); setup.addProperty("input", "https://example.com/?mica_live_setup=" + UUID.randomUUID());
             liveInvoke("navigate", setup.toString());
@@ -1099,8 +1813,9 @@ public final class MicaInstrumentation extends Instrumentation {
                 try {
                     liveStep = "start"; note("LIVE_ATTEMPT index=" + index + " stage=start");
                     JsonObject chosen = new JsonObject(); chosen.addProperty("profileId", profileId); chosen.addProperty("node", selected);
-                    liveStep = "select"; liveInvoke("selectNode", chosen.toString());
-                    liveStep = "connect"; chosen.addProperty("id", profileId); liveInvoke("connectProxy", chosen.toString()); chosen.remove("node");
+                    boolean switching = liveInvoke("snapshot", "{}").getAsJsonObject().getAsJsonObject("proxy").get("enabled").getAsBoolean();
+                    liveStep = switching ? "switch" : "connect";
+                    liveInvoke(switching ? "selectNode" : "connectProxy", chosen.toString());
                     liveStep = "connected-snapshot"; JsonObject connected = liveInvoke("snapshot", "{}").getAsJsonObject().getAsJsonObject("proxy");
                     require(connected.get("enabled").getAsBoolean() && profileId.equals(connected.get("profileId").getAsString()), "live application proxy is enabled for the test profile");
                     liveStep = "controller-init"; controller = new LiveController(activity);
@@ -1125,17 +1840,16 @@ public final class MicaInstrumentation extends Instrumentation {
                     require(afterDownload.routed || controller.routeObserved, "live downloader has a selected-node connection");
                     controller.requireSelected(selected);
                     note("LIVE_DOWNLOAD_OK index=" + index + " type=" + type + " savedContentValid=true sameProxyIp=true selectorSelected=true trafficIncreased=true");
+                    if (switching) { switched = true; note("LIVE_SWITCH_OK"); }
                     passed = true;
                 } catch (Exception | AssertionError error) {
                     note("LIVE_ATTEMPT_FAILED index=" + index + " stage=" + liveStep + " errorType=" + errorKind(error));
                 } finally {
                     if (controller != null) controller.close();
-                    // A failed candidate is never left installed while the next candidate is tried.
-                    liveInvoke("disconnectProxy", "{}");
                 }
-                if (passed) break;
+                if (switched || count == 1) break;
             }
-            require(attempted && passed, "no tested subscription node completed real WebView and download routing");
+            require(attempted && passed && (count == 1 || switched), "node routing or switch not verified");
         } finally {
             liveSubscription = null; if (summary != null) summary.remove("nodes");
             boolean disconnected = false, profileRemoved = profileId == null, tabsRestored = testTab == null, downloadsRemoved = true, jsCleared = false;
@@ -1160,6 +1874,7 @@ public final class MicaInstrumentation extends Instrumentation {
             try { evaluate(chrome, "(()=>{delete window.__micaLiveReply;delete window.__nativeTest;delete window.__lastNativeSnapshot;return true})()"); jsCleared = true; }
             catch (Exception | AssertionError ignored) { }
             note("LIVE_CLEANUP disconnected=" + disconnected + " profileRemoved=" + profileRemoved + " testDownloadsRemoved=" + downloadsRemoved + " testTabClosed=" + tabsRestored + " temporaryJsCleared=" + jsCleared);
+            if (livePipe && BuildConfig.DEBUG) runOnMainSync(() -> activity.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             if (!(disconnected && profileRemoved && downloadsRemoved && tabsRestored && jsCleared)) { liveStep = "cleanup"; throw new AssertionError("live cleanup did not finish"); }
         }
     }
@@ -1171,7 +1886,7 @@ public final class MicaInstrumentation extends Instrumentation {
     private JsonElement liveInvoke(String action, String payload) throws Exception {
         try {
             // The URL exists only in this lexical payload long enough for the real bridge to serialize it.
-            evaluate(chrome, "(()=>{window.__micaLiveReply=null;const action=" + SafeHttp.JSON.toJson(action) + ";const payload=" + payload + ";const request=mica.invoke(action,payload);if(action==='importProfile')payload.url='';request.then(value=>window.__micaLiveReply={ok:true,value},error=>{const message=error&&typeof error.message==='string'?error.message:'';const phase=action==='importProfile'?(/Clash|YAML|proxies|Base64|provider|节点|订阅需包含/.test(message)?'parse':'import'):'bridge';window.__micaLiveReply={ok:false,phase}});return true})()");
+            evaluate(chrome, "(()=>{window.__micaLiveReply=null;const action=" + SafeHttp.JSON.toJson(action) + ";const payload=" + payload + ";const request=mica.invoke(action,payload);if(action==='importProfile'){payload.url='';payload.password=''}request.then(value=>window.__micaLiveReply={ok:true,value},error=>{const message=error&&typeof error.message==='string'?error.message:'';const phase=action==='importProfile'?(/Clash|YAML|proxies|Base64|provider|节点|订阅需包含/.test(message)?'parse':'import'):'bridge';window.__micaLiveReply={ok:false,phase}});return true})()");
             await("live native operation", "window.__micaLiveReply!==null", 95000);
             JsonObject reply = SafeHttp.JSON.fromJson(evaluate(chrome, "window.__micaLiveReply"), JsonObject.class);
             if (!reply.get("ok").getAsBoolean()) throw new LiveBridgeFailure("parse".equals(reply.get("phase").getAsString()) ? "parse" : "import".equals(reply.get("phase").getAsString()) ? "import" : "bridge");
@@ -1225,7 +1940,15 @@ public final class MicaInstrumentation extends Instrumentation {
                 JsonObject item = entry.getAsJsonObject(); if (!id.equals(item.get("id").getAsString())) continue;
                 String status = item.get("status").getAsString();
                 if ("completed".equals(status)) return item;
-                if ("failed".equals(status) || "paused".equals(status)) throw new AssertionError("live trace download failed");
+                if ("failed".equals(status) || "paused".equals(status)) {
+                    String detail = item.has("error") ? item.get("error").getAsString() : "";
+                    java.util.regex.Matcher http = java.util.regex.Pattern.compile("HTTP (\\d{3})").matcher(detail);
+                    String reason = "paused".equals(status) ? "paused" : http.find() ? "http-" + http.group(1) :
+                        detail.contains("长度") ? "length" : detail.contains("TLS") ? "tls" : detail.contains("解析") ? "dns" :
+                        detail.contains("Range") ? "range" : detail.contains("编码") ? "encoding" : detail.contains("超时") ? "timeout" : "other";
+                    note("LIVE_DOWNLOAD_FAILURE reason=" + reason);
+                    throw new AssertionError("live trace download failed");
+                }
             }
             liveTick();
         }
@@ -1372,7 +2095,7 @@ public final class MicaInstrumentation extends Instrumentation {
             String t2 = migStash(SafeHttp.JSON.toJson(onlySettings));
             JsonObject p2 = new JsonObject(); p2.addProperty("token",t2); p2.add("categories",SafeHttp.JSON.toJsonTree(List.of("settings")));
             JsonObject r2 = invoke("applyBackup",p2.toString()).getAsJsonObject();
-            require(r2.get("settingsRestored").getAsBoolean() && r2.get("settingsError").getAsString().isEmpty(),"settings-only restore succeeded");
+            require(r2.get("settingsRestored").getAsBoolean() && (!r2.has("settingsError") || r2.get("settingsError").isJsonNull()),"settings-only restore succeeded");
             JsonObject s2 = migSummary();
             require(s2.get("bRev").getAsLong()==s.get("bRev").getAsLong() && s2.get("hRev").getAsLong()==s.get("hRev").getAsLong()
                 && s2.get("qRev").getAsLong()==s.get("qRev").getAsLong() && "light".equals(s2.get("theme").getAsString()),"selective settings did not rewrite lists");
@@ -1448,7 +2171,7 @@ public final class MicaInstrumentation extends Instrumentation {
             runOnMainSync(() -> { try { startedField.setLong(activity, fiveMinutesAgo); } catch (Exception e) { throw new IllegalStateException(e); } });
             require(clickDocumentsFile(exportedName,25000),"expired picker test clicks the exported file");
             JsonObject expiredReply = migAwaitAsync(30000);
-            require(!expiredReply.get("ok").getAsBoolean() && expiredReply.get("error").getAsString().contains("过期"),"over-five-minute picker result rejected as expired");
+            require(!expiredReply.get("ok").getAsBoolean() && expiredReply.has("code") && expiredReply.get("code").getAsString().equals("STALE_DOCUMENT"),"over-five-minute picker result rejected as expired");
             require(migSummary().get("b").getAsInt()==59,"expired selection wrote no records");
             note("MIGRATION_PICKER_EXPIRED_OK rejected=true unchanged=true");
 
@@ -1668,7 +2391,7 @@ public final class MicaInstrumentation extends Instrumentation {
         return (String) stash.invoke(selection,raw,System.currentTimeMillis());
     }
     private void migStartAsync(String action, String payload) throws Exception {
-        evaluate(chrome,"(()=>{window.__migAsync=null;mica.invoke("+SafeHttp.JSON.toJson(action)+","+payload+").then(v=>{window.__migAsync={ok:true,value:v===undefined?null:v}},e=>{window.__migAsync={ok:false,error:String(e&&e.message||e)}});return true})()");
+        evaluate(chrome,"(()=>{window.__migAsync=null;mica.invoke("+SafeHttp.JSON.toJson(action)+","+payload+").then(v=>{window.__migAsync={ok:true,value:v===undefined?null:v}},e=>{window.__migAsync={ok:false,error:String(e&&e.message||e),code:String(e&&e.code||'')}});return true})()");
     }
     private JsonObject migAwaitAsync(long timeoutMs) throws Exception {
         await("async picker bridge reply","window.__migAsync!==null",timeoutMs);

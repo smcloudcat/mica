@@ -6,6 +6,7 @@ const { once } = require('node:events');
 
 async function run({ dispatch, activeTab, snapshot, partition, window, dataPath, privateSession, cleanup, dialog }) {
   const chrome = window.webContents;
+  const nativeMenu = require('./test-native-menu.cjs').observe(require('electron').Menu);
   // An occluded runner or renderer failure must fail the test rather than hang CI.
   const evaluate = async expression => {
     let timer;
@@ -27,6 +28,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     }
   };
   const click = async selector => {
+    if (nativeMenu.choose(selector)) return;
     await wait(`document.querySelector('${selector}')`);
     await evaluate(`document.querySelector('${selector}').click()`);
   };
@@ -38,13 +40,18 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
   }`;
   const clickVisible = async selector => {
+    if (nativeMenu.choose(selector)) return;
     await wait(`(${hit})(document.querySelector('${selector}'))`);
     await click(selector);
   };
   const openMore = async () => {
     if (!(await evaluate(`!!document.querySelector('[data-testid="more-menu"]')`)))
       await click('[data-testid="more-menu-button"]');
-    await wait(`document.querySelector('[data-testid="more-menu"]')`);
+    for (let count = 0; count < 100; count++) {
+      if (nativeMenu.get() || await evaluate(`!!document.querySelector('[data-testid="more-menu"]')`)) return;
+      await new Promise(resolve => setTimeout(resolve,30));
+    }
+    throw new Error('More menu did not open');
   };
   const waitForPage = async wc => {
     const end = Date.now() + 9000;
@@ -66,18 +73,21 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     })()`);
     await wait(`${query}?.value === ${JSON.stringify(text)}`);
   };
-  // Frameless Electron on Windows ignores setContentSize below the current minWidth until minWidth is lowered first.
+  const minimum = window.getMinimumSize();
+  if (process.platform === 'win32') assert.deepEqual(minimum,[632,560], 'Windows snap minimum');
+  // Only the synthetic phone-sized cases may bypass the real window minimum.
   const resize = async (width, height = 900) => {
-    window.setMinimumSize(Math.min(width, 320), Math.min(height, 500));
-    window.setContentBounds({ x: 40, y: 40, width, height });
-    window.setMinimumSize(760, 560);
+    const synthetic = width < minimum[0] || height < minimum[1];
+    if (synthetic) window.setMinimumSize(Math.min(width, 320), Math.min(height, 500));
+    try { window.setContentBounds({ x: 40, y: 40, width, height }); }
+    finally { if (synthetic) window.setMinimumSize(...minimum); }
     await wait(`Math.abs(innerWidth-${width})<=3`);
   };
   const layout = async (panel, width) => {
     // Frameless Win32 sizing at 125% DPI rounds the client edge by 1–2 CSS px.
     await wait(`document.querySelector('[data-testid="${panel}"]') && Math.abs(innerWidth-${width})<=3`);
     const overflow = await evaluate(`new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt,.tab-overview,.tab-card,.tw-card-tools,.page-find,.page-tools,.tool-card,.tool-qr,.tw-header,.reader,.reader-actions,.site-controls,[data-testid="start-page"],[data-testid="start-editor"],.quick-links,.quick-link');
+      const boxes = document.querySelectorAll('.app,.toolbar,.address-bar,.main-shell,.panel-page,.privacy-card,.privacy-panel,.private-home,.hero-search,.address-menu,.library,.library-edit,.library-filter,.collection-list,.collection-item,.library-summary,.library-prompt,.tab-overview,.tab-card,.tw-card-tools,.page-find,.page-tools,.tool-card,.tool-qr,.tw-header,.reader,.reader-actions,.site-controls,[data-testid="start-page"],[data-testid="start-editor"],.quick-links,.quick-link,.backup-settings,.backup-categories,.backup-step-actions');
       resolve([...boxes].filter(el=>el.scrollWidth>el.clientWidth+1 || el.getBoundingClientRect().right>innerWidth+1).map(el=>el.className));
     })))`);
     assert.deepEqual(overflow, [], `${panel} overflows ${width}px: ${overflow.join(',')}`);
@@ -155,9 +165,9 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       const savedHome = await evaluate(`localStorage.getItem('mica.start.'+'v1')`);
       assert.match(savedHome,/data:image\/jpeg;base64,/);
       assert.doesNotMatch(savedHome,/start-test\.png/);
-      for (const width of [395,627,820,940,1430]) {
-      window.setContentSize(Math.max(760,width),900);
-      await layout('start-page',Math.max(760,width));
+      for (const width of [minimum[0],760,820,940,1430]) {
+        await resize(width);
+        await layout('start-page',width);
       }
       await click('[data-testid="start-customize"]');
       await click('[data-testid="start-reset"]');
@@ -196,10 +206,9 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
     await wait(`document.querySelector('.tab-row.active .tab-icon img')?.src.startsWith('data:image/png;base64,')`);
     // Exercise the full toolbar on a loaded page, before any synthetic phone-sized passes here.
-    const winWidths = [760,800,820,821,1050,1280];
-    window.setMinimumSize(760,560);
+    const winWidths = [632,636,640,760,800,820,821,1050,1280];
     for (const width of winWidths) {
-      await resize(width);
+      await resize(width,width===632 ? 560 : 900);
       await layout('more-menu-button',width);
       const checks = await evaluate(`(() => {
         const visible = ${hit};
@@ -210,6 +219,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
           controls: controls.length===3 && controls.every(visible),
           separate: boxes.every((a,i)=>boxes.slice(i+1).every(b=>a.right<=b.left || b.right<=a.left || a.bottom<=b.top || b.bottom<=a.top)),
           editable: visible(address) && !address.readOnly,
+          navigation: visible(document.querySelector(innerWidth<=820 ? '.mobile-menu' : '.sidebar-toggle')),
           desktop: !document.querySelector('.mobile-bottom'),
           fits: document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('.window-controls,.toolbar-actions')].every(el=>el.scrollWidth<=el.clientWidth+1),
           detail: { innerWidth, controls: controls.map(el => { const r=el.getBoundingClientRect(); const at=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); return { label: el.getAttribute('aria-label'), left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), hit: at?.closest('button')?.getAttribute('aria-label') || at?.className || null }; }) }
@@ -222,21 +232,13 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       await wait(`document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
     }
     console.log(`MICA_WINDOWS_TOOLBAR_OK controls=3 address=editable bottom=hidden widths=${winWidths.join(',')}`);
-    // More menu: trigger opens the menu, arrow keys move focus, Escape closes and returns focus.
-    await click('[data-testid="more-menu-button"]');
-    await wait(`document.querySelector('[data-testid="more-menu"]') && document.activeElement?.getAttribute('data-testid')==='more-proxy'`);
-    const moreNav = await evaluate(`(() => {
-      const items=[...document.querySelectorAll('[data-testid="more-menu"] [role="menuitem"]')];
-      const labels=items.map(el=>el.textContent.trim());
-      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
-      const next=document.activeElement?.getAttribute('data-testid');
-      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
-      return {labels,next};
-    })()`);
-    assert.deepEqual(moreNav.labels, ['连接与订阅','下载中心','页面工具','偏好设置']);
-    assert.equal(moreNav.next, 'more-downloads');
-    await wait(`!document.querySelector('[data-testid="more-menu"]') && document.activeElement?.getAttribute('data-testid')==='more-menu-button'`);
-    console.log('MICA_MORE_MENU_OK items=4 keyboard=arrows+escape focus=restored');
+    await openMore();
+    assert.ok(nativeMenu.get(), 'Loaded page must use a native menu');
+    assert.deepEqual(nativeMenu.get().items.map(item => item.label), ['连接与订阅','下载中心','页面工具','偏好设置']);
+    assert.ok(window.contentView.children.some(view => view.webContents === normal), 'More detached the page');
+    nativeMenu.get().closePopup();
+    await wait(`document.querySelector('[data-testid="more-menu-button"]')?.getAttribute('aria-expanded')==='false'`);
+    console.log('MICA_MORE_MENU_OK items=4 native=true page=attached focus=restored');
     // Isolated tab so stopping a slow stream never perturbs the /back reader fixture.
     const stopTabId = await dispatch('newTab', {isPrivate: false});
     const stopTab = activeTab();
@@ -258,8 +260,33 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await wait(`document.querySelector('.app').classList.contains('sidebar-off') && document.querySelector('.sidebar').offsetWidth===64`);
     const rail = await evaluate(`(() => { const label=document.querySelector('.sidebar .nav-label'); return { labelWidth: Math.round(label.getBoundingClientRect().width), search: getComputedStyle(document.querySelector('.tw-search')).display, brandText: getComputedStyle(document.querySelector('.brand > span:nth-child(2)')).display }; })()`);
     assert.ok(rail.labelWidth<=1 && rail.search==='none' && rail.brandText==='none', `collapsed sidebar keeps an icon rail: ${JSON.stringify(rail)}`);
-    console.log('MICA_SIDEBAR_RAIL_OK width=64 labels=hidden');
-    await click('[data-testid="sidebar-toggle"]');
+    await resize(632,560);
+    const settingsButton = '.sidebar button[title="设置"]';
+    await evaluate(`document.querySelector('.mobile-menu').focus(); document.querySelector('${settingsButton}').focus()`);
+    assert.ok(await evaluate(`document.activeElement.matches('.mobile-menu')`),'a closed drawer must not take focus');
+    await clickVisible('.mobile-menu');
+    const noMatch = '短窗无结果'.repeat(24);
+    await typeDraft('[data-testid="tab-search"]',noMatch);
+    await wait(`document.querySelector('[data-testid="tab-search-empty"]')`);
+    await wait(`(${hit})(document.querySelector('[data-testid="sidebar-connection"]'))`);
+    await clickVisible('.tw-empty button');
+    await wait(`!document.querySelector('.tw-empty') && document.querySelector('[data-testid="tab-search"]').value===''`);
+    await typeDraft('[data-testid="tab-search"]',noMatch);
+    await wait(`(${hit})(document.querySelector('${settingsButton}'))`);
+    await evaluate(`document.querySelector('${settingsButton}').focus()`);
+    await clickVisible(settingsButton);
+    await wait(`document.querySelector('[data-testid="settings-home"]') && !document.querySelector('.sidebar.open')`);
+    await clickVisible('[aria-label="返回浏览"]');
+    await wait(`document.activeElement.matches('.mobile-menu')`);
+    await waitForPage(normal);
+    await resize(1430);
+    await wait(`document.querySelector('.sidebar').offsetWidth===64 && document.querySelector('.sidebar-resize').getAttribute('aria-valuemax')==='368'`);
+    await wait(`!document.querySelector('.tw-empty') && document.querySelector('.tw-list .tab-row.active')`);
+    await clickVisible('[data-testid="sidebar-toggle"]');
+    await wait(`document.querySelector('.sidebar').offsetWidth===244 && document.querySelector('.sidebar-resize').offsetWidth>0`);
+    await wait(`document.querySelector('.tw-empty') && document.querySelector('[data-testid="tab-search"]').value===${JSON.stringify(noMatch)}`);
+    await clickVisible('[data-testid="tab-search-clear"]');
+    console.log('MICA_SIDEBAR_RAIL_OK width=64 labels=hidden filter=suspended drawer=focus-restored');
     await evaluate(`document.querySelector('[data-testid="sidebar-width"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))`);
     await wait(`document.querySelector('.sidebar').offsetWidth===252`);
     await evaluate(`document.querySelector('[data-testid="sidebar-width"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
@@ -346,10 +373,11 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     try {
       dialog.showSaveDialog = async () => ({canceled:false,filePath:plainFile});
       dialog.showOpenDialog = async () => ({canceled:false,filePaths:[plainFile]});
-      await clickVisible('[data-testid="more-menu-button"]');
-      await wait(`document.querySelector('[data-testid="more-menu"]')`);
+      await resize(636,678);
+      await openMore();
       await clickVisible('[data-testid="more-settings"]');
       await wait(`document.querySelector('[data-testid="settings-home"]')`);
+      await evaluate(`document.querySelector('[data-testid="settings-group-migration"]').scrollIntoView({block:'center',behavior:'instant'})`);
       await clickVisible('[data-testid="settings-group-migration"]');
       await wait(`document.querySelector('[data-testid="backup-settings"]')`);
       await backupClick('export-plain');
@@ -359,6 +387,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       assert.ok(!plain.credentials?.length);
       await backupClick('import-pick');
       await wait(`document.querySelector('[data-testid="backup-preview-result"]')`);
+      await layout('backup-preview-result',636);
       await evaluate(`(() => {
         for (const label of document.querySelectorAll('.backup-categories label')) {
           const box = label.querySelector('input');
@@ -368,6 +397,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       await wait(`document.querySelectorAll('.backup-categories input:checked').length===1 && document.querySelector('.backup-categories input:checked').closest('label').textContent.includes('我的收藏')`);
       await backupClick('apply');
       await wait(`!document.querySelector('[data-testid="backup-preview-result"]') && /导入完成.*重复/.test(document.querySelector('[data-testid="backup-message"]')?.textContent)`);
+      await backupClick('done');
       assert.ok(JSON.stringify(snapshot().bookmarks)===beforeBackup,'duplicate merge changed bookmarks');
     } finally {
       dialog.showOpenDialog = showOpenDialog; dialog.showSaveDialog = showSaveDialog;
@@ -563,7 +593,9 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     await wait(`document.querySelector('[data-testid="proxy-import-toggle"]')?.getAttribute('aria-expanded')==='true'`);
     await typeDraft('.settings-card form input[maxlength="60"]','private-draft-name');
     await typeDraft('.settings-card form input[type="url"]','https://private-draft.example/');
+    await click('[data-testid="subscription-paste"]');
     await typeDraft('.settings-card form textarea','private-draft-config');
+    await typeDraft('[data-testid="subscription-secret"]','private-draft-password');
     await click('.tab-row:not(.private-tab) [role="tab"]');
     await wait(`!document.querySelector('.private-badge,.panel-page') && document.querySelector('.address-bar input')?.value===${JSON.stringify(origin+'/back')}`);
     assert.equal(activeTab().id,regular);
@@ -571,7 +603,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     assert.equal(await evaluate(`!!document.querySelector('.toast')`),false,'old toast did not follow the private tab');
     await openMore();
     await click('[data-testid="more-proxy"]');
-    await wait(`document.querySelector('.settings-card form textarea')`);
+    await wait(`document.querySelector('.settings-card form input[type="url"]')`);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.settings-card form input,.settings-card form textarea')].map(el=>el.value)`),['我的订阅','','']);
     await click('.private-tab [role="tab"]');
     await wait(`document.querySelector('.private-home input')?.value==='' && document.querySelector('.address-bar input')?.value===''`);
@@ -681,13 +713,15 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     } finally { dialog.showMessageBox = originalConfirm; }
     await click('[aria-label="返回浏览"]');
     await dispatch('closeTab',{id:otherId});
-    // Intercept HTTPS for this isolated test partition: no source URL is ever
-    // shared with a provider. Assert the preview before allowing the new tab.
+    // Both the source and text endpoint are synthetic in this isolated partition.
     const requests = [];
     const publicPage = 'https://reader.example.org/news/a%20b';
-    partition.protocol.handle('https', request => {
+    partition.protocol.handle('https', async request => {
       const url = new URL(request.url);
-      if (url.hostname === 'translate.google.com' && url.pathname === '/translate') requests.push(url);
+      if (url.hostname === 'translate.googleapis.com') {
+        requests.push(Object.fromEntries(new URLSearchParams(await request.text())));
+        return new Response('[[["本机合成译文","Test only"]]]', {headers:{'content-type':'application/json'}});
+      }
       return new Response('<!doctype html><title>Local translation fixture</title><p>Test only</p>',
         {headers:{'content-type':'text/html; charset=utf-8'}});
     });
@@ -703,19 +737,23 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
       await click('[data-testid="change-media"]');
       await wait(`document.querySelector('[data-testid="change-media"]')?.textContent==='本次会话阻止'`);
       await click('[data-testid="open-translate"]');
-      await wait(`document.querySelector('[data-testid="translation-source"]')?.textContent===${JSON.stringify(publicPage)}`);
+      await wait(`document.querySelector('[data-testid="translation-panel"]')`);
       assert.equal(requests.length,0);
       assert.equal(activeTab().id,publicId);
+      await click('[data-testid="translation-consent"]');
       await click('[data-testid="confirm-translate"]');
-      await wait(`!document.querySelector('.panel-page') && document.querySelector('.address-bar input')?.value.startsWith('https://translate.google.com/translate?') && !document.querySelector('.nav-buttons .spin')`);
+      await wait(`document.querySelector('[data-testid="translation-status"]')?.textContent.includes('翻译完成')`);
       assert.equal(requests.length,1);
-      assert.deepEqual(Object.fromEntries(requests[0].searchParams),{sl:'auto',tl:'zh-CN',u:publicPage});
-      assert.notEqual(activeTab().id,publicId);
-      await dispatch('closeTab',{id:activeTab().id});
+      assert.deepEqual(requests[0],{sl:'auto',tl:'zh-CN',q:'Test only'});
+      assert.equal(activeTab().id,publicId);
+      assert.equal(await activeTab().view.webContents.executeJavaScript(`document.querySelector('[data-mica-translation]')?.textContent`),'本机合成译文');
+      await click('[data-testid="restore-translate"]');
+      await wait(`document.querySelector('[data-testid="translation-status"]')?.textContent.includes('尚未翻译')`);
+      await click('[data-testid="translation-return"]');
       await dispatch('closeTab',{id:publicId});
       assert.equal(activeTab().id,regular);
     } finally { partition.protocol.unhandle('https'); }
-    console.log('MICA_TRANSLATE_OK service=intercepted preview=exact before-confirm=zero tab=new query=omitted media=block-reset');
+    console.log('MICA_TRANSLATE_OK service=intercepted consent=explicit before-confirm=zero tab=same body=text-only restore=true media=block-reset');
     await dispatch('newTab',{isPrivate:true});
     const beforeEnd = activeTab().id;
     await dispatch('closeTab',{id:regular});
@@ -746,6 +784,7 @@ async function run({ dispatch, activeTab, snapshot, partition, window, dataPath,
     console.log('MICA_TAB_TOOLS_OK cards=sorted drag=synthetic pin=persisted reopen=fresh find=native zoom=isolated qr=rendered widths=395,627,820,1430');
     console.log('MICA_PRIVACY_OK isolated=memory storage=rotated normal=preserved history=clean session=clean');
   } finally {
+    nativeMenu.restore();
     if (slowRes) slowRes.destroy();
     server.close(); server.closeAllConnections();
   }

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Pure, copy-on-success operations shared by restored and newly created records. */
 final class BrowserLibrary {
@@ -23,6 +24,8 @@ final class BrowserLibrary {
     static final int MAX_SEARCH_QUERIES = 500;
     static final int MAX_VISITS = 100000;
     private static final long MAX_TIME = 8640000000000000L;
+    private static final Pattern QUERY_CONTROLS = Pattern.compile("[\\p{Cc}\u202a-\u202e\u2066-\u2069]");
+    private static final Pattern QUERY_WHITESPACE = Pattern.compile("\\s+");
     private BrowserLibrary() {}
 
     private static long integer(JsonElement value) {
@@ -32,7 +35,7 @@ final class BrowserLibrary {
         throw new IllegalArgumentException("记录编号或时间无效");
     }
     static void checkRevision(JsonObject payload, long current) {
-        if (integer(payload.get("revision")) != current) throw new IllegalStateException("列表已更新，请重新选择");
+        if (integer(payload.get("revision")) != current) throw new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"列表已更新，请重新选择");
     }
     private static String text(JsonObject row, String name, int max, boolean required) {
         JsonElement value = row.get(name);
@@ -62,11 +65,13 @@ final class BrowserLibrary {
                 return next;
             }
         }
-        throw new IllegalArgumentException("收藏不存在");
+        throw ActionErrors.invalid(ActionErrors.Code.STALE_DOCUMENT,"收藏不存在");
     }
     static List<Map<String,Object>> merge(List<Map<String,Object>> current, JsonElement rows) {
-        if (rows == null || !rows.isJsonArray() || rows.getAsJsonArray().size() == 0 || current.size() + rows.getAsJsonArray().size() > MAX_BOOKMARKS)
-            throw new IllegalArgumentException("请选择有效收藏，合计最多 2,000 条");
+        if (rows == null || !rows.isJsonArray() || rows.getAsJsonArray().size() == 0)
+            throw ActionErrors.invalid(ActionErrors.Code.INVALID_INPUT,"请选择有效收藏");
+        if (current.size() + rows.getAsJsonArray().size() > MAX_BOOKMARKS)
+            throw ActionErrors.invalid(ActionErrors.Code.CAPACITY_EXCEEDED,"合计最多 2,000 条");
         Set<String> seen = new HashSet<>();
         for (Map<String,Object> old : current) seen.add(SafeHttp.url((String)old.get("url"),false).toString());
         List<Map<String,Object>> next = new ArrayList<>(current);
@@ -79,7 +84,7 @@ final class BrowserLibrary {
             String host = parsed.host().replaceFirst("\\.+$", "");
             if (host.equals("appassets.androidplatform.net") || host.endsWith(".appassets.androidplatform.net") || parsed.toString().length() > 8192)
                 throw new IllegalArgumentException("不能导入内部页面或过长网址");
-            if (!seen.add(parsed.toString())) throw new IllegalArgumentException("导入列表中有重复网址，请重新预览");
+            if (!seen.add(parsed.toString())) throw ActionErrors.invalid(ActionErrors.Code.STALE_DOCUMENT,"导入列表中有重复网址，请重新预览");
             long time = integer(row.get("time"));
             if (time <= 0 || time > 8640000000000000L) throw new IllegalArgumentException("收藏时间无效");
             next.add(record(parsed.toString(),text(row,"title",160,true),time,text(row,"folder",40,false)));
@@ -88,18 +93,36 @@ final class BrowserLibrary {
     }
     static List<Map<String,Object>> removeByUrls(List<Map<String,Object>> current, JsonElement urls) {
         if (urls == null || !urls.isJsonArray() || urls.getAsJsonArray().size() == 0
-                || urls.getAsJsonArray().size() > Math.min(current.size(), MAX_BOOKMARKS))
-            throw new IllegalArgumentException("请重新选择收藏");
+                || urls.getAsJsonArray().size() > MAX_BOOKMARKS)
+            throw ActionErrors.invalid(ActionErrors.Code.INVALID_INPUT,"请重新选择收藏");
         Set<String> wanted = new HashSet<>();
         for (JsonElement value : urls.getAsJsonArray()) {
             if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()
                     || value.getAsString().isBlank() || value.getAsString().length() > 8192 || !wanted.add(value.getAsString()))
-                throw new IllegalArgumentException("请重新选择收藏");
+                throw ActionErrors.invalid(ActionErrors.Code.INVALID_INPUT,"请重新选择收藏");
         }
         List<Map<String,Object>> next = new ArrayList<>();
         for (Map<String,Object> item : current) if (!wanted.remove(item.get("url"))) next.add(item);
-        if (!wanted.isEmpty()) throw new IllegalArgumentException("部分收藏已不存在，请重新选择");
+        if (!wanted.isEmpty()) throw ActionErrors.invalid(ActionErrors.Code.STALE_DOCUMENT,"部分收藏已不存在，请重新选择");
         return next;
+    }
+    static List<Map<String,Object>> moveByUrls(List<Map<String,Object>> current, JsonElement urls, String folder) {
+        JsonObject fields = new JsonObject(); fields.addProperty("folder",folder);
+        String name = text(fields,"folder",40,false);
+        Set<Map<String,Object>> remaining = new HashSet<>(removeByUrls(current,urls));
+        List<Map<String,Object>> next = new ArrayList<>();
+        for (Map<String,Object> row : current) next.add(remaining.contains(row) ? row : record((String)row.get("url"),
+            (String)row.get("title"),((Number)row.get("time")).longValue(),name));
+        return next;
+    }
+    interface Writer { boolean write(String value) throws Exception; }
+    static void persist(String previous, String next, Writer writer) {
+        try { if (writer.write(next)) return; throw new java.io.IOException("bookmark write failed"); }
+        catch (Exception failure) {
+            try { if (!writer.write(previous)) throw new java.io.IOException("bookmark rollback failed"); }
+            catch (Exception rollback) { throw new ActionErrors.Failure(ActionErrors.Code.ROLLBACK_FAILED,"收藏回滚失败",rollback); }
+            throw new ActionErrors.Failure(BackupCommit.writeFailure(failure),"收藏保存失败",failure);
+        }
     }
     static List<Map<String,Object>> removeRows(List<Map<String,Object>> current, JsonElement indices) {
         return removeRows(current, indices, "历史记录");
@@ -130,7 +153,7 @@ final class BrowserLibrary {
         if (input == null || SafeHttp.isAddressInput(input)) return "";
         String[] prefixed = SafeHttp.enginePrefix(input);
         String raw = prefixed == null ? input : prefixed[1];
-        String text = raw.replaceAll("[\\p{Cc}\u202a-\u202e\u2066-\u2069]", " ").replaceAll("\\s+", " ").trim();
+        String text = QUERY_WHITESPACE.matcher(QUERY_CONTROLS.matcher(raw).replaceAll(" ")).replaceAll(" ").trim();
         return text.isEmpty() || text.length() > 256 ? "" : text;
     }
     private static String queryKey(String text) {

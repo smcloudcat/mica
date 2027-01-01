@@ -20,7 +20,7 @@ final class BackupStore {
     static final long PENDING_MS = 5 * 60 * 1000L;
     static final List<String> CATEGORIES = List.of("bookmarks","history","searchQueries","credentials","scripts","settings","startSettings");
     private static final List<String> SETTINGS_KEYS = List.of("theme","connections","searchEngine","searchTemplate","downloadLimit",
-        "restoreSession","developerMode","dns","autoSleep","autoSleepMinutes","sleepAllow","edgeSwipe","autoHide");
+        "restoreSession","developerMode","dns","autoSleep","autoSleepMinutes","sleepAllow","edgeSwipe","autoHide","bookmarkBar");
     private static final long MAX_TIME = 8640000000000000L;
     private BackupStore() {}
 
@@ -45,7 +45,7 @@ final class BackupStore {
         void expire(String expected) { if (expected.equals(token)) clear(); }
         String take(String expected, boolean consume, long now) {
             if (now >= expires) clear();
-            if (token == null || !token.equals(expected)) throw new IllegalStateException("备份选择已过期，请重新选择文件");
+            if (token == null || !token.equals(expected)) throw new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"备份选择已过期，请重新选择文件");
             String text = raw;
             if (consume) clear();
             return text;
@@ -54,12 +54,12 @@ final class BackupStore {
 
     static String checkPassphrase(String value) {
         if (value == null || value.length() < MIN_PASSPHRASE || value.length() > MAX_PASSPHRASE)
-            throw new IllegalArgumentException("备份口令须为 8–128 个字符");
+            throw ActionErrors.invalid(ActionErrors.Code.INVALID_INPUT,"备份口令须为 8–128 个字符");
         return value;
     }
     static void checkSize(int length, boolean encrypted) {
         if (length > (encrypted ? MAX_BACKUP_BYTES : MAX_PLAIN_BYTES))
-            throw new IllegalArgumentException(encrypted ? "加密备份文件超过 8 MiB" : "备份内容超过 6 MiB");
+            throw ActionErrors.invalid(ActionErrors.Code.CAPACITY_EXCEEDED,encrypted ? "加密备份文件超过 8 MiB" : "备份内容超过 6 MiB");
     }
     private static String clean(String value, int max) {
         if (value == null) return "";
@@ -84,7 +84,7 @@ final class BackupStore {
                 if (List.of("connections","downloadLimit","autoSleepMinutes").contains(key)) {
                     if (!el.getAsJsonPrimitive().isNumber()) continue;
                     el.getAsBigDecimal().intValueExact();
-                } else if (List.of("restoreSession","developerMode","autoSleep","edgeSwipe","autoHide").contains(key)) {
+                } else if (List.of("restoreSession","developerMode","autoSleep","edgeSwipe","autoHide","bookmarkBar").contains(key)) {
                     if (el.getAsJsonPrimitive().isBoolean()) out.put(key,el.getAsBoolean());
                     continue;
                 } else if (!"sleepAllow".equals(key) && !el.getAsJsonPrimitive().isString()) continue;
@@ -250,7 +250,7 @@ final class BackupStore {
         if (encrypted) {
             try { data = validateDocument(BackupCrypto.decrypt(raw,checkPassphrase(passphrase)),true); }
             catch (IllegalArgumentException e) { throw e; }
-            catch (Exception e) { throw new IllegalArgumentException("备份口令错误或文件已损坏"); }
+            catch (Exception e) { throw ActionErrors.invalid(ActionErrors.Code.DECRYPT_FAILED,"备份口令错误或文件已损坏"); }
         } else data = validateDocument(raw,false);
         JsonObject counts = new JsonObject();
         for (String key : CATEGORIES) {
@@ -345,16 +345,17 @@ final class BackupStore {
             int planned = added.get(kind).getAsInt();
             if (planned == 0) continue;
             int written = 0;
-            if (locked && "credentials".equals(kind)) errors.addProperty(kind,"密码本已锁定，未导入密码");
+            if (locked && "credentials".equals(kind)) errors.add(kind,SafeHttp.JSON.toJsonTree(ActionErrors.encode(
+                new ActionErrors.Failure(ActionErrors.Code.VAULT_LOCKED,"backup"))));
             else try {
                 written = writer.write(kind,merged.getAsJsonArray(kind),planned);
-                if (written < planned) errors.addProperty(kind,"部分用户脚本未通过校验，未导入");
+                if (written < 0 || written > planned) throw new IllegalStateException("backup writer count invalid");
+                if (written < planned) errors.add(kind,SafeHttp.JSON.toJsonTree(ActionErrors.encode(
+                    new ActionErrors.Failure(ActionErrors.Code.INVALID_INPUT,"backup"))));
             } catch (Exception failure) {
-                errors.addProperty(kind,switch (kind) {
-                    case "credentials" -> "密码本保存失败，未导入密码";
-                    case "scripts" -> "用户脚本保存失败，未导入脚本";
-                    default -> "保存失败，未导入该类别";
-                });
+                written = 0;
+                errors.add(kind,SafeHttp.JSON.toJsonTree(ActionErrors.encode(
+                    new ActionErrors.Failure(BackupCommit.writeFailure(failure),"backup"))));
             }
             added.addProperty(kind,written);
             skipped.addProperty(kind,skipped.get(kind).getAsInt() + planned - written);
@@ -362,6 +363,10 @@ final class BackupStore {
         if (errors.size() > 0) out.add("errors",errors);
         if (merged.has("startSettings")) out.add("startSettings",merged.getAsJsonObject("startSettings"));
         return out;
+    }
+    static String displayName(String name) {
+        if (name == null || name.isBlank() || name.length() > 255 || name.contains("/") || name.contains("\\")) return "";
+        return clean(name,255).equals(name) ? name : "";
     }
     static String filename(boolean encrypted) {
         java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyyMMdd",Locale.ROOT);

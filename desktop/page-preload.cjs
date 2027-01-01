@@ -2,6 +2,19 @@
 // Never exposes a native bridge to the page.
 const { ipcRenderer, webFrame } = require("electron");
 
+try {
+  const localCredentialPage = location.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  if (window === window.top && (location.protocol === 'https:' || localCredentialPage)) {
+    const monitor = ipcRenderer.sendSync('mica:credential-monitor', location.href);
+    if (monitor && typeof monitor.program === 'string' && monitor.program) {
+      // This locally bundled program runs in the isolated preload closure. No page bridge or secret global.
+      let enabled = monitor.enabled === true;
+      ipcRenderer.on('mica:credential-policy', (_event, value) => { enabled = value === true; });
+      new Function('report', 'enabled', monitor.program)(value => ipcRenderer.sendSync('mica:credential-submitted', value), () => enabled);
+    }
+  }
+} catch { /* Password monitoring never prevents a website from loading. */ }
+
 // Electron 45 maps Clipboard API write requests onto the "clipboard-read"
 // permission channel. Granting that channel would also expose reading the
 // user's clipboard, so writeText falls back to Chromium's native editing copy

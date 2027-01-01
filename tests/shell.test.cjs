@@ -147,7 +147,7 @@ test('TabSidebar: top section holds new tab, overview and tab search; filtering 
   const host = createHost();
   const { TabSidebar } = loadModule(src('TabWorkspace.tsx'), host);
   const props = {
-    state: snapshot(), icons: {}, panelOpen: false,
+    state: snapshot(), icons: {}, panelOpen: false, rail: false,
     invoke: async () => null, onShowTab() {}, onPrivate() {}, onOverview() {},
   };
   const render = () => { host.begin(); return TabSidebar(props); };
@@ -180,6 +180,30 @@ test('TabSidebar: top section holds new tab, overview and tab search; filtering 
   tree = render();
   assert.equal(byTestId(tree, 'tab-search')[0].props.value, '');
   assert.equal(findBy(tree, node => hasClass(node, 'tab-row')).length, 3, 'Esc 清空搜索并恢复全部标签');
+});
+
+test('TabSidebar: the icon rail suspends the hidden filter and restores its draft when expanded', () => {
+  const host = createHost();
+  const { TabSidebar } = loadModule(src('TabWorkspace.tsx'), host);
+  const state = snapshot();
+  const render = (rail = false) => {
+    host.begin();
+    return TabSidebar({ state, icons: {}, rail, panelOpen: false, invoke: async () => null, onShowTab() {}, onPrivate() {}, onOverview() {} });
+  };
+  const rows = tree => findBy(tree, node => hasClass(node, 'tab-row')).map(row => row.props['data-tab-id']);
+  for (const [query, expected] of [['android', ['b']], ['短窗无结果'.repeat(24), []]]) {
+    byTestId(render(), 'tab-search')[0].props.onChange({ target: { value: query } });
+    assert.deepEqual(rows(render()), expected);
+    const rail = render(true);
+    assert.deepEqual(rows(rail), ['a', 'b', 'c']);
+    assert.equal(byTestId(rail, 'tab-search-empty').length, 0);
+    const expanded = render();
+    assert.equal(byTestId(expanded, 'tab-search')[0].props.value, query);
+    assert.deepEqual(rows(expanded), expected);
+  }
+  assert.equal(textOf(byTestId(render(), 'tab-search-empty')[0]), '没有匹配的标签页清除搜索');
+  state.platform = 'android';
+  assert.match(textOf(byTestId(render(), 'tab-search-empty')[0]), /短窗无结果/);
 });
 
 test('TabOverview: cards stay minimal until organize mode; organize enables selection, reorder tools and batch close', async () => {

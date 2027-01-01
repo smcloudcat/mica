@@ -54,6 +54,7 @@ function loadModule(file, host) {
     if (name === 'react') return host.react;
     if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment };
     if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
+    if (name === './bridge') return { bridge: { invoke: (...args) => host.bridgeInvoke ? host.bridgeInvoke(...args) : Promise.resolve(undefined), onEvent: () => () => {} }, isPreview: false };
     if (name in stubs) return stubs[name];
     if (name.endsWith('.css')) return {};
     if (name.startsWith('.')) {
@@ -108,7 +109,7 @@ function days() {
 function historyState(rows) {
   return {
     platform: 'windows', activeId: 't1', historyRevision: 7, bookmarkRevision: 3, searchQueryRevision: 0,
-    history: rows, bookmarks: [], searchQueries: [], settings: {},
+    tabs: [{id:'t1',url:'mica://newtab',documentRevision:0}], history: rows, bookmarks: [], searchQueries: [], settings: {},
   };
 }
 
@@ -243,7 +244,8 @@ test('LibraryPanel bookmarks: folder groups, row menu (open/edit/move/remove), n
   const state = { ...historyState([]), bookmarks, platform: 'windows' };
   const nav = [];
   const invoked = [];
-  const invoke = async (action, payload) => { invoked.push([action, payload]); return {}; };
+  const invoke = async (action, payload) => { invoked.push([action, payload]); return action === 'moveBookmarks' ? bookmarks.length : action === 'removeBookmark' ? true : null; };
+  host.bridgeInvoke = invoke;
   const base = { kind: 'bookmarks', state, readOnly: false, navigate: url => nav.push(url), invoke };
   const render = extra => { host.begin(); return LibraryPanel({ ...base, ...extra }); };
 
@@ -358,6 +360,7 @@ test('LibraryPanel bookmarks: folder groups, row menu (open/edit/move/remove), n
   byTestId(et, 'bookmark-current')[0].props.onClick();
   assert.deepEqual(current, ['bookmark']);
   const emptyInvoked = [];
+  emptyHost.bridgeInvoke = async (action, payload) => { emptyInvoked.push([action, payload]); return null; };
   et = (emptyHost.begin(), EmptyPanel({ ...base, state: emptyState, invoke: async (action, payload) => { emptyInvoked.push([action, payload]); return null; } }));
   await findBy(byClass(et, 'library-empty-actions')[0], node => node.type === 'button')[0].props.onClick();
   await flush();

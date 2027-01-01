@@ -17,12 +17,18 @@ async function removeQuietly(io, file) {
 }
 
 async function writeDurable(io, file, data, mode) {
+  // Only an exclusive open gives this transaction ownership of the temporary file.
   const handle = await io.open(file, 'wx', mode);
   try {
-    await handle.writeFile(data);
-    await handle.sync();
-  } finally {
-    await handle.close();
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    await removeQuietly(io, file);
+    throw error;
   }
 }
 
@@ -64,18 +70,16 @@ async function commitFiles(files, io = fsp) {
   } catch (error) {
     let rollbackFailed = false;
     for (const entry of committed.slice().reverse()) {
-      let restore = null;
       try {
         if (entry.existed) {
-          restore = `${entry.item.file}.${process.pid}.${staged.indexOf(entry)}.restore`;
+          const restore = `${entry.item.file}.${process.pid}.${staged.indexOf(entry)}.restore`;
           await writeDurable(io, restore, entry.original, entry.item.mode ?? 0o600);
-          await io.rename(restore, entry.item.file);
-          restore = null;
+          try { await io.rename(restore, entry.item.file); }
+          catch (error) { await removeQuietly(io, restore); throw error; }
         } else {
           await io.unlink(entry.item.file);
         }
       } catch {
-        if (restore) await removeQuietly(io, restore);
         rollbackFailed = true;
       }
     }

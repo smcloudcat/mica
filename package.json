@@ -1,6 +1,6 @@
 {
   "name": "mica-browser",
-  "version": "0.8.2",
+  "version": "0.8.4",
   "private": true,
   "description": "Mica — a calm, cross-platform browser with built-in Clash profiles and parallel downloads",
   "main": "desktop/main.cjs",
@@ -12,12 +12,13 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node scripts/build-subscription.cjs host",
     "start": "npm run build && node scripts/launch-desktop.cjs",
     "desktop": "node scripts/launch-desktop.cjs",
     "desktop:dev": "node scripts/launch-desktop.cjs --dev",
     "test": "node --test tests/*.test.cjs",
     "test:desktop": "npm run build && node scripts/launch-desktop.cjs --smoke-test",
+    "test:snap": "node scripts/windows-snap-audit.cjs",
     "cores": "node scripts/fetch-cores.cjs",
     "android:sync": "node scripts/sync-android.cjs",
     "android:build": "npm run build && npm run android:sync && node scripts/android-build.cjs",
@@ -31,6 +32,7 @@
     "bench:suggest": "node scripts/suggest-bench.cjs"
   },
   "dependencies": {
+    "csv-parse": "6.1.0",
     "js-yaml": "4.3.3",
     "lucide-react": "^0.577.0",
     "qrcode.react": "4.2.0",
@@ -42,9 +44,11 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.1.4",
+    "@xmldom/xmldom": "0.8.15",
     "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "typescript": "^5.9.3",
+    "unzipper": "0.12.5",
     "vite": "8.4.5"
   },
   "build": {
@@ -67,7 +71,8 @@
         "from": "resources/mihomo/windows",
         "to": "mihomo",
         "filter": [
-          "mihomo.exe"
+          "mihomo.exe",
+          "subscription.exe"
         ]
       },
       {

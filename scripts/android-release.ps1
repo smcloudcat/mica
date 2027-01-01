@@ -58,6 +58,15 @@ try {
         [PSCustomObject]@{ Initialized=$true; SigningDirectory=$signingPath; PublicCertificateSha256=$fingerprint; PasswordPrinted=$false } | ConvertTo-Json -Compress
     } else {
         foreach ($file in @($store,$credentialPath,$metadataPath,$certificatePath)) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Signing identity is incomplete; refusing to create a replacement.' } }
+        & node (Join-Path $project 'scripts\verify-release.cjs')
+        if ($LASTEXITCODE -ne 0) { throw 'Paired application version check failed.' }
+        if (-not $InstrumentationOnly) {
+            # Build the UI before loading signing credentials. Gradle only packages the synced copy.
+            & npm.cmd --prefix $project run build
+            if ($LASTEXITCODE -ne 0) { throw 'Shared UI build failed.' }
+            & node (Join-Path $project 'scripts\sync-android.cjs')
+            if ($LASTEXITCODE -ne 0) { throw 'Android UI sync failed.' }
+        }
         $identity = Get-Content -LiteralPath $metadataPath -Raw -Encoding utf8 | ConvertFrom-Json
         $credential = Import-Clixml -LiteralPath $credentialPath
         if (-not ($credential -is [Management.Automation.PSCredential])) { throw 'The local signing credential has an unexpected format.' }
@@ -67,8 +76,6 @@ try {
         $env:MICA_KEYSTORE_PASSWORD = $credential.GetNetworkCredential().Password
         $env:MICA_KEY_PASSWORD = $env:MICA_KEYSTORE_PASSWORD
         $env:MICA_KEY_ALIAS = $identity.keyAlias
-        & node (Join-Path $project 'scripts\verify-release.cjs')
-        if ($LASTEXITCODE -ne 0) { throw 'Paired application version check failed.' }
         if ($InstrumentationOnly) {
             $env:MICA_ANDROID_TEST_BUILD_TYPE = 'release'
             & node (Join-Path $project 'scripts\android-build.cjs') assembleReleaseAndroidTest --offline

@@ -12,6 +12,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -21,6 +22,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.provider.OpenableColumns;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -42,6 +44,7 @@ import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.PopupMenu;
 import androidx.core.content.FileProvider;
 import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebViewAssetLoader;
@@ -49,6 +52,7 @@ import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebStorageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import androidx.webkit.WebMessageCompat;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -71,6 +75,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -91,11 +96,21 @@ public final class MainActivity extends Activity {
     private final PageMotion motion = new PageMotion();
     private boolean chromeOverlay, chromeFinding, immersive;
     private String readerProgram, readerRequest;
+    private Translation translations;
+    private TranslationConfig translationConfig = new TranslationConfig();
+    private boolean translationConfigLocked;
+    private PopupMenu moreMenu;
+    private final CredentialSubmissions credentialSubmissions = new CredentialSubmissions();
+    private String credentialMonitorProgram;
     private final List<Map<String, Object>> bookmarks = new ArrayList<>(), history = new ArrayList<>(), searchQueries = new ArrayList<>(), credentials = new ArrayList<>();
     private long credentialRevision;
-    private boolean credentialsLocked;
+    private final CredentialVault.PublicCache credentialSummaries = new CredentialVault.PublicCache();
+    private boolean credentialsLocked, localStateReady;
     private javax.crypto.SecretKey vaultKey;
     private String credentialFormProgram, credentialRequest;
+    private boolean credentialImportBusy;
+    private AlertDialog credentialImportDialog;
+    private Runnable credentialPickerCompletion;
     private final List<MicaProxy.Profile> profiles = new CopyOnWriteArrayList<>();
     private final Map<String, Object> settings = new LinkedHashMap<>();
     private FrameLayout root;
@@ -111,6 +126,7 @@ public final class MainActivity extends Activity {
     private final ViewportState viewportState = new ViewportState();
     private AlertDialog pendingInstall, pendingDebugging, pendingSiteClear, externalDialog;
     private PageSave pageSave;
+    private WebFileChooser webUploads;
     private VideoRoom videoRoom;
     private String videoProgram, videoRequest, sleepRequest;
     private boolean autoSleepBusy, scriptValuesWarned, scriptInstallBusy;
@@ -121,6 +137,7 @@ public final class MainActivity extends Activity {
     private boolean ready, destroyed, foreground, changeQueued, downloadsQueued, viewportVisible, webDebuggingEnabled;
     private long lastDownloadsSent;
     private boolean restoringSession = true;
+    private boolean startupRoutePending = true;
     private Boolean appliedNightMode;
     private int requestedNightMode = Integer.MIN_VALUE;
     private int viewportX, viewportY, viewportWidth, viewportHeight;
@@ -163,28 +180,45 @@ public final class MainActivity extends Activity {
         final Map<String,String> scriptNonces = new LinkedHashMap<>();
         final Map<String,List<Map<String,Object>>> scriptCommands = new LinkedHashMap<>();
         final List<ScriptHandler> startHandlers = new ArrayList<>();
+        ScriptHandler credentialHandler;
+        boolean credentialBridge;
+        long credentialMessageAt = -10000;
         WebView view, popup;
     }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        WebView.setWebContentsDebuggingEnabled(false);
         preferences = getSharedPreferences("mica-local-v1", MODE_PRIVATE);
-        privateSession.initialize();
-        try (java.io.Reader rules = new java.io.InputStreamReader(getAssets().open("ad-domains.json"), StandardCharsets.UTF_8)) {
-            adFilter = AdBlock.defaults(rules);
-        } catch (IOException missing) { throw new IllegalStateException("缺少内置过滤规则", missing); }
-        try { adFilter = adFilter.updated(SafeHttp.JSON.fromJson(preferences.getString("adBlock","{}"),JsonObject.class)); }
-        catch (RuntimeException ignored) { /* Use the built-in policy for old or invalid preferences. */ }
-        loadState(); userScripts = new UserScripts(getFilesDir(), loadUserscriptRuntime()); proxy = new MicaProxy(this); downloads = new MicaDownloads(this);
+        FutureTask<LocalState> initialState = LocalState.start(preferences);
+        try {
+            WebView.setWebContentsDebuggingEnabled(false);
+            privateSession.initialize();
+            try (java.io.Reader rules = new java.io.InputStreamReader(getAssets().open("ad-domains.json"), StandardCharsets.UTF_8)) {
+                adFilter = AdBlock.defaults(rules);
+            } catch (IOException missing) { throw new IllegalStateException("缺少内置过滤规则", missing); }
+            try { adFilter = adFilter.updated(SafeHttp.JSON.fromJson(preferences.getString("adBlock","{}"),JsonObject.class)); }
+            catch (RuntimeException ignored) { /* Use the built-in policy for old or invalid preferences. */ }
+            loadSettings();
+            // Publish once on the UI thread, before any bridge, page or lifecycle save can use the lists.
+            applyLocalState(LocalState.await(initialState));
+        } finally { initialState.cancel(true); }
+        userScripts = new UserScripts(getFilesDir(), loadUserscriptRuntime()); proxy = new MicaProxy(this, settings); downloads = new MicaDownloads(this);
+        blockWorkers(true);
         downloads.setRateLimit(downloadLimit());
         applyNativeTheme();
         root = new FrameLayout(this); setContentView(root);
         videoRoom = new VideoRoom(this,root,this::skipVideo);
         pageSave = new PageSave(this,operations);
+        webUploads = new WebFileChooser(this, this::toast, saved == null ? 0 : saved.getInt("webUploadCode",0));
         scheduleAutoSleep();
         assets = new WebViewAssetLoader.Builder().addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
         ui = new WebView(this); configure(ui, true);
+        try (InputStream input = getAssets().open("web/build-info.json")) {
+            buildIdentity = BuildIdentity.parse(SafeHttp.text(SafeHttp.limited(input, 2048)), BuildConfig.VERSION_NAME);
+        } catch (Exception missing) { buildIdentity = null; }
+        android.content.pm.PackageInfo webViewPackage = WebView.getCurrentWebViewPackage();
+        runtimeIdentity = Map.of("applicationId",BuildConfig.APPLICATION_ID,"engine","WebView",
+            "engineVersion",webViewPackage == null || webViewPackage.versionName == null ? "unknown" : webViewPackage.versionName);
         applyNativeTheme();
         ui.addJavascriptInterface(new AndroidBridge(), "MicaAndroid");
         ui.setWebViewClient(new WebViewClient() {
@@ -198,7 +232,7 @@ public final class MainActivity extends Activity {
             @Override public void onPageStarted(WebView view, String url, Bitmap icon) { if (!url.equals(UI_URL)) view.stopLoading(); }
             @Override public void onPageFinished(WebView view, String url) {
                 // 页面（重新）载入后界面没有任何快照：下一次推送必须带上完整的资料数组。
-                if (UI_URL.equals(url)) { ready = true; sentBookmarkRevision = sentHistoryRevision = sentSearchQueryRevision = -1; changed(); positionPages(); }
+                if (UI_URL.equals(url)) { ready = true; sentBookmarkRevision = sentHistoryRevision = sentSearchQueryRevision = sentCredentialRevision = -1; changed(); positionPages(); }
             }
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) { handler.cancel(); }
         });
@@ -210,11 +244,29 @@ public final class MainActivity extends Activity {
             @Override public boolean onConsoleMessage(ConsoleMessage message) { if (BuildConfig.DEBUG) android.util.Log.d("MicaUI", message.messageLevel() + ": " + message.message().replaceAll("https?://\\S+", "[url]")); return true; }
         });
         root.addView(ui, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        restoreTabs(); ui.loadUrl(UI_URL);
-        if (!String.valueOf(settings.get("dns")).isEmpty()) applyDnsAsync(String.valueOf(settings.get("dns")), null);
+        restoreTabs();
+        if (saved == null) openBrowserIntent(getIntent());
+        ui.loadUrl(UI_URL);
+        if (!proxy.blocked() && !String.valueOf(settings.get("dns")).isEmpty()) applyDnsAsync(String.valueOf(settings.get("dns")), null);
         scheduleUserScriptPoll();
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if (r-l != or-ol || b-t != ob-ot) positionPages(); });
-        operations.execute(this::loadProfiles);
+        operations.execute(() -> { loadProfiles(); proxy.restoreStartup(profiles); });
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openBrowserIntent(intent);
+    }
+    private void openBrowserIntent(Intent intent) {
+        if (intent == null || destroyed) return;
+        String url = BrowserIntent.webUrl(intent.getAction(), intent.getDataString());
+        // Do not retain external extras or replay a consumed URL on recreation.
+        setIntent(new Intent(Intent.ACTION_MAIN).setComponent(intent.getComponent()));
+        if (url == null) return;
+        try { navigate(newTab(false), url); }
+        catch (RuntimeException unavailable) {
+            android.widget.Toast.makeText(this,"无法新建标签页，请先关闭部分标签页后重试",android.widget.Toast.LENGTH_LONG).show();
+        }
     }
     private static boolean trustedAsset(Uri uri) { return "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getHost()) && uri.getPort() == -1 && uri.getPath() != null && uri.getPath().startsWith("/assets/web/") && uri.getUserInfo() == null; }
     private static WebResourceResponse blocked() { return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", Map.of("Cache-Control", "no-store"), new ByteArrayInputStream(new byte[0])); }
@@ -231,6 +283,7 @@ public final class MainActivity extends Activity {
         try {
             if (isPrivate) privateSession.bind(view);
             configure(view, false);
+            view.getSettings().setBlockNetworkLoads(startupRoutePending || proxy.blocked());
             return view;
         } catch (RuntimeException unavailable) {
             view.destroy();
@@ -244,9 +297,11 @@ public final class MainActivity extends Activity {
         tab.mobileAgent = options.getUserAgentString();
         tab.mobileWide = options.getUseWideViewPort(); tab.mobileOverview = options.getLoadWithOverviewMode();
         attachMotion(tab,view);
+        refreshCredentialMonitor(tab);
         if (tab.desktopMode) applyDesktopMode(tab,true);
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
+                if (proxy.blocked()) return true;
                 String url = request.getUrl().toString();
                 if (!SafeHttp.webUrl(url)) {
                     if (request.isForMainFrame() && SafeHttp.externalSchemeUrl(url) != null) confirmExternalScheme(url, tab.url);
@@ -256,6 +311,7 @@ public final class MainActivity extends Activity {
                 return false;
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
+                if (proxy.blocked()) return blocked();
                 String scheme = request.getUrl().getScheme(), host = request.getUrl().getHost();
                 if (host != null && (host.equals("appassets.androidplatform.net") || host.equals("localhost") || host.equals("127.0.0.1") || host.equals("::1") || host.equals("0.0.0.0"))) return blocked();
                 if (scheme == null || !(scheme.equals("https") || scheme.equals("http"))) return blocked();
@@ -266,6 +322,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageStarted(WebView web, String url, Bitmap icon) {
                 if (HOME.equals(tab.url) || web != tab.view) return;
+                if (proxy.blocked()) { web.stopLoading(); tab.loading = false; return; }
                 leavePage(tab); clearFind(tab); tab.documentRevision++; tab.loadedIcon = false;
                 tab.blockedCount.set(0); tab.titleReady = false;
                 if (!tab.scriptCommands.isEmpty()) { tab.scriptCommands.clear(); if (tab == active()) changed(); }
@@ -274,7 +331,7 @@ public final class MainActivity extends Activity {
                 tab.url = url; applyZoom(tab); tab.loading = true; tab.error = ""; tab.scriptBlocked = false; changed(); positionPages();
             }
             @Override public void onPageFinished(WebView web, String url) {
-                if (web != tab.view || HOME.equals(tab.url) || !url.equals(web.getUrl())) return;
+                if (proxy.blocked() || web != tab.view || HOME.equals(tab.url) || !url.equals(web.getUrl())) return;
                 tab.topHost = AdBlock.domain(Uri.parse(url).getHost());
                 tab.loading = false;
                 if (tab.error.isEmpty() && !tab.scriptBlocked && SafeHttp.webUrl(url)) {
@@ -332,7 +389,15 @@ public final class MainActivity extends Activity {
             @Override public void onProgressChanged(WebView web, int progress) { if (progress == 100) { tab.loading = false; changed(); } }
             @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); toast("网页摄像头、麦克风等权限默认拒绝"); }
             @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) { callback.invoke(origin, false, false); }
-            @Override public boolean onShowFileChooser(WebView web, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) { callback.onReceiveValue(null); toast("此预览版暂未开放网页文件上传"); return true; }
+            @Override public boolean onShowFileChooser(WebView web, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (tab.isPrivate) { callback.onReceiveValue(null); toast("无痕页暂不支持文件上传，请切换到普通标签页"); return true; }
+                if (!visiblePage(tab,web) || documentPickerBusy()) { callback.onReceiveValue(null); return true; }
+                final long revision = tab.documentRevision;
+                final String url = tab.url;
+                webUploads.start(web, callback, params, () -> !destroyed && !proxy.blocked() && tabs.contains(tab)
+                    && active() == tab && tab.view == web && tab.documentRevision == revision && tab.url.equals(url) && url.equals(web.getUrl()));
+                return true;
+            }
             @Override public boolean onCreateWindow(WebView parent, boolean dialog, boolean userGesture, Message resultMsg) {
                 if (!userGesture || tab.view != parent || !tabs.contains(tab) || tab.popup != null || tabs.size() >= 40) return false;
                 WebView popup;
@@ -406,6 +471,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void historyStep(Tab tab, int step) {
+        if (proxy.blocked()) return;
         if (tab.view != null && tab.view.canGoBackOrForward(step)) {
             leavePage(tab); clearFind(tab); tab.error = ""; tab.view.goBackOrForward(step);
         }
@@ -581,7 +647,7 @@ public final class MainActivity extends Activity {
                     Tab next = newTab(false);
                     navigate(next, url);
                     reply(request, true, null);
-                } catch (RuntimeException failure) { reply(request, null, SafeHttp.error(failure)); }
+                } catch (RuntimeException failure) { replyFailure(request,failure); }
             });
         } catch (RuntimeException unavailable) { selectionRequest = null; throw new IllegalStateException("无法读取选中文字"); }
         main.postDelayed(() -> {
@@ -590,7 +656,7 @@ public final class MainActivity extends Activity {
     }
     private void savePage(JsonObject payload, String request) {
         Tab tab = regularPage(payload);
-        if (pageSave.busy()) throw new IllegalStateException("上次保存尚未完成");
+        if (documentPickerBusy()) throw new IllegalStateException("请先完成文件选择或保存");
         if (payload.has("viewport") && !hasBoolean(payload,"viewport")) throw new IllegalArgumentException("截图模式无效");
         String format = string(payload, "format", "");
         if (hasBoolean(payload,"viewport") && payload.get("viewport").getAsBoolean()) {
@@ -613,7 +679,12 @@ public final class MainActivity extends Activity {
         videoRoom.close(); positionPages();
     }
     private void leavePage(Tab tab) {
+        leavePage(tab, false);
+    }
+    private void leavePage(Tab tab, boolean preserveUpload) {
+        if (tab != null && webUploads != null && !preserveUpload) webUploads.cancelDocument(tab.view);
         if (tab == null || !tab.id.equals(activeId)) return;
+        if (translations != null) translations.cancel(tab.id,false);
         finishVideo();
         if (videoRequest!=null) { reply(videoRequest,null,null); videoRequest=null; }
         if (immersive) setImmersive(tab,false); else revealBars(tab);
@@ -668,6 +739,88 @@ public final class MainActivity extends Activity {
         main.postDelayed(() -> {
             if (request.equals(readerRequest)) { readerRequest = null; reply(request,null,"提取网页正文超时"); }
         },15000);
+    }
+    private void translatePage(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        if (translations == null) {
+            try (InputStream input = getAssets().open("translation-page.js")) {
+                translations = new Translation(main,SafeHttp.text(SafeHttp.limited(input,64 * 1024)),() -> translationConfig);
+            } catch (IOException unavailable) { throw new IllegalStateException("未能加载内置翻译器"); }
+        }
+        if (translationConfigLocked) throw new ActionErrors.Failure(ActionErrors.Code.VAULT_LOCKED,"翻译配置不可用");
+        WebView web = tab.view;
+        translations.command(tab.id,tab.url,tab.documentRevision,payload,
+            (script,callback) -> web.evaluateJavascript(script,callback::accept),
+            () -> foreground && tab == active() && tab.view == web && !tab.isPrivate && !tab.scriptBlocked && tab.titleReady && matchesPage(tab,payload),
+            value -> reply(request,value,null), error -> replyFailure(request,error));
+    }
+    private void translationSettings(JsonObject payload, String request) {
+        String operation = string(payload,"operation","");
+        if (operation.equals("get")) { reply(request,translationConfig.publicValue(translationConfigLocked),null); return; }
+        if (active() == null || active().isPrivate || translationConfigLocked || vaultKey == null) throw new IllegalStateException("请在普通标签页使用可用的本机加密配置");
+        if (operation.equals("save")) {
+            JsonObject input = payload.has("settings") && payload.get("settings").isJsonObject() ? payload.getAsJsonObject("settings") : null;
+            TranslationConfig next = TranslationConfig.update(input,translationConfig);
+            if (next.autoTranslate && !translationConfig.autoTranslate && !(hasBoolean(input,"confirmed") && input.get("confirmed").getAsBoolean())) throw new IllegalArgumentException("请先确认自动发送网页正文；AI 接口可能产生费用");
+            try {
+                String encoded = CredentialVault.encrypt(SafeHttp.JSON.toJson(next).getBytes(StandardCharsets.UTF_8),vaultKey);
+                if (!preferences.edit().putString("translationConfig",encoded).commit()) throw new IllegalStateException();
+            } catch (Exception unavailable) { throw new ActionErrors.Failure(ActionErrors.Code.SAVE_FAILED,"翻译配置加密保存失败，未修改配置",unavailable); }
+            translationConfig = next; if (translations != null) translations.cancelAll();
+            reply(request,next.publicValue(false),null); return;
+        }
+        if (!operation.equals("test")) throw new IllegalArgumentException("翻译配置操作无效");
+        SafeHttp.requireNetwork();
+        TranslationConfig service = translationConfig; Object route = SafeHttp.translationRoute(); long started = System.currentTimeMillis();
+        operations.execute(() -> {
+            boolean success;
+            ActionErrors.Code failure = null;
+            try { success = !new SafeHttp.TranslationRequest("Hello world.","zh-CN",route,service).execute().isBlank(); }
+            catch (Exception unavailable) { success = false; failure = ActionErrors.classify(unavailable); }
+            final boolean ok = success;
+            final ActionErrors.Code failed = failure;
+            main.post(() -> {
+                if (destroyed) return;
+                if (ok && translationConfig == service && route == SafeHttp.translationRoute()) reply(request,Map.of("ok",true,"elapsedMs",System.currentTimeMillis() - started),null);
+                else {
+                    ActionErrors.Code code = translationConfig != service ? ActionErrors.Code.STALE_DOCUMENT :
+                        route != SafeHttp.translationRoute() ? ActionErrors.Code.NETWORK_BLOCKED :
+                        failed != null && failed != ActionErrors.Code.OPERATION_FAILED ? failed : ActionErrors.Code.NETWORK_FAILED;
+                    replyFailure(request,new ActionErrors.Failure(code,"连接测试失败，请检查接口地址、密钥、模型、额度或网络。测试未使用网页正文。"));
+                }
+            });
+        });
+    }
+    private void showMoreMenu(JsonObject payload, String request) {
+        if (moreMenu != null) { reply(request,null,null); return; }
+        Tab tab = active(); long frame = viewportState.revision;
+        final long bookmarksAtOpen = bookmarkRevision;
+        if (payload.has("bookmarkRevision")) {
+            JsonObject check = new JsonObject(); check.add("revision",payload.get("bookmarkRevision"));
+            BrowserLibrary.checkRevision(check,bookmarkRevision);
+        }
+        if (tab == null || !viewportState.matches(payload,activeId) || !payload.has("items") || !payload.get("items").isJsonArray()) throw new IllegalArgumentException("菜单无效");
+        JsonArray items = payload.getAsJsonArray("items");
+        if (items.isEmpty() || items.size() > 24) throw new IllegalArgumentException("菜单项目无效");
+        List<String> ids = new ArrayList<>(), labels = new ArrayList<>();
+        for (JsonElement item : items) {
+            if (!item.isJsonObject()) throw new IllegalArgumentException("菜单项目无效");
+            String id = string(item.getAsJsonObject(),"id",""), label = string(item.getAsJsonObject(),"label","");
+            if (!id.matches("[a-z-]{1,32}") || ids.contains(id) || label.isBlank() || label.length() > 80 || label.matches("(?s).*[\\x00-\\x1f\\x7f].*")) throw new IllegalArgumentException("菜单项目无效");
+            ids.add(id); labels.add(label);
+        }
+        View anchor = new View(this); FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(1,1);
+        float ratio = getResources().getDisplayMetrics().density;
+        params.leftMargin = Math.max(0,Math.min(root.getWidth()-1,(int)(number(payload,"x",0)*ratio)));
+        params.topMargin = Math.max(0,Math.min(root.getHeight()-1,(int)(number(payload,"y",0)*ratio)));
+        root.addView(anchor,params);
+        PopupMenu popup = new PopupMenu(this,anchor); moreMenu = popup;
+        for (int index = 0; index < ids.size(); index++) popup.getMenu().add(0,index,index,labels.get(index));
+        final String[] selected = {null};
+        popup.setOnMenuItemClickListener(item -> { if (foreground && active() == tab && viewportState.revision == frame && (!payload.has("bookmarkRevision") || bookmarkRevision == bookmarksAtOpen)) selected[0] = ids.get(item.getItemId()); return true; });
+        popup.setOnDismissListener(menu -> { if (moreMenu == popup) moreMenu = null; root.removeView(anchor); reply(request,foreground && active() == tab && viewportState.revision == frame && (!payload.has("bookmarkRevision") || bookmarkRevision == bookmarksAtOpen) ? selected[0] : null,null); });
+        popup.show();
+        main.postDelayed(() -> { if (moreMenu == popup) popup.dismiss(); },60000);
     }
     private static boolean siteClearAvailable() {
         try { return WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA); }
@@ -918,7 +1071,11 @@ public final class MainActivity extends Activity {
         if (popup != null) { popup.stopLoading(); popup.destroy(); }
     }
     private void disposePage(Tab tab) {
+        credentialSubmissions.clear(tab.id);
+        if (tab.credentialHandler != null) { tab.credentialHandler.remove(); tab.credentialHandler = null; }
+        tab.credentialBridge = false;
         leavePage(tab); clearFind(tab); disposePopup(tab);
+        if (translations != null) translations.cancel(tab.id,true);
         for (ScriptHandler handler : tab.startHandlers) { try { handler.remove(); } catch (RuntimeException ignored) {} }
         tab.startHandlers.clear(); tab.scriptCommands.clear();
         WebView page = tab.view; tab.view = null;
@@ -929,6 +1086,7 @@ public final class MainActivity extends Activity {
         return false;
     }
     private Tab newTab(boolean isPrivate) {
+        credentialSubmissions.clear(null);
         if (tabs.size() >= SessionState.TAB_LIMIT) throw new IllegalStateException("最多同时打开 40 个标签页");
         Tab tab = new Tab(); tab.isPrivate = isPrivate; tab.lastActiveAt = System.currentTimeMillis();
         if (isPrivate) {
@@ -964,6 +1122,10 @@ public final class MainActivity extends Activity {
     /** Restore/switch lazy pages without replacing their persisted title or rewriting the session mid-restore. */
     private void loadExisting(Tab tab) {
         if (HOME.equals(tab.url) || tab.loaded) return;
+        if (proxy.blocked()) { tab.loading = false; tab.error = NetworkGuard.BLOCKED; return; }
+        // A previous Activity's WebView route may still be installed. Wait for its replacement
+        // instead of loading once here and again when the startup route is acknowledged.
+        if (startupRoutePending) { tab.loading = true; return; }
         tab.sleeping = false;
         tab.topHost = AdBlock.domain(Uri.parse(tab.url).getHost());
         attach(tab); applyZoom(tab); tab.loaded = true; tab.loading = true; tab.titleReady = false; tab.scriptBlocked = false; tab.error = ""; tab.view.loadUrl(tab.url);
@@ -971,6 +1133,9 @@ public final class MainActivity extends Activity {
     private void switchTab(String id) {
         Tab tab = tabById(id);
         Tab previous = active();
+        if (previous != tab && webUploads != null) webUploads.cancel();
+        if (previous != tab) credentialSubmissions.clear(null);
+        if (moreMenu != null) moreMenu.dismiss();
         if (previous != null && !previous.id.equals(id)) { previous.lastActiveAt = System.currentTimeMillis(); pollUserScripts(previous, false); }
         invalidateViewport(); activeId = id; viewportVisible = false;
         loadExisting(tab); positionPages(); changed(); saveSession();
@@ -1049,7 +1214,7 @@ public final class MainActivity extends Activity {
         Tab current = active(); int width = Math.min(viewportWidth,Math.max(0,root.getWidth()-viewportX)), height = Math.min(viewportHeight,Math.max(0,root.getHeight()-viewportY));
         boolean promote = false;
         for (Tab tab : tabs) if (tab.view != null) {
-            boolean show = foreground && tab == current && viewportVisible && !HOME.equals(tab.url) && tab.error.isEmpty() && width > 0 && height > 0;
+            boolean show = !proxy.blocked() && foreground && tab == current && viewportVisible && !HOME.equals(tab.url) && tab.error.isEmpty() && width > 0 && height > 0;
             if (show) {
                 FrameLayout.LayoutParams old = (FrameLayout.LayoutParams)tab.view.getLayoutParams();
                 if (old.width != width || old.height != height || old.leftMargin != viewportX || old.topMargin != viewportY) { FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(width,height); params.leftMargin = viewportX; params.topMargin = viewportY; tab.view.setLayoutParams(params); }
@@ -1062,16 +1227,57 @@ public final class MainActivity extends Activity {
         else if (!promote && root.getChildAt(root.getChildCount()-1) != ui) ui.bringToFront();
     }
     void pauseDownloads() { if (downloads != null) downloads.pauseAll(); }
+    private void blockWorkers(boolean block) {
+        android.webkit.ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setBlockNetworkLoads(block);
+        privateSession.blockWorkers(block);
+    }
     void pauseNetworkPages() throws InterruptedException {
         java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
-        runOnUiThread(() -> { for (Tab tab : tabs) if (tab.view != null) tab.view.stopLoading(); stopped.countDown(); });
+        runOnUiThread(() -> {
+            if (!destroyed && proxy.blocked()) hideWebPages();
+            stopped.countDown();
+        });
         if (!stopped.await(4,java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("网页连接无法安全暂停");
     }
-    void hideWebPages() { leavePage(active()); viewportVisible = false; for (Tab tab : tabs) if (!HOME.equals(tab.url)) { clearFind(tab); if (tab.view != null) tab.view.stopLoading(); tab.error = "代理内核已停止，请重新连接或明确断开后再刷新"; tab.loading = false; } positionPages(); }
+    void hideWebPages() {
+        blockWorkers(true); viewportVisible = false;
+        // Stop live page scripts and sockets, preserving only the tab metadata.
+        for (Tab tab : tabs) {
+            if (tab.view != null) {
+                tab.view.getSettings().setBlockNetworkLoads(true);
+                disposePage(tab);
+            } else if (!tab.loading) continue;
+            if (!HOME.equals(tab.url)) {
+                tab.error = NetworkGuard.BLOCKED;
+                tab.loading = false; tab.loaded = false; tab.titleReady = false;
+            }
+        }
+        positionPages();
+    }
     private void reload(Tab tab) {
+        if (proxy.blocked()) { tab.loading = false; tab.error = NetworkGuard.BLOCKED; changed(); positionPages(); return; }
+        if (!tab.loaded || tab.view == null) { loadExisting(tab); changed(); positionPages(); return; }
         leavePage(tab); clearFind(tab); tab.error = ""; tab.loading = true; tab.view.reload(); changed(); positionPages();
     }
-    void reloadNetworkPages() { main.post(() -> { for (Tab tab : tabs) if (tab.view != null && !HOME.equals(tab.url)) reload(tab); }); }
+    void reloadNetworkPages() {
+        main.post(() -> {
+            if (destroyed || proxy.blocked()) return;
+            boolean startup = startupRoutePending;
+            startupRoutePending = false;
+            blockWorkers(false);
+            Tab current = active();
+            for (Tab tab : tabs) {
+                if (tab.view != null) tab.view.getSettings().setBlockNetworkLoads(false);
+                if (HOME.equals(tab.url) || proxy.blocked()) continue;
+                if (tab.loaded && tab.view != null) reload(tab);
+                else if ((startup && tab.loading) || NetworkGuard.BLOCKED.equals(tab.error)) {
+                    tab.loading = false;
+                    if (tab == current) loadExisting(tab);
+                }
+            }
+            changed(); positionPages();
+        });
+    }
     Proxy proxyForDownloads() { return proxy.downloadProxy(); }
     int downloadConnections() { return connectionCount; }
     void changed() {
@@ -1113,9 +1319,16 @@ public final class MainActivity extends Activity {
     void toast(String message) { send(Map.of("type","toast","message",message == null ? "操作未完成" : message)); }
     // 推送快照只在对应修订号变化时才携带大数组；界面按修订号保留上一份（invoke("snapshot") 始终返回完整快照）。
     private long sentBookmarkRevision = -1, sentHistoryRevision = -1, sentSearchQueryRevision = -1;
+    private long sentCredentialRevision = -1;
+    private boolean sentCredentialLocked;
+    private Map<String,Object> buildIdentity;
+    private Map<String,Object> runtimeIdentity = Map.of();
     private Map<String,Object> snapshot() { return buildSnapshot(false); }
     private Map<String,Object> buildSnapshot(boolean full) {
+        requireLocalState();
         Map<String,Object> result = new LinkedHashMap<>(); result.put("platform","android"); result.put("version",BuildConfig.VERSION_NAME);
+        result.put("build",buildIdentity); result.put("runtime",runtimeIdentity);
+        result.put("downloadCapabilities",Map.of("maxItems",200,"maxBatch",100,"commands",List.of("pause","resume","retry","removeCompleted")));
         result.put("privateAvailable", privateSession.available()); result.put("adBlock",adFilter.snapshot());
         result.put("siteClearAvailable",siteClearAvailable());
         result.put("viewportRevision", viewportState.revision);
@@ -1132,7 +1345,11 @@ public final class MainActivity extends Activity {
             if (!tab.error.isEmpty()) value.put("error",tab.error);
             values.add(value);
         }
-        result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision); result.put("searchQueryRevision",searchQueryRevision); result.put("credentialRevision",credentialRevision); result.put("credentialsLocked",credentialsLocked); result.put("credentials",CredentialVault.publicList(credentials));
+        result.put("bookmarkRevision",bookmarkRevision); result.put("historyRevision",historyRevision); result.put("searchQueryRevision",searchQueryRevision); result.put("credentialRevision",credentialRevision); result.put("credentialsLocked",credentialsLocked);
+        if (full || sentCredentialRevision != credentialRevision || sentCredentialLocked != credentialsLocked) {
+            result.put("credentials",credentialSummaries.snapshot(credentials,credentialRevision,credentialsLocked));
+            sentCredentialRevision = credentialRevision; sentCredentialLocked = credentialsLocked;
+        }
         result.put("tabs",values); result.put("activeId",activeId == null ? "" : activeId);
         if (full || sentBookmarkRevision != bookmarkRevision) { result.put("bookmarks", new ArrayList<>(bookmarks)); sentBookmarkRevision = bookmarkRevision; }
         if (full || sentHistoryRevision != historyRevision) { result.put("history", new ArrayList<>(history)); sentHistoryRevision = historyRevision; }
@@ -1151,6 +1368,7 @@ public final class MainActivity extends Activity {
                     JsonObject message = SafeHttp.JSON.fromJson(raw, JsonObject.class); requestId = string(message,"requestId",""); String action = string(message,"action","");
                     if (!requestId.matches("r[0-9]{1,12}") || action.length() > 40) throw new IllegalArgumentException("请求格式无效");
                     JsonObject payload = message.has("payload") && message.get("payload").isJsonObject() ? message.getAsJsonObject("payload") : new JsonObject(); final String id = requestId;
+                    requireLocalState();
                     if ((action.equals("viewport") || action.equals("normalFrameReady")) && !viewportState.matches(payload, activeId)) {
                         reply(id,null,null); return; // Drop late layout messages without a user-visible error.
                     } else if (action.equals("stopFind")) {
@@ -1159,13 +1377,21 @@ public final class MainActivity extends Activity {
                         if (matchesPage(tab,payload) && tab.find != null && tab.find.matches(token)) clearFind(tab);
                         reply(id,null,null); return; // Late cleanups cannot stop a newer query or a different page.
                     }
-                    if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new IllegalStateException("标签页已切换，请重新操作");
-                    if (active().isPrivate && List.of("bookmark","removeBookmark","removeBookmarks","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","removeSearchQuery","removeSearchQueries","clearSearchQueries","saveCredential","removeCredential","exportBackup","pickBackupFile","previewBackup","applyBackup","cancelBackup","download","setAdBlock").contains(action))
+                    if (payload.has("tabId") && !activeId.equals(string(payload,"tabId",""))) throw new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"标签页已切换，请重新操作");
+                    if (active().isPrivate && List.of("bookmark","removeBookmark","removeBookmarks","moveBookmarks","editBookmark","pickBookmarkFile","importBookmarks","exportBookmarks","removeHistory","clearHistory","removeSearchQuery","removeSearchQueries","clearSearchQueries","saveCredential","removeCredential","importCredentialCsv","exportBackup","pickBackupFile","previewBackup","applyBackup","cancelBackup","download","setAdBlock").contains(action))
                         throw new IllegalStateException("请切换到普通标签页后再管理收藏、历史、下载或过滤规则");
                     if (action.equals("settings") && viewportState.protectedWindow && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean())
                         throw new IllegalStateException("请等待无痕页完全关闭后再启用 WebView 调试");
                     if (action.equals("readArticle")) {
                         readArticle(payload,id);
+                    } else if (action.equals("translatePage")) {
+                        translatePage(payload,id);
+                    } else if (action.equals("translationSettings")) {
+                        translationSettings(payload,id);
+                    } else if (action.equals("showMoreMenu")) {
+                        showMoreMenu(payload,id);
+                    } else if (action.equals("credentialSubmission")) {
+                        credentialSubmission(payload,id);
                     } else if (action.equals("clearSiteData")) {
                         clearSiteData(payload,id);
                     } else if (action.equals("videoControl")) {
@@ -1176,10 +1402,14 @@ public final class MainActivity extends Activity {
                         sleepTab(payload,id);
                     } else if (action.equals("searchSelection")) {
                         searchSelection(payload,id);
+                    } else if (action.equals("credentialHint")) {
+                        credentialHintAsync(payload,id);
                     } else if (action.equals("fillCredential")) {
                         fillCredentialAsync(payload,id);
                     } else if (action.equals("captureCredential")) {
                         captureCredentialAsync(payload,id);
+                    } else if (action.equals("importCredentialCsv")) {
+                        chooseCredentialCsv(payload,id);
                     } else if (action.equals("exportBackup")) {
                         exportBackupAsync(payload,id);
                     } else if (action.equals("pickBackupFile")) {
@@ -1206,29 +1436,114 @@ public final class MainActivity extends Activity {
                         applyDnsAsync(targetDns,id);
                     } else if (action.equals("settings") && hasBoolean(payload,"webDebugging") && payload.get("webDebugging").getAsBoolean()) {
                         updateSettings(payload); confirmWebDebugging(id);
-                    } else if (List.of("download","importProfile","removeProfile","connectProxy","disconnectProxy","selectNode","checkUpdate").contains(action)) {
+                    } else if (action.equals("cancelProxyConnection")) {
+                        if (!proxy.cancelPendingConnection()) reply(id,null,null);
+                        else operations.execute(() -> { try { proxy.finishCancelledConnection(); reply(id,null,null); } catch (Throwable error) { replyFailure(id,error); } });
+                    } else if (List.of("download","importProfile","removeProfile","connectProxy","disconnectProxy","selectNode","checkUpdate","checkNetworkPrivacy").contains(action)) {
                         if (action.equals("download")) requestNotifications();
-                        operations.execute(() -> { try { Object value = asyncDispatch(action,payload); reply(id,value,null); } catch (Throwable error) { reply(id,null,SafeHttp.error(error)); } });
+                        if (action.equals("disconnectProxy")) proxy.cancelConnection();
+                        // Capture before queueing: a later disconnect invalidates even work that hasn't started.
+                        long generation = proxy.connectionGeneration();
+                        boolean connection = action.equals("connectProxy") || action.equals("selectNode");
+                        if (connection) proxy.queueConnection();
+                        try {
+                            operations.execute(() -> { try { Object value = asyncDispatch(action,payload,generation); reply(id,value,null); } catch (Throwable error) { replyFailure(id,error); } finally { if (connection) proxy.finishConnection(); } });
+                        } catch (RuntimeException error) { if (connection) proxy.finishConnection(); throw error; }
                     } else reply(requestId, dispatch(action,payload), null);
-                } catch (Throwable error) { if (requestId != null) reply(requestId,null,SafeHttp.error(error)); }
+                } catch (Throwable error) { if (requestId != null) replyFailure(requestId,error); }
             });
         }
     }
-    private void reply(String id, Object result, String error) { Map<String,Object> response = new LinkedHashMap<>(); response.put("requestId",id); if (error == null) response.put("result",result); else response.put("error",error); send(response); }
-    // Only the trusted browser chrome may launch a document picker. The page
-    // WebViews have neither this bridge nor access to content:// documents.
-    private static final int BOOKMARK_DOCUMENT = 6104, WALLPAPER_DOCUMENT = 6105, BACKUP_DOCUMENT = 6108;
+    private void reply(String id, Object result, String error) { Map<String,Object> response = new LinkedHashMap<>(); response.put("requestId",id); if (error == null) response.put("result",result); else response.put("error",ActionErrors.encode(error)); send(response); }
+    private void replyFailure(String id, Throwable error) { send(Map.of("requestId",id,"error",ActionErrors.encode(error))); }
+    // Management document pickers are separate from page uploads. Web pages
+    // receive only the files explicitly selected for their own live document.
+    private static final int BOOKMARK_DOCUMENT = 6104, WALLPAPER_DOCUMENT = 6105, BACKUP_DOCUMENT = 6108, CREDENTIAL_DOCUMENT = 6109;
     private int pickerCode;
     private String pickerRequest, pickerTab;
+    private boolean documentPickerBusy() { return pickerRequest != null || pageSave.busy() || webUploads.busy(); }
     private long pickerRevision, pickerStarted;
+    private long bookmarkPickerDocument;
+    private String bookmarkPickerUrl = "";
+    private boolean bookmarksWriteBlocked;
+    private long credentialPickerDocument;
+    private String credentialPickerUrl;
     private boolean pickerExport, pickerBackupEncrypted;
     private String pickerBackupPassphrase = "", pickerBackupStartSettings = "", pickerBackupCategories = "";
     private final BackupStore.Selection backupSelection = new BackupStore.Selection();
+    private void chooseCredentialCsv(JsonObject payload, String request) {
+        BrowserLibrary.checkRevision(payload,credentialRevision);
+        if (credentialsLocked || vaultKey == null) throw new ActionErrors.Failure(ActionErrors.Code.VAULT_LOCKED,"密码本已锁定，未导入任何记录");
+        if (documentPickerBusy() || credentialImportBusy || !foreground) throw new IllegalStateException("请先完成文件选择或密码导入");
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*").putExtra(Intent.EXTRA_LOCAL_ONLY,true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        pickerRequest = request; pickerCode = CREDENTIAL_DOCUMENT; pickerTab = activeId;
+        pickerRevision = credentialRevision; pickerStarted = android.os.SystemClock.elapsedRealtime();
+        credentialPickerDocument = active().documentRevision;
+        credentialPickerUrl = active().url;
+        credentialImportBusy = true;
+        try { startActivityForResult(intent,CREDENTIAL_DOCUMENT); }
+        catch (RuntimeException unavailable) { pickerRequest = null; credentialImportBusy = false; throw new ActionErrors.Failure(ActionErrors.Code.BRIDGE_UNAVAILABLE,"无法打开系统文件选择器",unavailable); }
+    }
+    private boolean credentialImportCurrent(String tab, long revision, long started) {
+        return !destroyed && foreground && active() != null && !active().isPrivate && tab.equals(activeId)
+            && active().documentRevision == credentialPickerDocument && active().url.equals(credentialPickerUrl)
+            && !credentialsLocked && vaultKey != null && credentialRevision == revision
+            && android.os.SystemClock.elapsedRealtime() - started < 300000L;
+    }
+    private void readCredentialCsv(String request, Uri target) {
+        final String tab = pickerTab;
+        final long revision = pickerRevision, started = pickerStarted;
+        if (!credentialImportCurrent(tab,revision,started)) {
+            credentialImportBusy = false; replyFailure(request,new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"标签页或密码本已变化，请重新导入")); return;
+        }
+        final List<Map<String,Object>> current = new ArrayList<>(credentials);
+        operations.execute(() -> {
+            final CredentialCsv.Plan plan;
+            try (InputStream input = getContentResolver().openInputStream(target)) {
+                if (input == null) throw new IOException();
+                plan = CredentialCsv.plan(SafeHttp.limited(input,CredentialCsv.MAX_BYTES),current,System.currentTimeMillis());
+            } catch (Exception invalid) {
+                main.post(() -> { credentialImportBusy = false;
+                    ActionErrors.Code code = ActionErrors.classify(invalid);
+                    replyFailure(request,new ActionErrors.Failure(code == ActionErrors.Code.OPERATION_FAILED ? ActionErrors.Code.INVALID_INPUT : code,
+                        "无法读取密码 CSV，请重新选择本机 UTF-8 文件",invalid)); });
+                return;
+            }
+            main.post(() -> {
+                if (!credentialImportCurrent(tab,revision,started)) {
+                    credentialImportBusy = false; plan.rows.clear(); replyFailure(request,new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"标签页或密码本已变化，请重新导入")); return;
+                }
+                final boolean[] replied = { false };
+                AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("导入密码")
+                    .setMessage(plan.summary() + "\n\n同一网站来源、同一用户名的已有记录不会覆盖；冲突密码保留本机值。确认后使用系统加密保存。CSV 本身是明文，请在导入后妥善删除或保管。")
+                    .setNegativeButton(plan.counts.get("added") > 0 ? "取消" : "关闭",(d,w) -> {
+                        replied[0] = true; reply(request,plan.counts.get("added") == 0 ? plan.counts : null,null);
+                    });
+                if (plan.counts.get("added") > 0) builder.setPositiveButton("导入并加密保存",(d,w) -> {
+                    replied[0] = true;
+                    try {
+                        if (!credentialImportCurrent(tab,revision,started)) throw new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"标签页或密码本已变化，请重新导入");
+                        persistCredentials(plan.rows);
+                        credentials.clear(); credentials.addAll(plan.rows); credentialRevision++; changed();
+                        reply(request,plan.counts,null);
+                    } catch (Exception failed) { replyFailure(request,failed); }
+                });
+                AlertDialog dialog = builder.create(); credentialImportDialog = dialog;
+                dialog.setOnDismissListener(d -> {
+                    if (credentialImportDialog == dialog) credentialImportDialog = null;
+                    credentialImportBusy = false; plan.rows.clear();
+                    if (!replied[0]) reply(request,null,null);
+                });
+                dialog.show();
+            });
+        });
+    }
     private void chooseWallpaper(JsonObject payload, String request) {
         Tab tab = active();
         if (tab == null || !PageTools.wallpaperHome(tab,string(payload,"tabId",""),tab.documentRevision))
             throw new IllegalStateException("请在当前普通首页选择壁纸");
-        if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
+        if (documentPickerBusy() || !foreground) throw new IllegalStateException("请先完成文件选择");
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType("image/*").putExtra(Intent.EXTRA_LOCAL_ONLY,true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         pickerRequest = request; pickerCode = WALLPAPER_DOCUMENT; pickerTab = tab.id;
@@ -1267,7 +1582,7 @@ public final class MainActivity extends Activity {
         if (encrypted && credentialsLocked) throw new IllegalStateException("密码本已锁定，无法导出完整备份；可先导出不含密码的普通备份");
         JsonArray exportCategories = payload.has("categories") && payload.get("categories").isJsonArray() ? payload.getAsJsonArray("categories") : null;
         if (exportCategories != null && !knownBackupCategory(exportCategories)) throw new IllegalStateException("请至少选择一类要导出的数据");
-        if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
+        if (documentPickerBusy() || !foreground) throw new IllegalStateException("请先完成文件选择");
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/json");
         intent.putExtra(Intent.EXTRA_TITLE,BackupStore.filename(encrypted));
@@ -1281,7 +1596,7 @@ public final class MainActivity extends Activity {
         catch (RuntimeException ex) { pickerRequest = null; pickerBackupPassphrase = ""; pickerBackupCategories = ""; throw new IllegalStateException("无法打开系统文件选择器"); }
     }
     private void pickBackupFileAsync(JsonObject payload, String request) {
-        if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
+        if (documentPickerBusy() || !foreground) throw new IllegalStateException("请先完成文件选择");
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/json");
         pickerCode = BACKUP_DOCUMENT; pickerRequest = request; pickerTab = activeId; pickerRevision = bookmarkRevision;
@@ -1364,10 +1679,11 @@ public final class MainActivity extends Activity {
                 out.add("counts",preview.getAsJsonObject("counts"));
                 out.add("diff", BackupStore.previewDiff(current, data));
                 reply(request,out,null);
-            } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
+            } catch (Throwable failure) { replyFailure(request,failure); }
         });
     }
     private void applyBackupAsync(JsonObject payload, String request) {
+        if (bookmarksWriteBlocked) throw new ActionErrors.Failure(ActionErrors.Code.ROLLBACK_FAILED,"请先核对收藏存储");
         String token = string(payload,"token",""), pass = string(payload,"passphrase","");
         JsonArray categories = payload.has("categories") && payload.get("categories").isJsonArray() ? payload.getAsJsonArray("categories") : null;
         final BackupSnapshot snapshot = captureBackupSnapshot();
@@ -1378,19 +1694,19 @@ public final class MainActivity extends Activity {
                 String raw;
                 synchronized (backupSelection) { raw = backupSelection.take(token,true,System.currentTimeMillis()); }
                 data = BackupStore.parseBackup(raw,pass.isEmpty() ? null : pass).getAsJsonObject("data");
-            } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); return; }
+            } catch (Throwable failure) { replyFailure(request,failure); return; }
             try {
                 JsonObject merged = BackupStore.mergeBackup(currentBackupDoc(snapshot),data,categories);
                 applyBackupPlanned(request,merged,categories,expectBookmarks,expectHistory,expectQueries,expectCredentials);
-            } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
+            } catch (Throwable failure) { replyFailure(request,failure); }
         });
     }
-    private void failPlanned(JsonObject added, JsonObject skipped, JsonObject errors, String key, String message) {
+    private void failPlanned(JsonObject added, JsonObject skipped, JsonObject errors, String key, ActionErrors.Code code) {
         int planned = added.get(key).getAsInt();
         if (planned <= 0) return;
         skipped.addProperty(key,skipped.get(key).getAsInt() + planned);
         added.addProperty(key,0);
-        errors.addProperty(key,message);
+        errors.add(key,SafeHttp.JSON.toJsonTree(ActionErrors.encode(new ActionErrors.Failure(code,"backup"))));
     }
     private BackupCommit.Sink backupSink() {
         final File scriptsFile = new File(getFilesDir(),"userscripts.json");
@@ -1453,13 +1769,13 @@ public final class MainActivity extends Activity {
         }
         if (picked.contains("credentials") && added.get("credentials").getAsInt() > 0) {
             try {
-                if (credentialsLocked || vaultKey == null) throw new IllegalStateException("密码本已锁定，未导入密码记录");
+                if (credentialsLocked || vaultKey == null) throw new ActionErrors.Failure(ActionErrors.Code.VAULT_LOCKED,"backup");
                 List<Map<String,Object>> next = CredentialVault.parse(merged.getAsJsonArray("credentials"));
                 String encoded = CredentialVault.encrypt(SafeHttp.JSON.toJson(next).getBytes(StandardCharsets.UTF_8),vaultKey);
                 nextCredentials = next; encodedVault = encoded;
                 prefsNext.put("credentialVault",encoded); planned.add("credentials");
             } catch (Throwable failure) {
-                failPlanned(added,skipped,errors,"credentials",SafeHttp.error(failure));
+                failPlanned(added,skipped,errors,"credentials",BackupCommit.writeFailure(failure));
             }
         }
         if (picked.contains("scripts") && merged.has("scripts") && added.get("scripts").getAsInt() > 0) {
@@ -1468,15 +1784,16 @@ public final class MainActivity extends Activity {
                 int wanted = added.get("scripts").getAsInt();
                 if (scriptPlan.added != wanted) {
                     skipped.addProperty("scripts",skipped.get("scripts").getAsInt() + Math.max(0,wanted - scriptPlan.added));
-                    errors.addProperty("scripts","部分脚本未通过依赖或存储校验，已按实际导入数返回");
+                    errors.add("scripts",SafeHttp.JSON.toJsonTree(ActionErrors.encode(new ActionErrors.Failure(ActionErrors.Code.INVALID_INPUT,"backup"))));
                 }
                 added.addProperty("scripts",scriptPlan.added);
                 if (scriptPlan.added > 0) planned.add("scripts");
             } catch (Throwable failure) {
-                failPlanned(added,skipped,errors,"scripts",SafeHttp.error(failure));
+                failPlanned(added,skipped,errors,"scripts",BackupCommit.writeFailure(failure));
             }
         }
 
+        boolean rollbackFailed = false;
         if (!prefsNext.isEmpty() || (scriptPlan != null && scriptPlan.added > 0)) {
             // The plan is built off the main thread; verify nothing changed on the main thread since
             // the snapshot before committing files, so a concurrent edit is never overwritten.
@@ -1494,7 +1811,8 @@ public final class MainActivity extends Activity {
             BackupCommit.Result result = BackupCommit.commit(backupSink(),prefsNext,
                 scriptPlan != null && scriptPlan.added > 0 ? scriptPlan.bytes : null);
             if (!result.ok) {
-                for (String key : planned) failPlanned(added,skipped,errors,key,"本地资料保存失败");
+                rollbackFailed = result.rollbackFailed;
+                for (String key : planned) failPlanned(added,skipped,errors,key,result.code);
                 // 提交失败时没有任何资料写入成功：内存与其他类别都保持导入前的状态。
                 nextBookmarks = null; nextHistory = null; nextQueries = null; nextCredentials = null; scriptPlan = null;
             }
@@ -1503,6 +1821,7 @@ public final class MainActivity extends Activity {
         final List<Map<String,Object>> finalBookmarks = nextBookmarks, finalHistory = nextHistory,
             finalQueries = nextQueries, finalCredentials = nextCredentials;
         final UserScripts.ImportPlan finalScripts = scriptPlan;
+        final boolean needsReview = rollbackFailed;
         main.post(() -> {
             if (destroyed) return;
             try {
@@ -1511,41 +1830,58 @@ public final class MainActivity extends Activity {
                 if (finalQueries != null) { searchQueries.clear(); searchQueries.addAll(finalQueries); searchQueryRevision++; }
                 if (finalCredentials != null) { credentials.clear(); credentials.addAll(finalCredentials); credentialRevision++; }
                 if (finalScripts != null && finalScripts.added > 0) { userScripts.applyImport(finalScripts); scriptsChanged(); }
-                String settingsError = "";
+                JsonObject settingsError = null;
                 boolean settingsRestored = merged.get("settingsRestored").getAsBoolean();
                 if (settingsRestored) {
-                    try { updateSettings(SafeHttp.JSON.fromJson(SafeHttp.JSON.toJson(merged.getAsJsonObject("settings")),JsonObject.class)); }
-                    catch (Exception failure) { settingsError = SafeHttp.error(failure); }
+                    if (needsReview) settingsError = SafeHttp.JSON.toJsonTree(ActionErrors.encode(
+                        new ActionErrors.Failure(ActionErrors.Code.ROLLBACK_FAILED,"backup"))).getAsJsonObject();
+                    else try { updateSettings(SafeHttp.JSON.fromJson(SafeHttp.JSON.toJson(merged.getAsJsonObject("settings")),JsonObject.class)); }
+                    catch (Exception failure) { settingsError = SafeHttp.JSON.toJsonTree(ActionErrors.encode(
+                        new ActionErrors.Failure(BackupCommit.writeFailure(failure),"backup"))).getAsJsonObject(); }
                 }
                 changed();
                 JsonObject out = new JsonObject();
                 out.add("added",added); out.add("skipped",skipped); out.add("duplicates",duplicates); out.add("capacity",capacity);
                 out.add("errors",errors);
-                out.addProperty("settingsRestored",settingsRestored && settingsError.isEmpty());
-                out.addProperty("settingsError",settingsError);
-                if (merged.has("startSettings")) out.add("startSettings",merged.getAsJsonObject("startSettings"));
+                out.addProperty("settingsRestored",settingsRestored && settingsError == null);
+                out.add("settingsError",settingsError);
+                if (merged.has("startSettings")) {
+                    if (needsReview) errors.add("startSettings",SafeHttp.JSON.toJsonTree(ActionErrors.encode(
+                        new ActionErrors.Failure(ActionErrors.Code.ROLLBACK_FAILED,"backup"))));
+                    else out.add("startSettings",merged.getAsJsonObject("startSettings"));
+                }
                 reply(request,out,null);
-            } catch (Throwable failure) { reply(request,null,SafeHttp.error(failure)); }
+            } catch (Throwable failure) { replyFailure(request,failure); }
         });
     }
     private void chooseBookmarkFile(boolean exporting, String requestId) {
-        if (pickerRequest != null || !foreground) throw new IllegalStateException("请先完成文件选择");
+        if (documentPickerBusy() || !foreground) throw new IllegalStateException("请先完成文件选择");
         Intent intent = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(exporting ? "application/json" : "*/*");
         if (exporting) intent.putExtra(Intent.EXTRA_TITLE,"Mica-bookmarks.json");
         pickerCode = BOOKMARK_DOCUMENT; pickerRequest = requestId; pickerTab = activeId; pickerRevision = bookmarkRevision;
+        bookmarkPickerDocument = active().documentRevision; bookmarkPickerUrl = active().url;
         pickerStarted = android.os.SystemClock.elapsedRealtime(); pickerExport = exporting;
         try { startActivityForResult(intent, BOOKMARK_DOCUMENT); }
         catch (RuntimeException ex) { pickerRequest = null; throw new IllegalStateException("无法打开系统文件选择器"); }
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (WebFileChooser.handles(code)) {
+            if (webUploads != null) webUploads.complete(code,result,data);
+            return;
+        }
         if (code == PageSave.CODE) {
             if (pageSave != null) pageSave.complete(result, data);
             return;
         }
         if (code != pickerCode || pickerRequest == null || destroyed) return;
+        if (code == CREDENTIAL_DOCUMENT && !foreground) {
+            Uri selected = data == null ? null : data.getData();
+            credentialPickerCompletion = () -> completeDocumentPicker(code,result,selected);
+            return;
+        }
         if (code == BACKUP_DOCUMENT) {
             Uri selected = data == null ? null : data.getData();
             synchronized (backupSelection) {
@@ -1554,7 +1890,7 @@ public final class MainActivity extends Activity {
                     catch (RuntimeException failure) {
                         String pending = pickerRequest; pickerRequest = null;
                         pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
-                        if (pending != null) reply(pending,null,SafeHttp.error(failure));
+                        if (pending != null) replyFailure(pending,failure);
                     }
                 });
                 backupSelection.resume(foreground && !destroyed);
@@ -1563,18 +1899,30 @@ public final class MainActivity extends Activity {
         }
         completeDocumentPicker(code,result,data == null ? null : data.getData());
     }
+    // DocumentsUI may rename duplicate files. Missing provider metadata must not fail a completed write.
+    private String savedBackupName(Uri target) {
+        try (Cursor cursor = getContentResolver().query(target, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (column >= 0) return BackupStore.displayName(cursor.getString(column));
+            }
+        } catch (RuntimeException ignored) { /* Some providers only grant write access. */ }
+        return "";
+    }
     private void completeDocumentPicker(int code, int result, Uri target) {
         String request = pickerRequest; pickerRequest = null;
         // Capture the picker fields before clearing them: the backup branch still needs them.
         final boolean exporting = pickerExport, encrypted = pickerBackupEncrypted;
         final String pass = pickerBackupPassphrase, startJson = pickerBackupStartSettings, categoriesJson = pickerBackupCategories;
         pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
-        if (result == RESULT_CANCELED) { reply(request,null,null); return; }
+        if (result == RESULT_CANCELED) { if (code == CREDENTIAL_DOCUMENT) credentialImportBusy = false; reply(request,null,null); return; }
         if (result != RESULT_OK || target == null || !"content".equals(target.getScheme())
                 || target.getAuthority() == null || target.getAuthority().isBlank() || target.getUserInfo() != null
                 || (getPackageName()+".files").equals(target.getAuthority())) {
+            if (code == CREDENTIAL_DOCUMENT) credentialImportBusy = false;
             reply(request,null,"请使用系统文件选择器选择文档"); return;
         }
+        if (code == CREDENTIAL_DOCUMENT) { readCredentialCsv(request,target); return; }
         if (code == WALLPAPER_DOCUMENT) {
             if (target.getAuthority() == null || target.getAuthority().isBlank() || target.getUserInfo() != null
                     || !PageTools.wallpaperHome(active(),pickerTab,pickerRevision)
@@ -1608,7 +1956,7 @@ public final class MainActivity extends Activity {
                             else counts.addProperty(key,payloadData.getAsJsonArray(key).size());
                         }
                         JsonObject out = new JsonObject();
-                        out.addProperty("file",BackupStore.filename(encrypted));
+                        out.addProperty("file",savedBackupName(target));
                         out.addProperty("bytes",bytes.length); out.addProperty("encrypted",encrypted); out.add("counts",counts);
                         reply(request,out,null);
                     } else {
@@ -1637,15 +1985,18 @@ public final class MainActivity extends Activity {
                         }
                         reply(request,out,null);
                     }
-                } catch (Throwable failure) { if (!exporting) synchronized (backupSelection) { backupSelection.clear(); } reply(request,null,SafeHttp.error(failure)); }
+                } catch (Throwable failure) { if (!exporting) synchronized (backupSelection) { backupSelection.clear(); } replyFailure(request,failure); }
             });
             return;
         }
         if (active() == null || active().isPrivate || !pickerTab.equals(activeId) || pickerRevision != bookmarkRevision
+                || active().documentRevision != bookmarkPickerDocument || !active().url.equals(bookmarkPickerUrl)
                 || android.os.SystemClock.elapsedRealtime() - pickerStarted >= 300000L) {
-            reply(request,null,"列表已变化或操作已过期，请重新选择"); return;
+            replyFailure(request,new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"列表已变化或操作已过期，请重新选择")); return;
         }
         final List<Map<String,Object>> export = pickerExport ? new ArrayList<>(bookmarks) : null;
+        final String sourceTab = pickerTab, sourceUrl = bookmarkPickerUrl;
+        final long sourceDocument = bookmarkPickerDocument, sourceRevision = pickerRevision;
         operations.execute(() -> {
             try {
                 if (export != null) {
@@ -1659,10 +2010,17 @@ public final class MainActivity extends Activity {
                     try (InputStream in = getContentResolver().openInputStream(target)) {
                         byte[] bytes = SafeHttp.limited(in,BrowserLibrary.FILE_LIMIT);
                         String text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-                        reply(request,text,null);
+                        main.post(() -> {
+                            Tab current = active();
+                            if (destroyed || current == null || current.isPrivate || !sourceTab.equals(activeId) || !sourceUrl.equals(current.url)
+                                    || sourceDocument != current.documentRevision || sourceRevision != bookmarkRevision)
+                                replyFailure(request,new ActionErrors.Failure(ActionErrors.Code.STALE_DOCUMENT,"列表或页面已变化"));
+                            else reply(request,text,null);
+                        });
                     }
                 }
-            } catch (Exception e) { reply(request,null,export == null ? "请选择不超过 2 MiB 的 UTF-8 收藏文件" : "导出失败，请检查文件位置和 2 MiB 备份上限"); }
+            } catch (Exception e) { replyFailure(request,e instanceof java.nio.charset.CharacterCodingException
+                ? ActionErrors.invalid(ActionErrors.Code.INVALID_INPUT,"请选择 UTF-8 收藏文件") : e); }
         });
     }
     private Object dispatch(String action, JsonObject payload) throws Exception {
@@ -1734,13 +2092,6 @@ public final class MainActivity extends Activity {
                 Tab tab = regularPage(payload);
                 setImmersive(tab,enabled); return enabled;
             }
-            case "translatePage": {
-                String url = PageTools.translation(regularPage(payload),string(payload,"target",""),string(payload,"source",""));
-                Tab translation = newTab(false);
-                navigate(translation,url);
-                send(Map.of("type","ui","command","showTab"));
-                return translation.id;
-            }
             case "findInPage": findInPage(currentPage(payload),payload); return null;
             case "setSiteZoom": setSiteZoom(currentPage(payload),payload); return null;
             case "setDesktopMode": {
@@ -1761,39 +2112,47 @@ public final class MainActivity extends Activity {
                 if (hasBoolean(payload,"stop") && payload.get("stop").getAsBoolean()) {
                     Tab tab = active();
                     if (tab != null && tab.loading && tab.id.equals(string(payload,"tabId",""))
-                            && (!payload.has("expectedUrl") || tab.url.equals(string(payload,"expectedUrl","")))
-                            && tab.view != null) { tab.view.stopLoading(); tab.loading = false; changed(); positionPages(); }
+                            && (!payload.has("expectedUrl") || tab.url.equals(string(payload,"expectedUrl","")))) {
+                        if (tab.view != null) tab.view.stopLoading();
+                        tab.loading = false; changed(); positionPages();
+                    }
                     return null;
                 }
                 if (!HOME.equals(active().url)) { if (active().view == null) navigate(active(),active().url); else reload(active()); } return null;
             case "bookmark": {
+                if (bookmarksWriteBlocked) throw new ActionErrors.Failure(ActionErrors.Code.ROLLBACK_FAILED,"请先核对收藏存储");
                 String url = string(payload,"url",active().url); if (!SafeHttp.webUrl(url)) throw new IllegalArgumentException("当前页面无法收藏");
-                boolean removed = bookmarks.removeIf(entry -> url.equals(entry.get("url")));
+                List<Map<String,Object>> next = new ArrayList<>(bookmarks);
+                boolean removed = next.removeIf(entry -> url.equals(entry.get("url")));
                 if (!removed) {
-                    if (bookmarks.size() >= BrowserLibrary.MAX_BOOKMARKS) throw new IllegalStateException("收藏已满，请先清理");
-                    bookmarks.add(0, BrowserLibrary.record(url, url.equals(active().url) ? active().title : cleanTitle(null,url), System.currentTimeMillis(), ""));
+                    if (next.size() >= BrowserLibrary.MAX_BOOKMARKS) throw new IllegalStateException("收藏已满，请先清理");
+                    next.add(0, BrowserLibrary.record(url, url.equals(active().url) ? active().title : cleanTitle(null,url), System.currentTimeMillis(), ""));
                 }
-                bookmarkRevision++; saveLocal(); changed(); return !removed;
+                replaceBookmarks(next); return !removed;
             }
             case "removeBookmark": {
                 if (payload.has("revision")) BrowserLibrary.checkRevision(payload,bookmarkRevision);
                 String url = string(payload,"url",active().url);
-                if (!bookmarks.removeIf(entry -> url.equals(entry.get("url")))) return false;
-                bookmarkRevision++; saveLocal(); changed(); return true;
+                List<Map<String,Object>> next = new ArrayList<>(bookmarks);
+                if (!next.removeIf(entry -> url.equals(entry.get("url")))) return false;
+                replaceBookmarks(next); return true;
             }
             case "removeBookmarks": {
                 BrowserLibrary.checkRevision(payload,bookmarkRevision);
                 List<Map<String,Object>> next = BrowserLibrary.removeByUrls(bookmarks,payload.get("urls"));
-                bookmarks.clear(); bookmarks.addAll(next);
-                bookmarkRevision++; saveLocal(); changed(); return next.size();
+                replaceBookmarks(next); return next.size();
+            }
+            case "moveBookmarks": {
+                BrowserLibrary.checkRevision(payload,bookmarkRevision);
+                List<Map<String,Object>> next = BrowserLibrary.moveByUrls(bookmarks,payload.get("urls"),string(payload,"folder",""));
+                replaceBookmarks(next); return next.size();
             }
             case "editBookmark":
             case "importBookmarks": {
                 BrowserLibrary.checkRevision(payload,bookmarkRevision);
                 List<Map<String,Object>> next = action.equals("editBookmark")
                     ? BrowserLibrary.edit(bookmarks,payload) : BrowserLibrary.merge(bookmarks,payload.get("records"));
-                bookmarks.clear(); bookmarks.addAll(next);
-                bookmarkRevision++; saveLocal(); changed(); return null;
+                replaceBookmarks(next); return null;
             }
             case "removeHistory":
             case "clearHistory": {
@@ -1820,12 +2179,19 @@ public final class MainActivity extends Activity {
             case "saveCredential": {
                 BrowserLibrary.checkRevision(payload,credentialRevision);
                 if (!payload.has("credential") || !payload.get("credential").isJsonObject()) throw new IllegalArgumentException("密码记录格式无效");
-                List<String> oldIds = new ArrayList<>();
-                for (Map<String,Object> r : credentials) oldIds.add(String.valueOf(r.get("id")));
-                List<Map<String,Object>> next = CredentialVault.upsert(credentials,payload.getAsJsonObject("credential"),System.currentTimeMillis());
+                JsonObject draft = payload.getAsJsonObject("credential");
+                String recordId = string(draft,"id","");
+                if (focusedCredential(payload)) {
+                    Tab tab = regularPage(payload);
+                    checkCredentialPage(tab,true,string(draft,"url",""));
+                    if (!recordId.isEmpty()) for (Map<String,Object> row : credentials) if (recordId.equals(row.get("id"))) {
+                        if (!string(draft,"username","").equals(row.get("username"))) throw new IllegalStateException("账号已变化，请重试");
+                        checkCredentialPage(tab,true,String.valueOf(row.get("url")));
+                    }
+                }
+                List<Map<String,Object>> next = CredentialVault.upsert(credentials,draft,System.currentTimeMillis());
                 persistCredentials(next);
-                String savedId = String.valueOf(next.get(0).get("id"));
-                for (Map<String,Object> r : next) if (!oldIds.contains(String.valueOf(r.get("id")))) { savedId = String.valueOf(r.get("id")); break; }
+                String savedId = recordId.isEmpty() ? String.valueOf(next.get(0).get("id")) : recordId;
                 credentials.clear(); credentials.addAll(next);
                 credentialRevision++; saveLocal(); changed();
                 return Map.of("id",savedId);
@@ -1837,7 +2203,15 @@ public final class MainActivity extends Activity {
                 credentials.clear(); credentials.addAll(next);
                 credentialRevision++; saveLocal(); changed(); return null;
             }
+            case "copyDiagnostics": {
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                if (clipboard == null) throw new IllegalStateException("系统剪贴板不可用");
+                clipboard.setPrimaryClip(ClipData.newPlainText("Mica diagnostics",
+                    BuildIdentity.diagnostics(BuildConfig.VERSION_NAME,buildIdentity,runtimeIdentity)));
+                return Map.of("copied",true);
+            }
             case "copyCredential": {
+                if (active().isPrivate) throw new IllegalStateException("无痕浏览不提供此项操作");
                 String wanted = string(payload,"id","");
                 for (Map<String,Object> row : credentials) if (wanted.equals(row.get("id")) && !credentialsLocked) {
                     ClipboardManager clipboard = getSystemService(ClipboardManager.class);
@@ -1909,7 +2283,7 @@ public final class MainActivity extends Activity {
                 if (parsed.requires.isEmpty()) {
                     try {
                         Object installed = userScripts.install(parsed); scriptsChanged(); reply(requestId,installed,null);
-                    } catch (Exception error) { reply(requestId,null,SafeHttp.error(error)); }
+                    } catch (Exception error) { replyFailure(requestId,error); }
                     return;
                 }
                 scriptInstallBusy = true;
@@ -1929,10 +2303,10 @@ public final class MainActivity extends Activity {
                             try {
                                 if (!foreground || destroyed || ui == null || !UI_URL.equals(ui.getUrl())) { reply(requestId,null,"请在浏览器前台确认安装"); return; }
                                 Object installed = userScripts.install(parsed, fetched); scriptsChanged(); reply(requestId,installed,null);
-                            } catch (Exception error) { reply(requestId,null,SafeHttp.error(error)); }
+                            } catch (Exception error) { replyFailure(requestId,error); }
                         });
                     } catch (Exception error) {
-                        main.post(() -> { scriptInstallBusy = false; reply(requestId,null,SafeHttp.error(error)); });
+                        main.post(() -> { scriptInstallBusy = false; replyFailure(requestId,error); });
                     }
                 });
             }).create();
@@ -2007,6 +2381,14 @@ public final class MainActivity extends Activity {
                 throw new IllegalArgumentException("自定义 DNS 地址无效");
             nextDns = String.join(",",SafeHttp.dnsServers(payload.get("dns").getAsString().trim()));
         }
+        if (payload.has("proxyKillSwitch") || payload.has("proxyDnsProtection")) {
+            for (String key : List.of("proxyKillSwitch", "proxyDnsProtection"))
+                if (payload.has(key) && !hasBoolean(payload, key)) throw new IllegalArgumentException("网络保护开关无效");
+            boolean lock = payload.has("proxyKillSwitch") ? payload.get("proxyKillSwitch").getAsBoolean() : Boolean.TRUE.equals(settings.get("proxyKillSwitch"));
+            boolean dns = payload.has("proxyDnsProtection") ? payload.get("proxyDnsProtection").getAsBoolean() : Boolean.TRUE.equals(settings.get("proxyDnsProtection"));
+            proxy.configure(lock, dns);
+            settings.put("proxyKillSwitch", lock); settings.put("proxyDnsProtection", dns);
+        }
         if (nextTheme != null) settings.put("theme",nextTheme);
         if (nextConnections > 0) { connectionCount = nextConnections; settings.put("connections",nextConnections); }
         settings.put("searchTemplate",nextTemplate);
@@ -2016,7 +2398,11 @@ public final class MainActivity extends Activity {
         if (nextAutoSleep != null) settings.put("autoSleep",nextAutoSleep);
         if (nextAutoMinutes != null) settings.put("autoSleepMinutes",nextAutoMinutes);
         if (nextSleepAllow != null) settings.put("sleepAllow",nextSleepAllow);
-        for (String key : List.of("restoreSession","edgeSwipe","autoHide")) if (hasBoolean(payload,key)) settings.put(key,payload.get(key).getAsBoolean());
+        for (String key : List.of("restoreSession","edgeSwipe","autoHide","credentialHints","bookmarkBar")) if (hasBoolean(payload,key)) settings.put(key,payload.get(key).getAsBoolean());
+        if (payload.has("credentialHints")) {
+            credentialSubmissions.clear(null);
+            for (Tab tab : tabs) if (tab.view != null && !tab.isPrivate) refreshCredentialMonitor(tab);
+        }
         if (!Boolean.TRUE.equals(settings.get("autoHide"))) revealBars(active());
         if (!Boolean.TRUE.equals(settings.get("edgeSwipe"))) motion.cancel();
         settings.put("developerMode",developer);
@@ -2026,14 +2412,16 @@ public final class MainActivity extends Activity {
         applyNativeTheme(); saveLocal(); saveSession(); changed();
     }
     private void applyDnsAsync(String targetDns, String replyId) {
+        if (proxy.blocked()) throw new IllegalStateException(NetworkGuard.BLOCKED);
         if (targetDns.equals(proxy.currentDns())) {
             settings.put("dns",targetDns); saveLocal(); changed();
             if (replyId != null) reply(replyId,true,null);
             return;
         }
+        long generation = proxy.connectionGeneration();
         operations.execute(() -> {
             try {
-                proxy.setDns(targetDns);
+                proxy.setDns(targetDns, generation);
                 final String applied = proxy.currentDns();
                 runOnUiThread(() -> {
                     if (destroyed) return;
@@ -2045,7 +2433,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (destroyed) return;
                     settings.put("dns",applied); saveLocal(); changed();
-                    if (replyId != null) reply(replyId,null,SafeHttp.error(failure));
+                    if (replyId != null) replyFailure(replyId,failure);
                     else toast("自定义 DNS 未启用，已保持原网络：" + SafeHttp.error(failure));
                 });
             }
@@ -2053,10 +2441,10 @@ public final class MainActivity extends Activity {
     }
     void onDnsCoreStopped() {
         runOnUiThread(() -> {
-            if (destroyed) return;
+            if (destroyed || !proxy.currentDns().isEmpty()) return;
             settings.put("dns",""); saveLocal();
             reloadNetworkPages(); changed();
-            toast("自定义 DNS 内核已停止，已自动恢复系统 DNS");
+            toast(proxy.blocked() ? "自定义 DNS 未能恢复" : "自定义 DNS 内核已停止，已自动恢复系统 DNS");
         });
     }
     private void setWebDebugging(boolean enabled) {
@@ -2114,25 +2502,44 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT <= 32 && WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) WebSettingsCompat.setForceDark(view.getSettings(),WebSettingsCompat.FORCE_DARK_OFF);
     }
     @Override public void onConfigurationChanged(Configuration config) { super.onConfigurationChanged(config); applyNativeTheme(); changed(); positionPages(); }
-    private Object asyncDispatch(String action, JsonObject payload) throws Exception {
+    private Object asyncDispatch(String action, JsonObject payload, long generation) throws Exception {
         switch (action) {
             case "download": if (payload.has("headers")) throw new IllegalArgumentException("不接受自定义下载请求头"); return downloads.add(string(payload,"url",""));
             case "importProfile": {
                 if (profiles.size() >= 50) throw new IllegalStateException("订阅最多 50 个，请先清理旧项目");
-                String text = string(payload,"yaml",""); if (text.isBlank()) text = SafeHttp.text(SafeHttp.fetchPublic(string(payload,"url",""), SafeHttp.PROFILE_LIMIT,"text/yaml, application/yaml, text/plain", "clash-verge/v2"));
+                String url = string(payload,"url",""), pasted = string(payload,"yaml","");
+                if (!url.isBlank() && proxy.protectedImport()) throw new IllegalStateException("代理保护期间请粘贴订阅内容或先断开代理");
+                if (!url.isBlank() && !pasted.isBlank()) throw new IllegalArgumentException("请只填写订阅地址或粘贴内容中的一项");
+                byte[] body = url.isBlank() ? pasted.getBytes(StandardCharsets.UTF_8) :
+                    SafeHttp.fetchPublic(url, SafeHttp.PROFILE_LIMIT,"application/yaml, application/x-yaml, text/yaml, text/plain, */*", "clash-verge/v2");
+                File decoder = new File(getApplicationInfo().nativeLibraryDir, "libsubscription.so");
+                String text = SubscriptionDecoder.decode(decoder, body, string(payload,"format","auto"), string(payload,"password",""));
                 MicaProxy.Profile profile = MicaProxy.parseImport(text,string(payload,"name","我的订阅")); saveProfile(profile); profiles.add(profile); changed(); return profile.summary();
             }
-            case "removeProfile": { MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId",""))); if (profile.id.equals(proxy.snapshot().get("profileId"))) proxy.disconnect(); profiles.remove(profile); new File(new File(getFilesDir(),"profiles"),profile.id + ".json").delete(); changed(); return null; }
-            case "connectProxy": { MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId",""))); proxy.connect(profile,string(payload,"node",profile.selected)); saveProfile(profile); return null; }
+            case "removeProfile": {
+                MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId","")));
+                if (proxy.protectedProfile(profile.id)) throw new IllegalStateException("请先明确断开代理再删除当前订阅");
+                if (profile.id.equals(proxy.snapshot().get("profileId"))) proxy.disconnect();
+                profiles.remove(profile); new File(new File(getFilesDir(),"profiles"),profile.id + ".json").delete(); changed(); return null;
+            }
+            case "connectProxy": { MicaProxy.Profile profile = profileById(string(payload,"id",string(payload,"profileId",""))); proxy.connect(profile,string(payload,"node",profile.selected),generation); saveProfile(profile); return null; }
             case "disconnectProxy": proxy.disconnect(); return null;
-            case "selectNode": { String profileId = string(payload,"profileId",string(payload,"id",String.valueOf(proxy.snapshot().get("profileId")))); MicaProxy.Profile profile = profileById(profileId); String name = string(payload,"node",string(payload,"name","")); boolean exists = false; for (Map<String,Object> node : profile.nodes) if (name.equals(node.get("name"))) exists = true; if (!exists) throw new IllegalArgumentException("节点不存在"); if (proxy.enabled()) proxy.connect(profile,name); else profile.selected = name; saveProfile(profile); changed(); return null; }
+            case "selectNode": {
+                proxy.requireGeneration(generation);
+                String profileId = string(payload,"profileId",string(payload,"id",String.valueOf(proxy.snapshot().get("profileId"))));
+                MicaProxy.Profile profile = profileById(profileId);
+                String name = string(payload,"node",string(payload,"name",""));
+                if (profile.nodes.stream().noneMatch(node -> name.equals(node.get("name")))) throw new IllegalArgumentException("节点不存在");
+                if (proxy.enabled()) proxy.connect(profile,name,generation); else profile.selected = name;
+                saveProfile(profile); changed(); return null;
+            }
             case "checkUpdate": return checkUpdate();
+            case "checkNetworkPrivacy": return proxy.checkNetworkPrivacy();
             default: throw new IllegalArgumentException("不支持的异步操作");
         }
     }
     private MicaProxy.Profile profileById(String id) { for (MicaProxy.Profile profile : profiles) if (profile.id.equals(id)) return profile; throw new IllegalArgumentException("订阅不存在"); }
     MicaProxy.Profile activeProfile() { String id = String.valueOf(proxy.snapshot().getOrDefault("profileId","")); return id.isEmpty() ? null : profileById(id); }
-    void reconnectProxy(MicaProxy.Profile profile, String node) { operations.execute(() -> { try { proxy.connect(profile,node); } catch (Exception ignored) { } }); }
     private void saveProfile(MicaProxy.Profile profile) throws Exception {
         File directory = new File(getFilesDir(),"profiles"); if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法建立私有订阅目录");
         File file = new File(directory,profile.id + ".json"), temp = new File(directory,profile.id + ".tmp");
@@ -2142,12 +2549,25 @@ public final class MainActivity extends Activity {
     private void loadProfiles() {
         File[] files = new File(getFilesDir(),"profiles").listFiles(); if (files == null) return;
         for (File file : files) { if (profiles.size() >= 50) break; if (!file.getName().matches("[a-f0-9-]{36}\\.json")) continue;
-            try (InputStream in = new FileInputStream(file)) { MicaProxy.Profile stored = SafeHttp.JSON.fromJson(SafeHttp.text(SafeHttp.limited(in,SafeHttp.PROFILE_LIMIT + 1024 * 1024)), MicaProxy.Profile.class); if (stored == null || stored.id == null || !file.getName().equals(stored.id + ".json")) continue; MicaProxy.Profile checked = MicaProxy.parse(SafeHttp.JSON.toJson(Map.of("proxies",stored.nodes)),stored.name); checked.id = stored.id; checked.updated = stored.updated; checked.excludedUnsafeTls = Math.max(0,Math.min(3000,stored.excludedUnsafeTls)); if (stored.selected != null) for (Map<String,Object> node : checked.nodes) if (stored.selected.equals(node.get("name"))) checked.selected = stored.selected; profiles.add(checked); } catch (Exception ignored) { }
+            try (InputStream in = new FileInputStream(file)) {
+                MicaProxy.Profile stored = SafeHttp.JSON.fromJson(SafeHttp.text(SafeHttp.limited(in,SafeHttp.PROFILE_LIMIT + 1024 * 1024)), MicaProxy.Profile.class);
+                if (stored == null || !ProxyResume.validId(stored.id) || !file.getName().equals(stored.id + ".json")) continue;
+                MicaProxy.Profile checked = MicaProxy.parse(SafeHttp.JSON.toJson(Map.of("proxies",stored.nodes)),stored.name);
+                checked.id = stored.id; checked.updated = stored.updated; checked.excludedUnsafeTls = Math.max(0,Math.min(3000,stored.excludedUnsafeTls));
+                // Do not turn a missing saved selection into an automatic first-node fallback.
+                checked.selected = null;
+                if (stored.selected != null) for (Map<String,Object> node : checked.nodes)
+                    if (stored.selected.equals(node.get("name"))) checked.selected = stored.selected;
+                profiles.add(checked);
+            } catch (Exception ignored) { }
         } changed();
     }
-    private void loadState() {
+    private void loadSettings() {
         settings.put("theme","system"); settings.put("connections",8); settings.put("searchEngine","bing"); settings.put("searchTemplate",""); settings.put("downloadLimit",0); settings.put("dns",""); settings.put("restoreSession",true); settings.put("developerMode",false); settings.put("webDebugging",false);
         settings.put("edgeSwipe",false); settings.put("autoHide",true);
+        settings.put("credentialHints",true);
+        settings.put("bookmarkBar",true);
+        settings.put("proxyKillSwitch", true); settings.put("proxyDnsProtection", true);
         settings.put("autoSleep",false); settings.put("autoSleepMinutes",AutoSleep.DEFAULT_MINUTES); settings.put("sleepAllow",List.of());
         try {
             JsonObject saved = SafeHttp.JSON.fromJson(preferences.getString("settings","{}"),JsonObject.class);
@@ -2167,7 +2587,7 @@ public final class MainActivity extends Activity {
                 settings.put("connections",connectionCount);
                 try { settings.put("dns",String.join(",",SafeHttp.dnsServers(string(saved,"dns","")))); }
                 catch (IllegalArgumentException ignored) { }
-                for (String key : List.of("restoreSession","developerMode","edgeSwipe","autoHide"))
+                for (String key : List.of("restoreSession","developerMode","edgeSwipe","autoHide","proxyKillSwitch","proxyDnsProtection","credentialHints","bookmarkBar"))
                     if (hasBoolean(saved,key)) settings.put(key,saved.get(key).getAsBoolean());
                 if (hasBoolean(saved,"autoSleep")) settings.put("autoSleep",saved.get("autoSleep").getAsBoolean());
                 double minutes = number(saved,"autoSleepMinutes",AutoSleep.DEFAULT_MINUTES);
@@ -2185,40 +2605,30 @@ public final class MainActivity extends Activity {
         // Remote inspection is strictly opt-in for this foreground session, even in debug APKs.
         settings.put("webDebugging",false);
         try { siteZoom.restore(preferences.getString("siteZoom","{}")); } catch (ClassCastException ignored) { }
-        readRecords("bookmarks",bookmarks,2000); readRecords("history",history,BrowserLibrary.MAX_HISTORY);
-        try {
-            JsonArray savedQueries = SafeHttp.JSON.fromJson(preferences.getString("searchQueries","[]"),JsonArray.class);
-            searchQueries.addAll(BrowserLibrary.normalizeQueries(savedQueries));
-        } catch (Exception ignored) {}
-        vaultKey = CredentialVault.openKey();
-        if (vaultKey == null) credentialsLocked = true;
-        String storedVault = preferences.getString("credentialVault","");
-        if (!storedVault.isEmpty()) {
-            try {
-                JsonArray parsed = vaultKey == null ? null : SafeHttp.JSON.fromJson(new String(CredentialVault.decrypt(storedVault,vaultKey),java.nio.charset.StandardCharsets.UTF_8),JsonArray.class);
-                if (parsed == null) { credentials.clear(); credentialsLocked = true; }
-                else credentials.addAll(CredentialVault.parse(parsed));
-            } catch (Exception failure) { credentials.clear(); credentialsLocked = true; }
-        }
+    }
+    private void loadState() {
+        localStateReady = false;
+        loadSettings();
+        applyLocalState(LocalState.read(preferences, CredentialVault::openKey));
+    }
+    private void applyLocalState(LocalState state) {
+        if (destroyed || Looper.myLooper() != Looper.getMainLooper())
+            throw new IllegalStateException("启动资料归属已失效");
+        bookmarks.clear(); bookmarks.addAll(state.bookmarks);
+        history.clear(); history.addAll(state.history);
+        searchQueries.clear(); searchQueries.addAll(state.searchQueries);
+        credentials.clear(); credentials.addAll(state.credentials);
+        vaultKey = state.vaultKey; credentialsLocked = state.credentialsLocked;
+        translationConfig = state.translationConfig; translationConfigLocked = state.translationConfigLocked;
+        localStateReady = true;
+    }
+    private void requireLocalState() {
+        if (!localStateReady || destroyed)
+            throw new ActionErrors.Failure(ActionErrors.Code.BRIDGE_UNAVAILABLE,"启动资料未就绪，未开放资料操作");
     }
     private void readRecords(String key, List<Map<String,Object>> target, int limit) {
-        try {
-            JsonArray array = SafeHttp.JSON.fromJson(preferences.getString(key,"[]"),JsonArray.class);
-            if (array == null) return;
-            for (JsonElement element : array) {
-                if (target.size() >= limit) break;
-                if (!element.isJsonObject()) continue;
-                JsonObject record = element.getAsJsonObject();
-                String url = string(record,"url",""); long time = (long)number(record,"time",0);
-                if (!SafeHttp.webUrl(url) || time <= 0) continue;
-                if ("bookmarks".equals(key)) target.add(BrowserLibrary.record(url,cleanTitle(string(record,"title",""),url),time,BrowserLibrary.restoredFolder(record)));
-                else {
-                    Map<String,Object> row = BrowserLibrary.record(url,cleanTitle(string(record,"title",""),url),time,"");
-                    row.put("visits",BrowserLibrary.restoredVisits(record));
-                    target.add(row);
-                }
-            }
-        } catch (Exception ignored) {}
+        try { LocalState.readRecords(key,preferences.getString(key,"[]"),target,limit); }
+        catch (ClassCastException ignored) { }
     }
     private void restoreTabs() {
         restoringSession = true;
@@ -2238,8 +2648,23 @@ public final class MainActivity extends Activity {
             loadExisting(active());
         } finally { restoringSession = false; }
     }
-    private void saveLocal() { preferences.edit().putString("settings",SafeHttp.JSON.toJson(settings)).putString("bookmarks",SafeHttp.JSON.toJson(bookmarks)).putString("history",SafeHttp.JSON.toJson(history)).putString("searchQueries",SafeHttp.JSON.toJson(searchQueries)).apply(); }
+    private void replaceBookmarks(List<Map<String,Object>> next) {
+        requireLocalState();
+        if (bookmarksWriteBlocked) throw new ActionErrors.Failure(ActionErrors.Code.ROLLBACK_FAILED,"请先核对收藏存储");
+        try { BrowserLibrary.persist(SafeHttp.JSON.toJson(bookmarks),SafeHttp.JSON.toJson(next),
+            value -> preferences.edit().putString("bookmarks",value).commit()); }
+        catch (ActionErrors.Failure failure) { if (failure.code == ActionErrors.Code.ROLLBACK_FAILED) bookmarksWriteBlocked = true; throw failure; }
+        bookmarks.clear(); bookmarks.addAll(next); bookmarkRevision++; changed();
+    }
+    private void saveLocal() {
+        if (!localStateReady || destroyed) return;
+        android.content.SharedPreferences.Editor editor = preferences.edit().putString("settings",SafeHttp.JSON.toJson(settings))
+            .putString("history",SafeHttp.JSON.toJson(history)).putString("searchQueries",SafeHttp.JSON.toJson(searchQueries));
+        if (!bookmarksWriteBlocked) editor.putString("bookmarks",SafeHttp.JSON.toJson(bookmarks));
+        editor.apply();
+    }
     private void saveSession() {
+        if (!localStateReady || destroyed) return;
         if (active() != null && !active().isPrivate) lastNormalId = activeId;
         if (restoringSession || !Boolean.TRUE.equals(settings.get("restoreSession"))) return;
         List<SessionState.Entry> saved = new ArrayList<>();
@@ -2259,12 +2684,15 @@ public final class MainActivity extends Activity {
         searchQueryRevision++; saveLocal();
     }
     private void persistCredentials(List<Map<String,Object>> next) {
-        if (credentialsLocked || vaultKey == null) throw new IllegalStateException("密码本已锁定或本机密钥不可用，未修改任何记录");
+        requireLocalState();
+        if (credentialsLocked || vaultKey == null) throw new ActionErrors.Failure(ActionErrors.Code.VAULT_LOCKED,"密码本已锁定或本机密钥不可用，未修改任何记录");
         try {
             String encoded = CredentialVault.encrypt(SafeHttp.JSON.toJson(next).getBytes(java.nio.charset.StandardCharsets.UTF_8), vaultKey);
+            if (encoded.length() > CredentialVault.MAX_ENCRYPTED_BYTES) throw new ActionErrors.Failure(ActionErrors.Code.CAPACITY_EXCEEDED,"密码本数据过大，未修改记录");
             if (!preferences.edit().putString("credentialVault",encoded).commit())
-                throw new IllegalStateException("密码本写入本机存储失败，未修改记录");
-        } catch (Exception e) { throw new IllegalStateException("密码本加密保存失败，未修改记录"); }
+                throw new ActionErrors.Failure(ActionErrors.Code.SAVE_FAILED,"密码本写入本机存储失败，未修改记录");
+        } catch (ActionErrors.Failure failure) { throw failure; }
+        catch (Exception e) { throw new ActionErrors.Failure(ActionErrors.Code.SAVE_FAILED,"密码本加密保存失败，未修改记录",e); }
     }
     private String credentialProgram() {
         if (credentialFormProgram == null) {
@@ -2273,6 +2701,90 @@ public final class MainActivity extends Activity {
             } catch (IOException unavailable) { throw new IllegalStateException("未能加载表单填充组件"); }
         }
         return credentialFormProgram;
+    }
+    private void refreshCredentialMonitor(Tab tab) {
+        if (tab.isPrivate || tab.view == null || destroyed) return;
+        WebView web = tab.view;
+        if (tab.credentialHandler != null) { tab.credentialHandler.remove(); tab.credentialHandler = null; }
+        web.evaluateJavascript("window.__micaCredentialEnabled=false",null);
+        if (Boolean.FALSE.equals(settings.get("credentialHints")) || credentialsLocked ||
+                !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+        if (!tab.credentialBridge) {
+            // Write-only, bounded submission candidates. No reply proxy, passwords, vault access or general native RPC.
+            WebViewCompat.addWebMessageListener(web,"__micaCredentialSubmit",java.util.Set.of("*"),(source,message,sourceOrigin,isMainFrame,replyProxy) -> {
+                if (!isMainFrame || message.getType() != WebMessageCompat.TYPE_STRING || destroyed || !foreground || !hasWindowFocus() ||
+                        tab != active() || web != tab.view || tab.isPrivate || !viewportVisible || !web.isShown() || credentialsLocked ||
+                        Boolean.FALSE.equals(settings.get("credentialHints"))) return;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - tab.credentialMessageAt < 700) return;
+                tab.credentialMessageAt = now;
+                String raw = message.getData();
+                if (raw == null || raw.length() > 8192) return;
+                try {
+                    JsonObject data = SafeHttp.JSON.fromJson(raw,JsonObject.class);
+                    String url = string(data,"url","");
+                    if (!url.equals(web.getUrl()) || !CredentialSubmissions.origin(url).equals(CredentialSubmissions.origin(sourceOrigin.toString()))) return;
+                    if (credentialSubmissions.receive(tab,data)) main.postDelayed(() -> credentialSubmissions.has(tab),90000);
+                } catch (RuntimeException invalid) { }
+            });
+            tab.credentialBridge = true;
+        }
+        if (credentialMonitorProgram == null) {
+            try (InputStream input = getAssets().open("credential-monitor.js")) { credentialMonitorProgram = SafeHttp.text(SafeHttp.limited(input,64 * 1024)); }
+            catch (IOException unavailable) { return; }
+        }
+        String program = "(()=>{if(window!==window.top||!(location.protocol==='https:'||location.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)))return;window.__micaCredentialEnabled=true;if(window.__micaCredentialWatchInstalled)return;window.__micaCredentialWatchInstalled=true;("
+            + credentialMonitorProgram + ")(value=>window.__micaCredentialSubmit.postMessage(JSON.stringify(value))," + credentialProgram() + ",()=>window.__micaCredentialEnabled===true);})()";
+        tab.credentialHandler = WebViewCompat.addDocumentStartJavaScript(web,program,java.util.Set.of("*"));
+        if (!HOME.equals(tab.url)) web.evaluateJavascript(program,null);
+    }
+    private void credentialSubmission(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        if (credentialsLocked || Boolean.FALSE.equals(settings.get("credentialHints"))) { credentialSubmissions.clear(tab.id); reply(request,null,null); return; }
+        String operation = string(payload,"operation","");
+        if (operation.equals("dismiss")) { credentialSubmissions.clear(tab.id); reply(request,null,null); return; }
+        if (operation.equals("confirm")) {
+            BrowserLibrary.checkRevision(payload,credentialRevision);
+            JsonObject draft = credentialSubmissions.confirm(tab,string(payload,"id",""),credentials);
+            List<Map<String,Object>> next = CredentialVault.upsert(credentials,draft,System.currentTimeMillis());
+            persistCredentials(next); credentials.clear(); credentials.addAll(next); credentialRevision++;
+            credentialSubmissions.clear(tab.id); changed(); reply(request,Map.of("saved",true),null); return;
+        }
+        if (!operation.equals("status")) throw new IllegalArgumentException("密码提示操作无效");
+        if (!credentialSubmissions.has(tab)) { reply(request,null,null); return; }
+        checkCredentialPage(tab,true,null);
+        String code = "({form:!!(" + formCall(tab,"hint",false,null) + "),failed:Array.from(document.querySelectorAll('[role=\"alert\"],[aria-invalid=\"true\"],.error,.invalid-feedback')).slice(0,100).some(el=>el.getBoundingClientRect().width>0&&getComputedStyle(el).visibility==='visible'&&(el.getAttribute('aria-invalid')==='true'||!!el.textContent.trim()))})";
+        runCredentialScript(tab,payload,request,code,value -> reply(request,value == null ? null : credentialSubmissions.status(tab,credentials,
+            value.has("form") && value.get("form").getAsBoolean(),value.has("failed") && value.get("failed").getAsBoolean()),null));
+    }
+    private static boolean focusedCredential(JsonObject payload) {
+        return hasBoolean(payload,"focused") && payload.get("focused").getAsBoolean();
+    }
+    private void checkCredentialPage(Tab tab, boolean focused, String recordUrl) {
+        if (credentialsLocked) throw new IllegalStateException("密码本已锁定");
+        String origin = CredentialSubmissions.origin(tab.url);
+        if (origin.isEmpty() || recordUrl != null && !origin.equals(CredentialSubmissions.origin(recordUrl)))
+            throw new IllegalStateException("只能在完全匹配的 HTTPS 网站或 HTTP 本机回环地址使用密码本");
+        if (focused && (!hasWindowFocus() || !viewportVisible || !tab.view.isShown()))
+            throw new IllegalStateException("请先切换到当前网页");
+    }
+    private String formCall(Tab tab, String action, boolean focused, Map<String,Object> data) {
+        return credentialProgram() + "(" + SafeHttp.JSON.toJson(action) + "," + SafeHttp.JSON.toJson(tab.url)
+            + "," + focused + "," + SafeHttp.JSON.toJson(data) + ")";
+    }
+    private void credentialHintAsync(JsonObject payload, String request) {
+        Tab tab = regularPage(payload);
+        checkCredentialPage(tab,true,null);
+        WebView web = tab.view;
+        if (credentialRequest != null) { reply(request,null,null); return; }
+        web.evaluateJavascript(formCall(tab,"hint",true,null), raw -> {
+            if (destroyed) return;
+            String kind = "";
+            if (foreground && hasWindowFocus() && tab == active() && web == tab.view && web.isShown() && matchesPage(tab,payload)) {
+                try { kind = string(SafeHttp.JSON.fromJson(raw,JsonObject.class),"kind",""); } catch (RuntimeException ignored) {}
+            }
+            reply(request,kind.equals("login") || kind.equals("register") ? kind : null,null);
+        });
     }
     private void runCredentialScript(Tab tab, JsonObject payload, String request, String program, java.util.function.Consumer<JsonObject> callback) {
         credentialRequest = request;
@@ -2286,7 +2798,8 @@ public final class MainActivity extends Activity {
                 }
                 JsonObject value = null;
                 try { value = SafeHttp.JSON.fromJson(raw == null ? "null" : raw, JsonObject.class); } catch (RuntimeException ignored) {}
-                callback.accept(value);
+                try { callback.accept(value); }
+                catch (RuntimeException invalid) { reply(request,null,"当前表单不可用"); }
             });
         } catch (RuntimeException failure) {
             credentialRequest = null;
@@ -2303,11 +2816,11 @@ public final class MainActivity extends Activity {
         for (Map<String,Object> row : credentials) if (id.equals(row.get("id"))) { found = row; break; }
         if (found == null || credentialsLocked) throw new IllegalStateException("密码记录不可用");
         if (credentialRequest != null) throw new IllegalStateException("正在处理另一个表单操作");
+        checkCredentialPage(tab,focusedCredential(payload),String.valueOf(found.get("url")));
         Map<String,Object> cred = new LinkedHashMap<>();
         cred.put("username",found.get("username")); cred.put("password",found.get("password"));
-        String encoded = SafeHttp.JSON.toJson(SafeHttp.JSON.toJson(cred));
         final String rowLabel = String.valueOf(found.get("label"));
-        runCredentialScript(tab, payload, request, credentialProgram() + "\nwindow.__micaCredentialForm.fill(" + encoded + ");", value -> {
+        runCredentialScript(tab, payload, request, formCall(tab,"fill",focusedCredential(payload),cred), value -> {
             if (value == null) { reply(request,null,"未能读取当前页面的输入框"); return; }
             Map<String,Object> out = new LinkedHashMap<>();
             out.put("filledUser",value.has("filledUser") && value.get("filledUser").getAsBoolean());
@@ -2320,19 +2833,22 @@ public final class MainActivity extends Activity {
     private void captureCredentialAsync(JsonObject payload, String request) {
         Tab tab = regularPage(payload);
         if (credentialRequest != null) throw new IllegalStateException("正在处理另一个表单操作");
-        runCredentialScript(tab, payload, request, credentialProgram() + "\nwindow.__micaCredentialForm.capture();", value -> {
-            if (value == null) { reply(request,null,"未能读取当前页面的输入框"); return; }
-            String url = tab.url;
+        checkCredentialPage(tab,focusedCredential(payload),null);
+        runCredentialScript(tab, payload, request, formCall(tab,"capture",focusedCredential(payload),null), value -> {
+            if (value == null) { reply(request,null,"请在当前网站的登录或注册表单中操作"); return; }
+            if (value.has("mismatch")) { reply(request,null,"两次输入的密码不一致"); return; }
+            String username = string(value,"username",""), password = string(value,"password","");
+            if (username.length() > 200 || password.length() > 512) { reply(request,null,"账号或密码过长，未读取"); return; }
+            okhttp3.HttpUrl page = SafeHttp.url(tab.url,false);
             Map<String,Object> out = new LinkedHashMap<>();
-            out.put("url",url);
-            String host = Uri.parse(url).getHost();
-            out.put("label",host == null ? "" : host);
-            out.put("username",value.has("username") && value.get("username").isJsonPrimitive() ? value.get("username").getAsString() : "");
-            out.put("password",value.has("password") && value.get("password").isJsonPrimitive() ? value.get("password").getAsString() : "");
+            out.put("url",page.newBuilder().encodedPath("/").query(null).fragment(null).build().toString());
+            out.put("label",page.host());
+            out.put("username",username);
+            out.put("password",password);
             reply(request,out,null);
         });
     }
-    private static String cleanTitle(String title, String url) { String value = title; if (value == null || value.isBlank()) { try { value = SafeHttp.url(url,false).host(); } catch (Exception e) { value = "新标签页"; } } value = value.replaceAll("[\\p{Cntrl}]", " "); return value.substring(0,Math.min(160,value.length())); }
+    private static String cleanTitle(String title, String url) { return LocalState.cleanTitle(title,url); }
     private static String string(JsonObject object,String key,String fallback) { try { if (object != null && object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isString()) return object.get(key).getAsString(); } catch (Exception ignored) {} return fallback; }
     private static double number(JsonObject object,String key,double fallback) { try { if (object.has(key) && object.get(key).isJsonPrimitive() && object.get(key).getAsJsonPrimitive().isNumber()) { double value = object.get(key).getAsDouble(); return Double.isFinite(value) ? value : fallback; } } catch (Exception ignored) {} return fallback; }
     private void requestNotifications() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},71); }
@@ -2452,11 +2968,19 @@ public final class MainActivity extends Activity {
         for (Tab tab : tabs) if (tab.view != null) tab.view.onResume();
         if (viewportState.protectedWindow && !hasPrivateTabs()) { invalidateViewport(); changed(); }
         positionPages();
+        if (webUploads != null) webUploads.resume();
         synchronized (backupSelection) { backupSelection.resume(true); }
+        if (credentialPickerCompletion != null) {
+            Runnable complete = credentialPickerCompletion; credentialPickerCompletion = null; complete.run();
+        }
     }
     @Override protected void onPause() {
+        credentialSubmissions.clear(null);
+        if (credentialImportDialog != null) credentialImportDialog.cancel();
+        if (moreMenu != null) moreMenu.dismiss();
         boolean pip=videoRoom!=null && videoRoom.inPip();
-        if (!pip) { pollUserScripts(active(), false); leavePage(active()); }
+        boolean uploadPicker = webUploads != null && webUploads.pause();
+        if (!pip) { pollUserScripts(active(), false); leavePage(active(), uploadPicker); }
         foreground=false;
         if (viewportState.protectedWindow) invalidateViewport();
         setWebDebugging(false);
@@ -2479,13 +3003,24 @@ public final class MainActivity extends Activity {
         } else super.onBackPressed();
     }
     @Override protected void onDestroy() {
+        if (webUploads != null) webUploads.close();
+        credentialSubmissions.clear(null);
+        credentialPickerCompletion = null;
+        if (credentialImportDialog != null) credentialImportDialog.cancel();
+        if (moreMenu != null) moreMenu.dismiss();
+        if (translations != null) translations.close();
         synchronized (backupSelection) { backupSelection.clear(); }
         pickerRequest = null; pickerBackupPassphrase = ""; pickerBackupStartSettings = ""; pickerBackupCategories = "";
         setWebDebugging(false); if (pendingInstall != null) pendingInstall.cancel(); if (pendingDebugging != null) pendingDebugging.cancel(); if (externalDialog != null) externalDialog.dismiss();
         if (pageSave != null) pageSave.cancel();
+        proxy.closing();
         destroyed = true; if (downloads != null) downloads.shutdown(); operations.execute(() -> proxy.shutdown()); operations.shutdown(); sender.shutdown();
         for (Tab tab : tabs) disposePage(tab);
         tabs.clear(); workspace.clear(); siteZoom.clearPrivate(); privateSession.end();
         if (ui != null) { ui.removeJavascriptInterface("MicaAndroid"); ui.stopLoading(); root.removeView(ui); ui.destroy(); ui = null; } main.removeCallbacksAndMessages(null); super.onDestroy();
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        if (webUploads != null) state.putInt("webUploadCode", webUploads.nextCode());
+        super.onSaveInstanceState(state);
     }
 }

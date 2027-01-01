@@ -2,6 +2,7 @@
 // 主进程只负责选文件、修订校验、落盘事务与收结果，不再同步阻塞事件循环。
 const { parentPort, workerData } = require('node:worker_threads');
 const format = require('../shared/backup.cjs');
+const { encodeActionError } = require('../shared/action-errors.cjs');
 
 try {
   if (workerData.op === 'parse') {
@@ -20,5 +21,5 @@ try {
     parentPort.postMessage({ ok: true, text, counts });
   }
 } catch (error) {
-  parentPort.postMessage({ ok: false, error: error && error.message ? error.message : '备份处理失败' });
+  parentPort.postMessage({ ok: false, error: encodeActionError(error) });
 }

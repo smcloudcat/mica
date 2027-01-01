@@ -10,6 +10,7 @@ const { once } = require('node:events');
 
 async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, state }) {
   const chrome = window.webContents;
+  const nativeMenu = require('./test-native-menu.cjs').observe(require('electron').Menu);
   const evaluate = async expression => {
     let timer;
     try {
@@ -37,6 +38,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.fail(`Media state timed out: ${label}`);
   };
   const click = async selector => {
+    if (nativeMenu.choose(selector)) return;
     await wait(`document.querySelector(${JSON.stringify(selector)})`);
     await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   };
@@ -77,7 +79,11 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
   const openMore = async () => {
     if (!(await evaluate(`!!document.querySelector('[data-testid="more-menu"]')`)))
       await click('[data-testid="more-menu-button"]');
-    await wait(`document.querySelector('[data-testid="more-menu"]')`);
+    for (let count = 0; count < 100; count++) {
+      if (nativeMenu.get() || await evaluate(`!!document.querySelector('[data-testid="more-menu"]')`)) return;
+      await new Promise(resolve => setTimeout(resolve,30));
+    }
+    throw new Error('More menu did not open');
   };
   const organize = async () => {
     if (!(await evaluate(`!!document.querySelector('[data-testid="tab-organize-bar"]')`)))
@@ -428,6 +434,7 @@ async function run({ dispatch, activeTab, snapshot, window, dataPath, dialog, st
     assert.equal(snapshot().tabs.some(tab => tab.isPrivate), false, 'no private tab remains');
     console.log('MICA_MEDIA_OK search=custom+validated downloads=batch+limit+samples+cleanup page=png+pdf+cancel video=ipc+refused watch=panel+forget sleep=allowed+refused private=refused widths=395,627,820,1430');
   } finally {
+    nativeMenu.restore();
     server.close();
     server.closeAllConnections();
   }

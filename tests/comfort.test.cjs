@@ -1,24 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { dimensions, pickWallpaper, readArticle, translationUrl, requestIcon } = require('../desktop/comfort.cjs');
+const { dimensions, pickWallpaper, readArticle, requestIcon } = require('../desktop/comfort.cjs');
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-
-test('translation binds the previewed HTTPS path and never includes a private query or fragment', () => {
-  const source = 'https://www.example.org/news/a%20b';
-  for (const target of ['zh-CN','zh-TW','en','ja']) {
-    const dest = new URL(translationUrl(source+'?session=demo#draft',{source,target}));
-    assert.equal(dest.origin+dest.pathname,'https://translate.google.com/translate');
-    assert.deepEqual(Object.fromEntries(dest.searchParams),{sl:'auto',tl:target,u:source});
-  }
-  for (const url of ['http://www.example.org/','https://example.lan/','https://example.local./','https://foo.internal/',
-    'https://localhost/','https://www.localhost/','https://a.intranet/','https://foo.onion/','https://printer/',
-    'https://127.1/','https://[::1]/','https://0x7f000001/','https://192.168.1.2/', 'https://foo.appassets.androidplatform.net/',
-    'https://x@www.example.org/','https://www.example.org./','https://www.example.org../',source+'b'.repeat(1600)]) {
-    assert.throws(()=>translationUrl(url,{source:url,target:'en'}),url);
-  }
-  for (const bad of [{source:source+'/x', target:'en'}, {source,target:'other'}, {source}, {target:'en'}])
-    assert.throws(()=>translationUrl(source,bad));
-});
 
 test('wallpaper preflight checks dimensions, image type and header bounds before decode', async () => {
   const p = Buffer.from(png,'base64');

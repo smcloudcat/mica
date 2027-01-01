@@ -69,6 +69,50 @@ test('a staging failure on a later file leaves every target and inode untouched'
   assert.deepEqual(leftovers(dir), []);
 });
 
+test('partial writes and failed syncs leave no staging file blocking an immediate retry', async t => {
+  const dir = workspace(t);
+  const a = path.join(dir, 'a.json'), b = path.join(dir, 'b.json');
+  fs.writeFileSync(a, 'old-a');
+  const files = [{ file: a, data: 'new-a' }, { file: b, data: 'new-b' }];
+  for (const operation of ['writeFile', 'sync']) {
+    const io = ioWith({
+      async open(file, ...args) {
+        const handle = await fsp.open(file, ...args);
+        if (file.startsWith(b + '.')) handle[operation] = async () => {
+          if (operation === 'writeFile') await handle.write('partial');
+          throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        };
+        return handle;
+      },
+    });
+    await assert.rejects(commitFiles(files, io), error => error.stage === 'stage' && error.cause.code === 'ENOSPC');
+    assert.equal(fs.readFileSync(a, 'utf8'), 'old-a');
+    assert.equal(fs.existsSync(b), false);
+    assert.deepEqual(leftovers(dir), []);
+  }
+  await commitFiles(files);
+  assert.equal(fs.readFileSync(b, 'utf8'), 'new-b');
+});
+
+test('exclusive create collisions never remove a pre-existing staging or rollback file', async t => {
+  const dir = workspace(t);
+  const a = path.join(dir, 'a.json'), b = path.join(dir, 'b.json');
+  const files = [{ file: a, data: 'new-a' }, { file: b, data: 'new-b' }];
+  fs.writeFileSync(a, 'old-a');
+  const stage = `${a}.${process.pid}.0.txn`, restore = `${a}.${process.pid}.0.restore`;
+  fs.writeFileSync(stage, 'existing');
+  await assert.rejects(commitFiles(files), error => error.cause.code === 'EEXIST');
+  assert.equal(fs.readFileSync(stage, 'utf8'), 'existing');
+  fs.unlinkSync(stage);
+  fs.writeFileSync(restore, 'existing');
+  const io = ioWith({ async rename(from, to) {
+    if (to === b) throw new Error('rename denied');
+    return fsp.rename(from, to);
+  } });
+  await assert.rejects(commitFiles(files, io), error => error.rollbackFailed);
+  assert.equal(fs.readFileSync(restore, 'utf8'), 'existing');
+});
+
 test('a rename failure rolls back already-replaced files and removes newly created ones', async t => {
   const dir = workspace(t);
   const a = path.join(dir, 'a.json'), b = path.join(dir, 'b.json'), c = path.join(dir, 'c.json');

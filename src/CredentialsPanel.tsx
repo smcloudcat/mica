@@ -1,7 +1,13 @@
-import { useMemo, useState } from 'react';
-import { Check, Copy, Eye, EyeOff, KeyRound, Pencil, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, Eye, EyeOff, FileInput, KeyRound, Pencil, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
 import type { CredentialMeta, Snapshot } from './types';
+import { CredentialHintSwitch, credentialOrigin } from './CredentialPrompt';
 import { DEFAULT_PASSWORD_OPTIONS, generatePassword, type PasswordOptions } from './password-gen';
+import { PAGE_SIZE } from './library';
+import { credentialImportMessage, useCredentialActions } from './credential-actions';
+import { Notice } from './ui/Notice';
+import { Button } from './ui/Button';
+import { filterCredentials } from './credential-index';
 
 type Draft = { id?: string; label: string; url: string; username: string; password: string; note: string };
 
@@ -27,13 +33,6 @@ function pagePayload(state: Snapshot, id: string, url: string, revision?: number
   };
 }
 
-function sameSite(host: string, itemHost: string) {
-  const a = host.replace(/^www\./, '');
-  const b = itemHost.replace(/^www\./, '');
-  if (!a || !b) return false;
-  return a === b || a.endsWith('.' + b) || b.endsWith('.' + a);
-}
-
 export default function CredentialsPanel({ state, readOnly, invoke, close, notify }: {
   state: Snapshot;
   readOnly: boolean;
@@ -42,36 +41,33 @@ export default function CredentialsPanel({ state, readOnly, invoke, close, notif
   notify?: (message: string) => void;
 }) {
   const active = state.tabs.find(t => t.id === state.activeId);
-  const activeHost = (() => {
-    try { return active && /^https?:/.test(active.url) ? new URL(active.url).hostname : ''; } catch { return ''; }
-  })();
-  const canUsePage = !readOnly && !!activeHost && !!active;
+  const origin = credentialOrigin(active?.url ?? '');
+  const activeHost = origin ? new URL(origin).host : '';
+  const canUsePage = !readOnly && !state.credentialsLocked && !!origin && !!active;
   const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [genOpen, setGenOpen] = useState(false);
   const [gen, setGen] = useState<PasswordOptions>(DEFAULT_PASSWORD_OPTIONS);
-  const [busy, setBusy] = useState(false);
+  const [localBusy, setBusy] = useState(false);
+  const gate = useRef(false);
   const [message, setMessage] = useState('');
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<{ id: string; revision: number } | null>(null);
+  const mutations = useCredentialActions(`${state.activeId}:${active?.documentRevision ?? 0}:${active?.url ?? ''}:${readOnly}`,
+    state.credentialRevision, state.activeId, readOnly || state.credentialsLocked || state.platform === 'preview', gate);
+  const busy = localBusy || !!mutations.pending;
 
-  const filtered = useMemo(() => {
-    const words = query.normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean);
-    return state.credentials.map((item, index) => ({ item, index })).filter(({ item }) => {
-      const text = `${item.label} ${item.host} ${item.username} ${item.url} ${item.note}`.normalize('NFKC').toLowerCase();
-      return words.every(w => text.includes(w));
-    }).sort((a, b) => {
-      const pa = sameSite(activeHost, a.item.host) ? 1 : 0;
-      const pb = sameSite(activeHost, b.item.host) ? 1 : 0;
-      return pb - pa || b.item.updated - a.item.updated || a.index - b.index;
-    }).map(x => x.item);
-  }, [state.credentials, query, activeHost]);
+  useEffect(() => { setLimit(PAGE_SIZE); }, [query, origin, state.credentialRevision]);
+
+  const filtered = useMemo(() => filterCredentials(state.credentials, query, origin ?? ''), [state.credentials, query, origin]);
 
   async function run(action: string, payload: Record<string, unknown>) {
-    if (busy) return undefined;
+    if (gate.current) return undefined;
+    gate.current = true;
     setBusy(true); setMessage('');
     try { return await invoke(action, payload); }
-    finally { setBusy(false); }
+    finally { gate.current = false; setBusy(false); }
   }
 
   async function fill(item: CredentialMeta) {
@@ -96,12 +92,12 @@ export default function CredentialsPanel({ state, readOnly, invoke, close, notif
 
   async function capture() {
     if (!active || !canUsePage) { setMessage('请先切换到已打开登录页的普通网页。'); return; }
-    setDraft({ label: activeHost, url: active.url, username: '', password: '', note: '' });
+    setDraft({ label: activeHost, url: origin + '/', username: '', password: '', note: '' });
     setShowPassword(false); setGenOpen(false);
     const result = await run('captureCredential', pagePayload(state, active.id, active.url, active.documentRevision)) as
       { label?: string; url?: string; username?: string; password?: string } | undefined;
     if (!result) return; // Keep the blank draft open so manual entry remains possible.
-    setDraft({ label: result.label || activeHost, url: result.url || active.url, username: result.username || '', password: result.password || '', note: '' });
+    setDraft({ label: result.label || activeHost, url: result.url || origin + '/', username: result.username || '', password: result.password || '', note: '' });
     if (!result.username && !result.password) setMessage('未在页面识别到已输入的账号或密码，已打开手动填写。');
   }
 
@@ -121,27 +117,61 @@ export default function CredentialsPanel({ state, readOnly, invoke, close, notif
     if (!draft.password && !draft.id) { setMessage('请填写密码。'); return; }
     const result = await run('saveCredential', {
       revision: state.credentialRevision,
-      credential: { id: draft.id, label: draft.label.trim(), url, username: draft.username.trim(), password: draft.password, note: draft.note.trim() },
+      credential: { id: draft.id, label: draft.label.trim(), url, username: draft.username, password: draft.password, note: draft.note.trim() },
     }) as { id: string } | undefined;
     if (result) { setDraft(null); setMessage('已用系统加密保存到本机密码本。'); }
   }
 
   async function remove(id: string) {
-    const result = await run('removeCredential', { revision: state.credentialRevision, id });
-    if (result !== undefined) { setConfirmRemove(null); setMessage('已删除该密码记录。'); }
+    if (!confirmRemove || confirmRemove.id !== id) return;
+    if (await mutations.remove(id, confirmRemove.revision)) { setConfirmRemove(null); setMessage('已删除该密码记录。'); }
   }
 
-  const locked = busy || state.platform === 'preview';
+  async function importCsv() {
+    if (readOnly || draft || busy || state.credentialsLocked) return;
+    setConfirmRemove(null);
+    setMessage('');
+    await mutations.importCsv();
+  }
+
+  const locked = busy || state.credentialsLocked || state.platform === 'preview';
   return <section className="library credentials-panel" data-testid="credentials-panel">
     <div className="library-intro">
       <p>{readOnly ? '无痕浏览不显示密码本编辑操作；填充和复制请切换到普通标签页。' : '密码使用系统加密（Windows DPAPI／Android Keystore）仅保存在本机，不云同步；界面不会列出已存密码明文。'}</p>
+      {!readOnly && state.platform !== 'preview' && <CredentialHintSwitch enabled={state.settings.credentialHints !== false} />}
       {!readOnly && <div className="library-actions">
-        <button className="subtle" data-testid="credential-new" disabled={locked || busy} onClick={() => { setDraft({ label: activeHost || '', url: activeHost ? `https://${activeHost}/` : '', username: '', password: '', note: '' }); setGenOpen(false); setShowPassword(false); setMessage(''); setConfirmRemove(null); }}><Plus size={15}/>新增密码</button>
+        <button className="subtle" data-testid="credential-new" disabled={locked || busy} onClick={() => { setDraft({ label: activeHost || '', url: origin ? origin + '/' : '', username: '', password: '', note: '' }); setGenOpen(false); setShowPassword(false); setMessage(''); setConfirmRemove(null); }}><Plus size={15}/>新增密码</button>
+        <button className="subtle" data-testid="credential-import" disabled={locked || !!draft} onClick={() => void importCsv()}><FileInput size={15}/>导入 CSV</button>
         {canUsePage && <button className="subtle" data-testid="credential-capture" disabled={locked || busy} onClick={() => void capture()}><Sparkles size={15}/>读取当前网页账号密码</button>}
       </div>}
     </div>
     {state.credentialsLocked && <p className="library-prompt" role="alert">本机密码库无法解密或系统加密服务不可用，已锁定保护且不会覆盖原文件。请勿反复修改，重启或检查系统加密后再试。</p>}
     {message && <p role="status" className="library-message" data-testid="credential-message">{message}</p>}
+    {mutations.pending && <p role="status" className="library-message" data-testid="credential-pending">{mutations.pending === 'import' ? '正在选择或导入密码文件…' : '正在删除密码记录…'}</p>}
+    {(['import', 'remove'] as const).map(scope => {
+      const failure = mutations.failures[scope];
+      if (!failure) return null;
+      const target = scope === 'remove' ? state.credentials.find(row => row.id === failure.id) : undefined;
+      const retry = scope === 'import' ? () => void importCsv() : () => {
+        if (target) { setDraft(null); setConfirmRemove({ id: target.id, revision: state.credentialRevision }); mutations.dismiss('remove'); }
+      };
+      return <Notice key={scope} tone="error" className="credential-action-error" title={scope === 'import' ? '密码导入未完成' : '密码记录未能删除'} testId={`credential-${scope}-error`}
+        actions={<>
+          {failure.error.code !== 'VAULT_LOCKED' && failure.error.code !== 'ROLLBACK_FAILED' && (scope === 'import' || target) &&
+            <Button variant="secondary" disabled={locked || !!draft} icon={<RefreshCw size={15}/>} data-testid={`credential-${scope}-retry`} onClick={retry}>
+              {scope === 'import' ? '重新选择文件' : '重新确认删除'}
+            </Button>}
+          <Button variant="ghost" disabled={busy} icon={<X size={15}/>} onClick={() => mutations.dismiss(scope)}>关闭提示</Button>
+        </>}>
+        {failure.error.code === 'BRIDGE_UNAVAILABLE' ? '未收到有效回执，请先核对密码本中的记录，再重新操作。' : failure.error.message}
+        {scope === 'remove' && !target && <span>该记录已不在密码本中，无需再次删除。</span>}
+        <code className="action-error-code" data-testid={`credential-${scope}-error-code`}>{failure.error.code}</code>
+      </Notice>;
+    })}
+    {mutations.receipt && <p role="status" className="library-message" data-testid="credential-import-receipt"
+      data-partial={mutations.receipt.conflict + mutations.receipt.invalid + mutations.receipt.capacity > 0 ? 'true' : 'false'}>
+      {credentialImportMessage(mutations.receipt)}
+    </p>}
 
     {draft && <form className="library-edit credential-editor" data-testid="credential-editor" autoComplete="off" onSubmit={event => { event.preventDefault(); void save(); }}>
       <label>名称（如 GitHub）<input data-testid="credential-label" maxLength={80} autoComplete="off" disabled={busy} value={draft.label} onChange={e => setDraft({ ...draft, label: e.target.value })}/></label>
@@ -154,7 +184,7 @@ export default function CredentialsPanel({ state, readOnly, invoke, close, notif
           <button type="button" className="icon-btn" aria-label={showPassword ? '隐藏密码' : '显示密码'} disabled={busy} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}</button>
         </span>
       </label>
-      <label className="credential-note">备注（可选）<input maxLength={500} autoComplete="off" disabled={busy} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })}/></label>
+      <label className="credential-note">备注（可选）<textarea rows={2} maxLength={500} autoComplete="off" disabled={busy} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })}/></label>
       <div className="library-actions credential-note">
         <button type="button" className="subtle" data-testid="credential-generate-toggle" disabled={busy} onClick={() => setGenOpen(!genOpen)}><Sparkles size={15}/>密码生成器</button>
       </div>
@@ -184,28 +214,30 @@ export default function CredentialsPanel({ state, readOnly, invoke, close, notif
       <p>{state.credentials.length ? '换个关键词试试。' : '可手动新增，或在登录网页输好账号密码后点「读取当前网页账号密码」。'}</p>
     </div>}
     <div className="collection-list">
-      {filtered.map(item => (
+      {filtered.slice(0, limit).map(item => (
         <div className="collection-item" key={item.id}>
           <div className="credential-main">
             <span className="collection-icon"><KeyRound size={18}/></span>
             <div>
-              <strong dir="auto">{item.label}{sameSite(activeHost, item.host) && activeHost ? <em className="credential-badge">当前网站</em> : null}</strong>
-              <small>{item.username || '未设置用户名'} · {item.host}</small>
+              <strong dir="auto">{item.label}{origin && origin === credentialOrigin(item.url) ? <em className="credential-badge">当前网站</em> : null}</strong>
+              <small>{item.username || '未设置用户名'} · {credentialOrigin(item.url) || item.host}</small>
               {item.note && <small className="credential-note-text">{item.note}</small>}
             </div>
           </div>
           <div className="credential-actions">
-            {canUsePage && <button className="subtle" data-testid={`credential-fill-${item.id}`} disabled={busy} onClick={() => void fill(item)}>填充</button>}
-            <button className="subtle" disabled={busy || state.credentialsLocked} aria-label={`复制 ${item.label} 密码`} onClick={() => void copy(item)}><Copy size={14}/>复制密码</button>
+            {canUsePage && origin === credentialOrigin(item.url) && <button className="subtle" data-testid={`credential-fill-${item.id}`} disabled={busy} onClick={() => void fill(item)}>填充</button>}
+            {!readOnly && <button className="subtle" disabled={busy || state.credentialsLocked} aria-label={`复制 ${item.label} 密码`} onClick={() => void copy(item)}><Copy size={14}/>复制密码</button>}
             {!readOnly && <button className="icon-btn" aria-label="编辑密码记录" disabled={busy} onClick={() => { setConfirmRemove(null); setGenOpen(false); setShowPassword(false); setDraft({ id: item.id, label: item.label, url: item.url, username: item.username, password: '', note: item.note }); }}><Pencil size={15}/></button>}
-            {!readOnly && <button className="icon-btn" aria-label="删除密码记录" disabled={busy} onClick={() => { setDraft(null); setConfirmRemove(item.id); }}><Trash2 size={15}/></button>}
+            {!readOnly && <button className="icon-btn" aria-label="删除密码记录" disabled={locked} onClick={() => { setDraft(null); setConfirmRemove({ id: item.id, revision: state.credentialRevision }); }}><Trash2 size={15}/></button>}
           </div>
-          {confirmRemove === item.id && <div className="library-prompt credential-note" role="alert">
+          {confirmRemove?.id === item.id && <div className="library-prompt credential-note" role="alert" data-testid="credential-remove-confirmation">
             <p>删除「{item.label}」？此操作无法撤销。</p>
             <div className="library-actions"><button className="subtle" disabled={busy} onClick={() => setConfirmRemove(null)}>取消</button><button className="primary destructive" data-testid="credential-confirm-remove" disabled={busy} onClick={() => void remove(item.id)}>确认删除</button></div>
           </div>}
         </div>
       ))}
     </div>
+    {filtered.length > limit && <button className="subtle library-more" data-testid="credential-more" disabled={busy}
+      onClick={() => setLimit(n => n + PAGE_SIZE)}>继续显示（余 {filtered.length - limit} 条）</button>}
   </section>;
 }

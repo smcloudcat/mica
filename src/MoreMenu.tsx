@@ -18,15 +18,19 @@ export type MoreMenuItem = {
  * 顶栏「更多」菜单：连接、下载、页面工具、设置统一收进这里，逐项与独立入口同名同行为。
  * 键盘：Enter/Space/↓ 打开并聚焦首项，↑/↓/Home/End 移动，Esc 关闭并把焦点还给触发按钮。
  */
-export function MoreMenu({ open, onOpenChange, items, label = '更多' }: {
+export function MoreMenu({ open, onOpenChange, items, label = '更多', nativePopup, onError }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   items: MoreMenuItem[];
   label?: string;
+  nativePopup?: (items: Array<{id: string; label: string}>, x: number, y: number) => Promise<unknown>;
+  onError?: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
+  const [nativeOpen, setNativeOpen] = useState(false);
+  const nativeBusy = useRef(false);
   const restoreFocus = useRef(false);
   const menuId = 'mica-more-menu';
   const trigger = () => root.current?.querySelector<HTMLButtonElement>('.more-trigger') ?? null;
@@ -80,6 +84,20 @@ export function MoreMenu({ open, onOpenChange, items, label = '更多' }: {
     onOpenChange(false);
     item.onSelect();
   };
+  const show = async () => {
+    if (!nativePopup) { onOpenChange(!open); return; }
+    if (nativeBusy.current) return;
+    const rect = trigger()?.getBoundingClientRect();
+    if (!rect) return;
+    nativeBusy.current = true; setNativeOpen(true);
+    try {
+      const selected = await nativePopup(items.map(item => ({id: item.id, label: `${item.label}${item.badge ? ` (${item.badge})` : ''}`})), rect.left, rect.bottom);
+      const item = items.find(row => row.id === selected);
+      if (item) item.onSelect();
+      else trigger()?.focus({preventScroll: true});
+    } catch { onError?.(); }
+    finally { nativeBusy.current = false; setNativeOpen(false); }
+  };
 
   return <div className="toolbar-more" ref={root}>
     <IconButton
@@ -87,12 +105,13 @@ export function MoreMenu({ open, onOpenChange, items, label = '更多' }: {
       className="more-trigger"
       data-testid="more-menu-button"
       aria-haspopup="menu"
-      aria-expanded={open}
+      aria-expanded={open || nativeOpen}
       aria-controls={open ? menuId : undefined}
-      onClick={() => onOpenChange(!open)}
+      onClick={() => void show()}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
+          if (nativePopup) { void show(); return; }
           if (!open) { onOpenChange(true); return; }
           focusItem(event.key === 'ArrowDown' ? active + 1 : active - 1);
         }

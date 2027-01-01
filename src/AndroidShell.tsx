@@ -114,7 +114,8 @@ export function AndroidDrawer(props: AndroidDrawerProps) {
     mark, closeRef, onClose, onHome, onOpen, onBookmark, onToggleTheme, resolvedTheme,
   } = props;
   const activeDownloads = state.downloads.filter(item => item.status === 'downloading').length;
-  const proxyText = state.proxy.enabled ? `已连接 · ${state.proxy.node || '浏览器专属代理'}` : '未连接 · Clash 订阅';
+  const proxyText = state.proxy.blocked ? '已阻止直连' : state.proxy.connecting ? '正在切换网络'
+    : state.proxy.enabled ? `已连接 · ${state.proxy.node || '浏览器专属代理'}` : '未连接 · Clash 订阅';
   return (
     <div className="android-drawer-panel" data-testid="android-drawer">
       <div className="brand">
